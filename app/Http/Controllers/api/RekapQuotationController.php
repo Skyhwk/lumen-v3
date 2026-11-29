@@ -62,11 +62,17 @@ class RekapQuotationController extends Controller
                     ->orderBy($tableName . '.tanggal_penawaran', 'desc');
             }
 
-            // Scope index = hierarki atasan_langsung (sama dengan export).
-            // Staff: diri sendiri | SPV: bawahan di bawahnya | Manager/SM: tree bawahan penuh.
-            $scopedSalesIds = $this->resolveScopedSalesIdsForCurrentUser();
-            if ($scopedSalesIds !== null) {
-                $data->whereIn($tableName . '.sales_id', $scopedSalesIds);
+            $karyawan = optional($request->attributes->get('user'))->karyawan;
+            $jabatan = (int) ($karyawan->id_jabatan ?? 0);
+            if (!$karyawan || in_array($jabatan, [24, 148], true)) {
+                $data->where($tableName . '.sales_id', $this->user_id);
+            } elseif ($jabatan === 21) {
+                $bawahan = MasterKaryawan::whereJsonContains('atasan_langsung', (string) $this->user_id)
+                    ->pluck('id')
+                    ->all();
+                $bawahan[] = $this->user_id;
+
+                $data->whereIn($tableName . '.sales_id', $bawahan);
             }
 
             $data->select($tableName . '.*');
@@ -152,7 +158,7 @@ class RekapQuotationController extends Controller
     /**
      * Export Excel mengikuti kolom index Recap QT (tanpa Action).
      * Akses: MANAGER / SENIOR MANAGER Sales saja.
-     * Data: sama scope index — sales_id di tree atasan_langsung user (bukan semua sales).
+     * Data: sales_id di tree atasan_langsung user.
      */
     public function exportExcel(Request $request)
     {
@@ -378,7 +384,7 @@ class RekapQuotationController extends Controller
             ];
         }
 
-        // Scope sama dengan index: hanya diri + bawahan via atasan_langsung (bukan semua sales).
+        // Scope export mencakup diri dan seluruh bawahan via atasan_langsung.
         $salesIds = $this->resolveScopedSalesIdsForCurrentUser();
         if ($salesIds === null) {
             $salesIds = $this->collectDescendantSalesIds((int) $karyawan->id);
@@ -402,7 +408,7 @@ class RekapQuotationController extends Controller
     }
 
     /**
-     * Scope sales_id index/export via master_karyawan.atasan_langsung (BFS).
+     * Scope sales_id export via master_karyawan.atasan_langsung (BFS).
      * null = non-sales (admin/IT) lihat semua.
      * Sales: diri + seluruh descendant — Staff tanpa bawahan = diri sendiri;
      * SPV = timnya; Manager/SM = SPV + staff di bawah tree-nya.
