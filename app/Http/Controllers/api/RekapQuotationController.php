@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\api;
 
+use App\Models\AlasanVoidQt;
 use App\Models\QuotationKontrakH;
 use App\Models\QuotationNonKontrak;
 use App\Models\MasterKaryawan;
@@ -156,7 +157,7 @@ class RekapQuotationController extends Controller
     }
 
     /**
-     * Export Excel mengikuti kolom index Recap QT (tanpa Action).
+     * Export Excel mengikuti kolom index Recap QT dan menyertakan detail void.
      * Akses: MANAGER / SENIOR MANAGER Sales saja.
      * Data: sales_id di tree atasan_langsung user.
      */
@@ -214,16 +215,17 @@ class RekapQuotationController extends Controller
             $spreadsheet = new Spreadsheet();
             $sheet = $spreadsheet->getActiveSheet();
             $sheet->setTitle('Recap QT');
+            $lastCol = 'W';
 
             $sheet->setCellValue('A1', 'REPORT RECAP QUOTATION');
-            $sheet->mergeCells('A1:V1');
+            $sheet->mergeCells('A1:' . $lastCol . '1');
             $sheet->getStyle('A1')->applyFromArray([
                 'font' => ['bold' => true, 'size' => 16],
                 'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER],
             ]);
 
             $sheet->setCellValue('A2', $request->year . ' | ' . strtoupper(str_replace('_', ' ', (string) $request->mode)));
-            $sheet->mergeCells('A2:V2');
+            $sheet->mergeCells('A2:' . $lastCol . '2');
             $sheet->getStyle('A2')->applyFromArray([
                 'font' => ['italic' => true, 'size' => 11],
                 'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER],
@@ -254,6 +256,7 @@ class RekapQuotationController extends Controller
                 'Nilai Tagihan',
                 'Nama Sales',
                 'Nama Administrasi',
+                'Keterangan Void',
             ];
 
             $col = 'A';
@@ -262,7 +265,6 @@ class RekapQuotationController extends Controller
                 $col++;
             }
 
-            $lastCol = 'V'; // 22 kolom (A-V)
             $headerStyle = [
                 'font' => ['bold' => true, 'color' => ['rgb' => 'FFFFFF']],
                 'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => '2C3E50']],
@@ -309,6 +311,11 @@ class RekapQuotationController extends Controller
                 $sheet->setCellValue('T' . $rowNum, (float) ($row->piutang ?? 0));
                 $sheet->setCellValue('U' . $rowNum, optional($row->sales)->nama_lengkap ?? '-');
                 $sheet->setCellValue('V' . $rowNum, $row->updated_by ?? '-');
+                $sheet->setCellValueExplicit(
+                    $lastCol . $rowNum,
+                    $this->formatVoidDescription($row->alasanVoidQt),
+                    DataType::TYPE_STRING
+                );
 
                 $rowNum++;
             }
@@ -317,6 +324,9 @@ class RekapQuotationController extends Controller
                 $sheet->getStyle('P' . ($startRow + 1) . ':T' . ($rowNum - 1))
                     ->getNumberFormat()
                     ->setFormatCode('#,##0.00');
+                $sheet->getStyle($lastCol . ($startRow + 1) . ':' . $lastCol . ($rowNum - 1))
+                    ->getAlignment()
+                    ->setWrapText(true);
                 $sheet->getStyle('A' . ($startRow + 1) . ':' . $lastCol . ($rowNum - 1))->applyFromArray([
                     'borders' => [
                         'allBorders' => [
@@ -327,9 +337,10 @@ class RekapQuotationController extends Controller
                 ]);
             }
 
-            foreach (range('A', $lastCol) as $columnID) {
+            foreach (range('A', 'V') as $columnID) {
                 $sheet->getColumnDimension($columnID)->setAutoSize(true);
             }
+            $sheet->getColumnDimension($lastCol)->setWidth(65);
 
             $writer = new Xlsx($spreadsheet);
             $fileName = 'Report_Recap_Qt_' . $request->mode . '_' . $request->year . '.xlsx';
@@ -345,6 +356,37 @@ class RekapQuotationController extends Controller
                 'line' => $e->getLine(),
             ], 500);
         }
+    }
+
+    private function formatVoidDescription(?AlasanVoidQt $void): string
+    {
+        if (!$void) {
+            return '';
+        }
+
+        $parts = [];
+        if ($void->alasan) {
+            $parts[] = 'Alasan: ' . $void->alasan;
+        }
+
+        $keterangan = trim((string) $void->keterangan);
+        $details = json_decode($keterangan, true);
+        if (is_array($details)) {
+            $labels = [];
+            foreach ($details as $key => $detail) {
+                foreach (is_array($detail) ? $detail : [$key => $detail] as $label => $value) {
+                    if (is_string($label) && is_scalar($value)) {
+                        $labels[] = str_replace('_', ' ', $label) . ': ' . ($value === 'on' ? 'Ya' : $value);
+                    }
+                }
+            }
+            $keterangan = $labels ? implode(', ', $labels) : ($details === [] ? '' : $keterangan);
+        }
+        if ($keterangan !== '') {
+            $parts[] = 'Keterangan: ' . $keterangan;
+        }
+
+        return implode("\n", $parts);
     }
 
     /**
