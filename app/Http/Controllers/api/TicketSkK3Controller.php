@@ -526,10 +526,12 @@ class TicketSkK3Controller extends Controller
             $like = '%' . $term . '%';
             $allowedStatuses = ['sp', 'emailed', 'ordered'];
             $spTable = (new SamplingPlan())->getTable();
-            $hasActiveSp = function ($q) use ($spTable) {
+            // Samakan dengan getSamplingPlans: SP aktif + sudah approve
+            $hasApprovedSp = function ($q) use ($spTable) {
                 $q->select('no_quotation')
                     ->from($spTable)
-                    ->where('is_active', true);
+                    ->where('is_active', true)
+                    ->where('is_approved', 1);
             };
 
             $non = QuotationNonKontrak::where('is_active', true)
@@ -538,7 +540,7 @@ class TicketSkK3Controller extends Controller
                     $q->where('no_document', 'like', $like)
                         ->orWhere('nama_perusahaan', 'like', $like);
                 })
-                ->whereIn('no_document', $hasActiveSp)
+                ->whereIn('no_document', $hasApprovedSp)
                 ->orderBy('id', 'desc')
                 ->limit(15)
                 ->get(['id', 'no_document', 'nama_perusahaan', 'wilayah']);
@@ -549,7 +551,7 @@ class TicketSkK3Controller extends Controller
                     $q->where('no_document', 'like', $like)
                         ->orWhere('nama_perusahaan', 'like', $like);
                 })
-                ->whereIn('no_document', $hasActiveSp)
+                ->whereIn('no_document', $hasApprovedSp)
                 ->orderBy('id', 'desc')
                 ->limit(15)
                 ->get(['id', 'no_document', 'nama_perusahaan', 'wilayah']);
@@ -1033,6 +1035,7 @@ class TicketSkK3Controller extends Controller
 
         $hasActiveSp = SamplingPlan::where('no_quotation', $noQuotation)
             ->where('is_active', true)
+            ->where('is_approved', 1)
             ->exists();
         if (!$hasActiveSp) {
             return null;
