@@ -29,6 +29,7 @@ use App\Models\MasterBakumutu;
 use App\Models\Parameter;
 use App\Services\AnalystFormula;
 use App\Services\MdlUdaraService;
+use App\Services\WsFinalResultEditLogService;
 
 use App\Models\LingkunganHeader;
 use App\Models\DirectLainHeader;
@@ -39,6 +40,8 @@ use App\Models\MedanLmHeader;
 use App\Models\DebuPersonalHeader;
 use App\Models\DustFallHeader;
 use App\Models\MdlUdara;
+
+
 
 class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 {
@@ -1163,6 +1166,13 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 	{
 		DB::beginTransaction();
 		try {
+			if (!$request->filled('nilai_uji') || !trim((string) $request->catatan)) {
+				return response()->json([
+					'success' => false,
+					'message' => 'Nilai uji dan catatan wajib diisi',
+				], 422);
+			}
+
 			$wsList = WsValueUdara::where('no_sampel', $request->no_sampel)->get();
 
 			if ($wsList->isEmpty()) {
@@ -1198,6 +1208,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 						}
 						$wsUdara->save();
 
+						WsFinalResultEditLogService::record($request, $this->karyawan);
 						DB::commit();
 						return response()->json([
 							'success' => true,
@@ -1220,6 +1231,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 							}
 							$wsUdara->save();
 
+							WsFinalResultEditLogService::record($request, $this->karyawan);
 							DB::commit();
 							return response()->json([
 								'success' => true,
@@ -1242,7 +1254,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 				'category_id' => 4,
 				'is_approve'  => 1,
 				'approved_by' => $this->karyawan,
-				'approved_at' => now(),
+				'approved_at' => Carbon::now(),
 			]);
 
 			// pakai WS pertama sebagai target
@@ -1260,6 +1272,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 
 			$wsUdara->save();
 
+			WsFinalResultEditLogService::record($request, $this->karyawan);
 			DB::commit();
 			return response()->json([
 				'success' => true,

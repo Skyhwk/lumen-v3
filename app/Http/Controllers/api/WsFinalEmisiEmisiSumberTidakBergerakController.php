@@ -13,6 +13,7 @@ use App\Models\MdlEmisi;
 use App\Models\OrderDetail;
 use App\Models\Subkontrak;
 use App\Models\WsValueEmisiCerobong;
+use App\Services\WsFinalEmisiUpdateNilaiUjiService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -684,6 +685,11 @@ class WsFinalEmisiEmisiSumberTidakBergerakController extends Controller
                 'line'    => $e->getLine(),
             ], 500);
         }
+    }
+
+    public function updateNilaiUji(Request $request)
+    {
+        return WsFinalEmisiUpdateNilaiUjiService::handle($request, $this->karyawan);
     }
 
     public function getRegulasi(Request $request)

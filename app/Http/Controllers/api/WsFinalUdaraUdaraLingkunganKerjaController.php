@@ -27,6 +27,7 @@ use App\Models\Parameter;
 use App\Services\AnalystFormula;
 use App\Services\MdlUdaraService;
 use App\Services\WsFinalUdaraLingkunganKerjaDetailService;
+use App\Services\WsFinalResultEditLogService;
 use App\Models\WsValueLingkungan;
 use App\Models\WsValueUdara;
 use Carbon\Carbon;
@@ -1400,6 +1401,13 @@ class WsFinalUdaraUdaraLingkunganKerjaController extends Controller
     {
         DB::beginTransaction();
         try {
+            if (!$request->filled('nilai_uji') || !trim((string) $request->catatan)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Nilai uji dan catatan wajib diisi',
+                ], 422);
+            }
+
             $wsList = WsValueUdara::where('no_sampel', $request->no_sampel)->get();
             if ($wsList->isEmpty()) {
                 return response()->json(
@@ -1430,6 +1438,7 @@ class WsFinalUdaraUdaraLingkunganKerjaController extends Controller
                             $wsUdara->{"f_koreksi_$i"} = $request->nilai_uji;
                         }
                         $wsUdara->save();
+                        WsFinalResultEditLogService::record($request, $this->karyawan);
                         DB::commit();
                         return response()->json([
                             'success' => true,
@@ -1446,6 +1455,7 @@ class WsFinalUdaraUdaraLingkunganKerjaController extends Controller
                                 $wsUdara->{"f_koreksi_$i"} = $request->nilai_uji;
                             }
                             $wsUdara->save();
+                            WsFinalResultEditLogService::record($request, $this->karyawan);
                             DB::commit();
                             return response()->json([
                                 'success' => true,
@@ -1467,7 +1477,7 @@ class WsFinalUdaraUdaraLingkunganKerjaController extends Controller
                 'category_id' => 4,
                 'is_approve' => 1,
                 'approved_by' => $this->karyawan,
-                'approved_at' => now(),
+                'approved_at' => Carbon::now(),
             ]);
             // pakai WS pertama sebagai target
             $wsUdara = $wsList->first();
@@ -1479,6 +1489,7 @@ class WsFinalUdaraUdaraLingkunganKerjaController extends Controller
                 $wsUdara->{"f_koreksi_$i"} = $request->nilai_uji;
             }
             $wsUdara->save();
+            WsFinalResultEditLogService::record($request, $this->karyawan);
             DB::commit();
             return response()->json([
                 'success' => true,
