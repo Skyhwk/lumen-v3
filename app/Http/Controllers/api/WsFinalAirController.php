@@ -17,6 +17,7 @@ use App\Models\SampelDiantar;
 use App\Models\Mdl;
 use App\Http\Controllers\Controller;
 use App\Services\WsFinalAirParameterService;
+use App\Services\WsFinalResultEditLogService;
 use App\Models\DataLimbah;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -29,24 +30,6 @@ use Carbon\Carbon;
 
 class WsFinalAirController extends Controller
 {
-	// public function index(Request $request)
-	// {
-	// 	$data = OrderDetail::with('wsValueAir', 'dataLapanganAir', 'sampelDiantar.detail')
-	// 		->where('is_active', $request->is_active)
-	// 		->where('kategori_2', '1-Air')
-	// 		->where('status', 0)
-	// 		->whereNotNull('tanggal_terima');
-
-	// 	if ($request->has(['from', 'to'])) {
-	// 		$from = $request->from . '-01';
-	// 		$to = date("Y-m-t", strtotime($request->to . '-01'));
-
-	// 		$data->whereBetween('tanggal_sampling', [$from, $to]);
-	// 	}
-
-	// 	return Datatables::of($data)->make(true);
-	// }
-
 	public function index(Request $request)
 	{
 		$data = OrderDetail::with(
@@ -203,8 +186,6 @@ class WsFinalAirController extends Controller
 			})
 			->make(true);
 	}
-
-	
 
 	public function rejectAnalys(Request $request)
 	{
@@ -1066,6 +1047,63 @@ class WsFinalAirController extends Controller
 			throw $th;
 		}
 
+	}
+
+	public function updateNilaiUji(Request $request)
+	{
+		DB::beginTransaction();
+		try {
+			if (!$request->filled('nilai_uji') || !trim((string) $request->catatan)) {
+				return response()->json([
+					'success' => false,
+					'message' => 'Nilai uji dan catatan wajib diisi',
+				], 422);
+			}
+
+			$valuews = WsValueAir::where('id', $request->id)
+				->where('no_sampel', $request->no_sampel)
+				->first();
+
+			if (!$valuews) {
+				return response()->json([
+					'success' => false,
+					'message' => 'Data tidak ditemukan',
+				], 404);
+			}
+
+			$childParam = $valuews->resolveParameterFromChild();
+			if ($childParam && $request->parameter && $childParam !== $request->parameter) {
+				return response()->json([
+					'success' => false,
+					'message' => 'Parameter tidak sesuai',
+				], 422);
+			}
+
+			$hasilLama = $request->hasil_lama;
+			if ($hasilLama === null || $hasilLama === '') {
+				$hasilLama = $valuews->faktor_koreksi ?: $valuews->hasil;
+			}
+
+			$hasilBaru = trim($request->nilai_uji);
+			$valuews->faktor_koreksi = $hasilBaru;
+			$valuews->save();
+
+			WsFinalResultEditLogService::record($request, $this->karyawan, $hasilLama);
+
+			DB::commit();
+			return response()->json([
+				'success' => true,
+				'message' => 'Hasil berhasil diperbarui',
+			]);
+		} catch (\Throwable $e) {
+			DB::rollBack();
+			\Log::error($e);
+
+			return response()->json([
+				'success' => false,
+				'message' => 'Terjadi kesalahan',
+			], 500);
+		}
 	}
 
 
