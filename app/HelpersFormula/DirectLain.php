@@ -103,6 +103,7 @@ class DirectLain {
                     $c17_raw = $vocRata2;
                     $c16_raw = $c17_raw * 1000;
                     $c3_raw  = ($c17_raw * 24.45) / 78.9516;
+                    $c4_raw  = $c3_raw * 1000; // 30-11-2026 pbb
 
                     $satuan = "mg/m3";
 
@@ -118,6 +119,7 @@ class DirectLain {
                     $c17 = number_format($cut($c17_raw), 3);
                     $c16 = number_format($cut($c16_raw), 3);
                     $c3  = number_format($cut($c3_raw), 3);
+                    $c4  = number_format($cut($c4_raw), 3); // 30-11-2026 pbb
                     $c15 = $c3;
 
                 }
