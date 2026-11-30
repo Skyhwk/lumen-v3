@@ -466,4 +466,80 @@ class PayrollWorkingDaysService
         return 'CASE WHEN payroll.id IS NULL THEN ' . self::sqlShowDataTidakHadir($periodeYm)
             . ' ELSE IFNULL(payroll.tidak_hadir, 0) END';
     }
+
+    /** Bobot potongan per tanggal Izin Kegiatan (Event Leave) yang memenuhi syarat. */
+    public const EVENT_LEAVE_ABSENCE_WEIGHT = 0.5;
+
+    /**
+     * Kolom tidak_hadir: hanya absen di luar Izin Kegiatan (hari penuh).
+     * Tanggal Izin Kegiatan dikeluarkan dari kolom ini.
+     */
+    public static function tidakHadirSelainIzinKegiatan(float $tidakHadirMentah, int $qualifyingEventLeaveDays): float
+    {
+        if ($tidakHadirMentah <= 0) {
+            return 0.0;
+        }
+        $event = min(max(0, $qualifyingEventLeaveDays), $tidakHadirMentah);
+
+        return round(max(0.0, $tidakHadirMentah - $event), 2);
+    }
+
+    /**
+     * Bobot hari untuk Potongan Absen / THP saja (bukan nilai kolom tidak_hadir):
+     * absen non-izin + (Izin Kegiatan × 0,5).
+     */
+    public static function weightedTidakHadir(float $tidakHadirMentah, int $qualifyingEventLeaveDays): float
+    {
+        if ($tidakHadirMentah <= 0) {
+            return 0.0;
+        }
+        if ($qualifyingEventLeaveDays <= 0) {
+            return round($tidakHadirMentah, 2);
+        }
+
+        $event = min(max(0, $qualifyingEventLeaveDays), $tidakHadirMentah);
+        $nonEvent = $tidakHadirMentah - $event;
+        $weight = $nonEvent + ($event * self::EVENT_LEAVE_ABSENCE_WEIGHT);
+
+        return round(max(0.0, $weight), 2);
+    }
+
+    /**
+     * Decode JSON tanggal masuk kerja dari rekap_masuk_kerja.tanggal.
+     *
+     * @param  mixed  $raw
+     * @return array<string, true>
+     */
+    public static function decodeMasukKerjaDateIndex($raw): array
+    {
+        if ($raw === null || $raw === '') {
+            return [];
+        }
+        if (is_array($raw)) {
+            $list = $raw;
+        } else {
+            $decoded = json_decode((string) $raw, true);
+            $list = is_array($decoded) ? $decoded : [];
+        }
+
+        $index = [];
+        foreach ($list as $item) {
+            if (is_array($item)) {
+                $ymd = (string) ($item['tanggal'] ?? $item['date'] ?? '');
+            } else {
+                $ymd = (string) $item;
+            }
+            $ymd = trim($ymd);
+            if ($ymd === '') {
+                continue;
+            }
+            try {
+                $index[Carbon::parse($ymd)->format('Y-m-d')] = true;
+            } catch (\Throwable $e) {
+                continue;
+            }
+        }
+
+        return $index;
+    }
 }

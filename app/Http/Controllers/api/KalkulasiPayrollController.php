@@ -15,6 +15,7 @@ use App\Services\PayrollDebtService;
 use App\Services\PayrollDeductionService;
 use App\Services\PayrollRecordSyncService;
 use App\Services\Payroll\MaternityLeavePayrollService;
+use App\Services\Payroll\PayrollEventLeaveService;
 use App\Services\Payroll\PayrollTrainingSpecialLeaveService;
 use App\Services\Payroll\PayrollWorkingDaysService;
 use Illuminate\Http\Request;
@@ -148,7 +149,7 @@ class KalkulasiPayrollController extends Controller
 
             $query = DB::table('master_karyawan')
             ->select(
-                DB::raw('master_karyawan.id as karyawan_id, master_karyawan.is_active as karyawan_is_active, master_karyawan.effective_date as karyawan_effective_date, master_karyawan.nama_lengkap, master_karyawan.nik_karyawan, master_karyawan.status_karyawan, master_divisi.nama_divisi, CASE WHEN payroll.id IS NULL THEN master_karyawan.id ELSE payroll.id_karyawan END as id_karyawan, CASE WHEN payroll.id IS NULL THEN master_karyawan.id_jabatan ELSE payroll.id_jabatan END as id_jabatan, CASE WHEN payroll.id IS NULL THEN master_jabatan.nama_jabatan ELSE payroll.nama_jabatan END as nama_jabatan, CASE WHEN payroll.id IS NULL THEN rekening_karyawan.no_rekening ELSE payroll.no_rekening END as no_rekening , CASE WHEN payroll.id IS NULL THEN rekening_karyawan.nama_bank ELSE payroll.nama_bank END as nama_bank,payroll.keterangan,
+                DB::raw('master_karyawan.id as karyawan_id, master_karyawan.is_active as karyawan_is_active, master_karyawan.effective_date as karyawan_effective_date, master_karyawan.grade as karyawan_grade, master_karyawan.nama_lengkap, master_karyawan.nik_karyawan, master_karyawan.status_karyawan, master_divisi.nama_divisi, CASE WHEN payroll.id IS NULL THEN master_karyawan.id ELSE payroll.id_karyawan END as id_karyawan, CASE WHEN payroll.id IS NULL THEN master_karyawan.id_jabatan ELSE payroll.id_jabatan END as id_jabatan, CASE WHEN payroll.id IS NULL THEN master_jabatan.nama_jabatan ELSE payroll.nama_jabatan END as nama_jabatan, CASE WHEN payroll.id IS NULL THEN rekening_karyawan.no_rekening ELSE payroll.no_rekening END as no_rekening , CASE WHEN payroll.id IS NULL THEN rekening_karyawan.nama_bank ELSE payroll.nama_bank END as nama_bank,payroll.keterangan, rekap_masuk_kerja.tanggal as masuk_kerja_dates,
                 ROUND(IFNULL(CASE WHEN payroll.id IS NULL THEN pph_21.pajak_bulanan ELSE payroll.pajak_pph END, 0), 0) as pajak,
                 ROUND(IFNULL(CASE WHEN payroll.id IS NULL THEN master_sallary.gaji_pokok ELSE payroll.gaji_pokok END, 0), 0) as gaji_pokok, 
                 ROUND(IFNULL(CASE WHEN payroll.id IS NULL THEN master_sallary.tunjangan_kerja ELSE payroll.tunjangan END, 0), 0) as tunjangan_kerja, 
@@ -262,7 +263,7 @@ class KalkulasiPayrollController extends Controller
             ->leftJoin('master_jabatan', function($join){
                 $join->on('master_karyawan.id_jabatan', '=', 'master_jabatan.id');
             })
-            ->groupBy(DB::raw('master_karyawan.id, master_karyawan.nama_lengkap, master_karyawan.nik_karyawan, master_karyawan.status_karyawan, master_karyawan.is_active, master_karyawan.effective_date, master_divisi.nama_divisi, master_karyawan.id_jabatan, master_jabatan.nama_jabatan, payroll.id_jabatan, payroll.nama_jabatan, payroll.id_karyawan, pph_21.pajak_bulanan, rekening_karyawan.no_rekening, rekening_karyawan.nama_bank, payroll.keterangan, master_sallary.gaji_pokok, master_sallary.tunjangan_kerja, bpjs_tk.nominal_potongan_karyawan, bpjs_tk.nominal_potongan_kantor, bpjs_kesehatan.nominal_potongan_karyawan, bpjs_kesehatan.nominal_potongan_kantor, payroll.id, payroll.status, payroll.payroll_header_id, payroll.hari_kerja, payroll.tidak_hadir, payroll.potongan_absen, payroll.gaji_pokok, payroll.tunjangan, payroll.pajak_pph, payroll.jamsostek, payroll.bpjs_kesehatan, payroll.bonus, payroll.incentive, payroll.potongan_lainnya, payroll.take_home_pay, payroll.no_rekening, payroll.nama_bank, rekap_masuk_kerja.is_active, rekap_masuk_kerja.tanggal, rekap_masuk_kerja.hari_kerja'))
+            ->groupBy(DB::raw('master_karyawan.id, master_karyawan.nama_lengkap, master_karyawan.nik_karyawan, master_karyawan.status_karyawan, master_karyawan.is_active, master_karyawan.effective_date, master_karyawan.grade, master_divisi.nama_divisi, master_karyawan.id_jabatan, master_jabatan.nama_jabatan, payroll.id_jabatan, payroll.nama_jabatan, payroll.id_karyawan, pph_21.pajak_bulanan, rekening_karyawan.no_rekening, rekening_karyawan.nama_bank, payroll.keterangan, master_sallary.gaji_pokok, master_sallary.tunjangan_kerja, bpjs_tk.nominal_potongan_karyawan, bpjs_tk.nominal_potongan_kantor, bpjs_kesehatan.nominal_potongan_karyawan, bpjs_kesehatan.nominal_potongan_kantor, payroll.id, payroll.status, payroll.payroll_header_id, payroll.hari_kerja, payroll.tidak_hadir, payroll.potongan_absen, payroll.gaji_pokok, payroll.tunjangan, payroll.pajak_pph, payroll.jamsostek, payroll.bpjs_kesehatan, payroll.bonus, payroll.incentive, payroll.potongan_lainnya, payroll.take_home_pay, payroll.no_rekening, payroll.nama_bank, rekap_masuk_kerja.is_active, rekap_masuk_kerja.tanggal, rekap_masuk_kerja.hari_kerja'))
             ->orderBy('master_karyawan.nik_karyawan', 'ASC');
             $this->constrainPayrollKaryawanVisibility($query, $periodePayroll);
             // ->where('master_karyawan.nik_karyawan', 'ISP232')
@@ -292,6 +293,8 @@ class KalkulasiPayrollController extends Controller
                 $excused = $specialLeaveDaysMap[$kid] ?? 0;
                 PayrollTrainingSpecialLeaveService::applyToPreviewRow($row, $excused);
             }
+
+            PayrollEventLeaveService::applyToPreviewRows($response->data ?? [], $periodePayroll);
 
             MaternityLeavePayrollService::applyToPreviewRows($response->data ?? [], $periodePayroll);
 
@@ -337,10 +340,13 @@ class KalkulasiPayrollController extends Controller
         try {
             $payroll = new Payroll();
             foreach (['nik_karyawan', 'payroll_header_id', 'id_karyawan', 'status_karyawan',
-                'id_jabatan', 'nama_jabatan', 'periode_payroll', 'hari_kerja', 'tidak_hadir',
+                'id_jabatan', 'nama_jabatan', 'periode_payroll',
                 'no_rekening', 'nama_bank', 'keterangan'] as $field) {
                 $payroll->$field = $request->input($field);
             }
+            $payroll->hari_kerja = (float) $request->input('hari_kerja');
+            // Pecahan (0.5 / 1.5) dari bobot Izin Kegiatan harus tersimpan apa adanya.
+            $payroll->tidak_hadir = round((float) $request->input('tidak_hadir'), 2);
             $payroll->karyawan = $request->nama_lengkap;
             $moneyFields = [
                 'gaji_pokok' => 'gaji_pokok', 'tunjangan' => 'tunjangan_kerja',

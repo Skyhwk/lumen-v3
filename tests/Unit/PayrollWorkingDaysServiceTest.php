@@ -47,4 +47,29 @@ class PayrollWorkingDaysServiceTest extends \TestCase
         $this->assertStringContainsString('CASE WHEN payroll.id IS NULL THEN', $tidak);
         $this->assertStringContainsString('ELSE IFNULL(payroll.tidak_hadir, 0) END', $tidak);
     }
+
+    public function testWeightedTidakHadirAppliesHalfDayPerEventLeave(): void
+    {
+        // Bobot potongan saja (bukan kolom tidak_hadir).
+        $this->assertSame(0.5, PayrollWorkingDaysService::weightedTidakHadir(1, 1));
+        $this->assertSame(1.0, PayrollWorkingDaysService::weightedTidakHadir(2, 2));
+        $this->assertSame(1.5, PayrollWorkingDaysService::weightedTidakHadir(2, 1));
+        $this->assertSame(2.0, PayrollWorkingDaysService::weightedTidakHadir(2, 0));
+        $this->assertSame(0.0, PayrollWorkingDaysService::weightedTidakHadir(0, 1));
+    }
+
+    public function testTidakHadirKolomExcludesEventLeaveDays(): void
+    {
+        $this->assertSame(0.0, PayrollWorkingDaysService::tidakHadirSelainIzinKegiatan(4, 4));
+        $this->assertSame(1.0, PayrollWorkingDaysService::tidakHadirSelainIzinKegiatan(2, 1));
+        $this->assertSame(2.0, PayrollWorkingDaysService::tidakHadirSelainIzinKegiatan(2, 0));
+    }
+
+    public function testDecodeMasukKerjaDateIndex(): void
+    {
+        $index = PayrollWorkingDaysService::decodeMasukKerjaDateIndex('["2026-11-03","2026-11-04"]');
+        $this->assertArrayHasKey('2026-11-03', $index);
+        $this->assertArrayHasKey('2026-11-04', $index);
+        $this->assertCount(2, $index);
+    }
 }
