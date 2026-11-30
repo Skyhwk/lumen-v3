@@ -3905,78 +3905,56 @@ public function buildTrackingRows($sessions)
         return (int) (is_array($ids) ? ($ids[0] ?? $targetSession->id) : $targetSession->id);
     }
 
-    protected function resolveParallelCheckinTargetSession($row, $sessions)
-    {
-        $member = $row['member'] ?? null;
-        $session = $row['session'] ?? null;
-        if (!$member || !$session) {
-            return $session;
-        }
-
-        $memberSessionId = (int) ($member->sampler_tracking_session_id ?? $member['sampler_tracking_session_id'] ?? 0);
-        if ($memberSessionId > 0) {
-            $match = collect($sessions)->first(function ($item) use ($memberSessionId) {
-                $ids = array_map('intval', $item->activity_session_ids ?? [$item->id]);
-
-                return in_array($memberSessionId, $ids, true);
-            });
-            if ($match) {
-                return $match;
-            }
-        }
-
-        return $session;
-    }
-
     protected function attachParallelCheckinMeta($rows, $sessions, $date = null)
     {
-        $rows = collect($rows);
-        if ($rows->isEmpty()) {
-            return $rows;
-        }
-
         $allSessions = collect($sessions)->values();
-        if ($allSessions->isEmpty()) {
-            return $rows;
+        $sessionsById = [];
+        foreach ($allSessions as $session) {
+            foreach ($session->activity_session_ids ?? [$session->id] as $id) {
+                $sessionsById[(int) $id] = $session;
+            }
         }
 
         $openService = new SamplerTrackingActivityOpenService();
+        return collect($rows)->map(function ($row) use ($allSessions, $sessionsById, $openService) {
+            $targets = [];
+            $row['activity_open'] = null;
 
-        return $rows->map(function ($row) use ($allSessions, $openService) {
-            $member = $row['member'] ?? null;
-            if (!$member) {
-                return $row;
+            foreach ($row['members'] ?? [] as $member) {
+                $row['activity_open'] = $row['activity_open'] ?? $member->activity_open;
+                if (!$member->sampler_id || !SamplerTrackingActivity::isSesaat($member)
+                    || $member->activity_open || SamplerTrackingActivity::hasEvent($member, 'checkin')) {
+                    continue;
+                }
+
+                $session = $sessionsById[(int) $member->sampler_tracking_session_id] ?? null;
+                if (!$session) {
+                    continue;
+                }
+
+                $state = $openService->parallelCheckinState($member, $session, $allSessions);
+                if (!$state['blocked'] || !$this->samplerHasNonSesaatAssignment($allSessions, $member->sampler_id)) {
+                    continue;
+                }
+
+                $targets[(int) $member->id] = [
+                    'member_id' => (int) $member->id,
+                    'session_id' => (int) $member->sampler_tracking_session_id,
+                    'sampler_name' => $member->sampler_name,
+                    'tanggal_sampling' => $session->tanggal_sampling,
+                    'nama_perusahaan' => $session->nama_perusahaan,
+                    'no_order' => $session->no_order,
+                    'no_quotation' => $session->no_quotation,
+                    'durasi' => $this->durationLabel(0),
+                    'parallel_blocking_session_id' => $state['blocking_session_id'],
+                ];
             }
 
-            $targetSession = $this->resolveParallelCheckinTargetSession($row, $allSessions);
-            if (!$targetSession) {
-                return $row;
-            }
-
-            $activitySessionIds = array_map('intval', $targetSession->activity_session_ids ?? [$targetSession->id]);
-            $grant = $openService->activeGrantForMember(
-                $member->sampler_id,
-                (int) $member->id,
-                $activitySessionIds,
-                (int) ($member->sampler_tracking_session_id ?? $targetSession->id),
-                SamplerTrackingActivity::grantMemberIds($member)
-            );
-            $row['activity_open'] = $openService->payload($grant);
-
-            if (SamplerTrackingActivity::hasEvent($member, 'checkin')) {
-                $row['parallel_checkin_blocked'] = false;
-
-                return $row;
-            }
-
-            $state = $openService->parallelCheckinState($member, $targetSession, $allSessions);
-            $wouldBlock = $this->wouldBlockParallelCheckin($allSessions, $member, $targetSession);
-            $row['parallel_checkin_blocked'] = $grant ? false : ($wouldBlock || (bool) $state['blocked']);
-            $row['parallel_blocking_session_id'] = $state['blocking_session_id'];
-            $row['can_open_parallel_activity'] = $row['parallel_checkin_blocked']
-                && empty($grant)
-                && SamplerTrackingActivity::isSesaat($member)
-                && $this->samplerHasNonSesaatAssignment($allSessions, $member->sampler_id, $member->sampler_name);
+            $row['open_activity_targets'] = array_values($targets);
+            $primary = $targets[(int) ($row['member']->id ?? 0)] ?? null;
+            $row['parallel_checkin_blocked'] = $primary !== null;
+            $row['can_open_parallel_activity'] = $primary !== null;
+            $row['parallel_blocking_session_id'] = $primary['parallel_blocking_session_id'] ?? null;
 
             return $row;
         });

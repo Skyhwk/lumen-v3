@@ -390,19 +390,22 @@ class PesawatTelephoneController extends Controller
             $oldMac = $config->mac_address;
 
             $crypto = new Crypto();
-            $encryptedLinePasswords = [];
-            foreach ($payload['config_json']['lines'] ?? [] as $line) {
-                $linePass = $line['auth_password'] ?? $request->auth_password;
-                $encryptedLinePasswords[] = $linePass ? $crypto->encrypt($linePass) : null;
-            }
+            $plainPassword = (string) $request->auth_password;
+            $wantsPhonebook = $this->requestWantsPhonebook($request, $payload['config_json']);
 
-            $configJson = $payload['config_json'];
-            foreach ($configJson['lines'] ?? [] as $index => &$line) {
-                if (isset($encryptedLinePasswords[$index])) {
-                    $line['auth_password'] = $encryptedLinePasswords[$index];
-                }
+            $plainConfig = CiscoPhoneCnfXmlService::mergeConfig(
+                $this->plainConfigForXml($payload['config_json'], $plainPassword)
+            );
+            $plainConfig['enable_phonebook'] = $wantsPhonebook;
+            $primaryLinePassword = $plainConfig['lines'][0]['auth_password'] ?? $plainPassword;
+
+            $dbConfigJson = json_decode(json_encode($payload['config_json']), true) ?: [];
+            foreach ($dbConfigJson['lines'] ?? [] as $index => $line) {
+                $linePass = $line['auth_password'] ?? $plainPassword;
+                $dbConfigJson['lines'][$index]['auth_password'] = $linePass
+                    ? $crypto->encrypt($linePass)
+                    : null;
             }
-            unset($line);
 
             $config->mac_address = $mac;
             $config->label = $request->label;
@@ -411,27 +414,17 @@ class PesawatTelephoneController extends Controller
             $config->display_name = $payload['display_name'] ?: $payload['extension'];
             $config->sip_server = $payload['sip_server'];
             $config->auth_name = $payload['auth_name'] ?: $payload['extension'];
-            $config->auth_password = $crypto->encrypt($request->auth_password);
+            $config->auth_password = $crypto->encrypt($plainPassword);
             $config->phone_password = $request->phone_password
                 ? $crypto->encrypt($request->phone_password)
                 : null;
-            $config->config_json = $configJson;
+            $config->config_json = $dbConfigJson;
             $config->created_by = $config->created_by ?: ($this->user_id ?? null);
             $config->is_active = true;
-            $wantsPhonebook = $this->requestWantsPhonebook($request, $payload['config_json']);
             if (Schema::hasColumn('cisco_phone_configs', 'enable_phonebook')) {
                 $config->enable_phonebook = $wantsPhonebook;
             }
             $config->save();
-
-            $plainConfig = CiscoPhoneCnfXmlService::mergeConfig(
-                $this->plainConfigForXml($payload['config_json'], $request->auth_password)
-            );
-            $plainConfig['enable_phonebook'] = Schema::hasColumn('cisco_phone_configs', 'enable_phonebook')
-                ? (bool) $config->enable_phonebook
-                : $wantsPhonebook;
-
-            $primaryLinePassword = $plainConfig['lines'][0]['auth_password'] ?? $request->auth_password;
 
             $xml = $this->cnfService()->generate(
                 $plainConfig,
