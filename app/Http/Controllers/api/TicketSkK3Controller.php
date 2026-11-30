@@ -524,23 +524,34 @@ class TicketSkK3Controller extends Controller
             }
 
             $like = '%' . $term . '%';
+            $allowedStatuses = ['sp', 'emailed', 'ordered'];
+            $spTable = (new SamplingPlan())->getTable();
+            // Samakan dengan getSamplingPlans: SP aktif + sudah approve
+            $hasApprovedSp = function ($q) use ($spTable) {
+                $q->select('no_quotation')
+                    ->from($spTable)
+                    ->where('is_active', true)
+                    ->where('is_approved', 1);
+            };
 
             $non = QuotationNonKontrak::where('is_active', true)
-                ->where('flag_status', 'ordered')
+                ->whereIn('flag_status', $allowedStatuses)
                 ->where(function ($q) use ($like) {
                     $q->where('no_document', 'like', $like)
                         ->orWhere('nama_perusahaan', 'like', $like);
                 })
+                ->whereIn('no_document', $hasApprovedSp)
                 ->orderBy('id', 'desc')
                 ->limit(15)
                 ->get(['id', 'no_document', 'nama_perusahaan', 'wilayah']);
 
             $kontrak = QuotationKontrakH::where('is_active', true)
-                ->where('flag_status', 'ordered')
+                ->whereIn('flag_status', $allowedStatuses)
                 ->where(function ($q) use ($like) {
                     $q->where('no_document', 'like', $like)
                         ->orWhere('nama_perusahaan', 'like', $like);
                 })
+                ->whereIn('no_document', $hasApprovedSp)
                 ->orderBy('id', 'desc')
                 ->limit(15)
                 ->get(['id', 'no_document', 'nama_perusahaan', 'wilayah']);
@@ -806,11 +817,11 @@ class TicketSkK3Controller extends Controller
                 ], 422);
             }
 
-            $quotation = $this->resolveOrderedQuotation($noQuotation, $tipe);
+            $quotation = $this->resolveEligibleQuotation($noQuotation, $tipe);
             if (!$quotation) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'No Quotation tidak ditemukan atau belum ordered',
+                    'message' => 'No Quotation tidak valid. Harus berstatus sp/emailed/ordered dan sudah punya Sampling Plan',
                 ], 422);
             }
 
@@ -1018,12 +1029,22 @@ class TicketSkK3Controller extends Controller
         return TicketSkK3KategoriService::encodeSelection($manual);
     }
 
-    private function resolveOrderedQuotation($noQuotation, $tipeHint = null)
+    private function resolveEligibleQuotation($noQuotation, $tipeHint = null)
     {
+        $allowedStatuses = ['sp', 'emailed', 'ordered'];
+
+        $hasActiveSp = SamplingPlan::where('no_quotation', $noQuotation)
+            ->where('is_active', true)
+            ->where('is_approved', 1)
+            ->exists();
+        if (!$hasActiveSp) {
+            return null;
+        }
+
         if ($tipeHint === 'kontrak' || $tipeHint === null) {
             $kontrak = QuotationKontrakH::where('no_document', $noQuotation)
                 ->where('is_active', true)
-                ->where('flag_status', 'ordered')
+                ->whereIn('flag_status', $allowedStatuses)
                 ->first(['id', 'no_document', 'nama_perusahaan']);
             if ($kontrak) {
                 return [
@@ -1037,7 +1058,7 @@ class TicketSkK3Controller extends Controller
 
         $non = QuotationNonKontrak::where('no_document', $noQuotation)
             ->where('is_active', true)
-            ->where('flag_status', 'ordered')
+            ->whereIn('flag_status', $allowedStatuses)
             ->first(['id', 'no_document', 'nama_perusahaan']);
 
         if ($non) {
