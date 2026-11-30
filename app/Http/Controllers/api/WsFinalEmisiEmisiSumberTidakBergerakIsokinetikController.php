@@ -11,6 +11,7 @@ use App\Models\IsokinetikHeader;
 use App\Models\MasterBakumutu;
 use App\Models\MasterRegulasi;
 use App\Models\MdlEmisi;
+use App\Services\WsFinalEmisiUpdateNilaiUjiService;
 use Illuminate\Http\Request;
 use App\Http\Controllers\Controller;
 use Illuminate\Support\Facades\DB;
@@ -802,6 +803,11 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 			], 500);
 		}
 
+	}
+
+	public function updateNilaiUji(Request $request)
+	{
+		return WsFinalEmisiUpdateNilaiUjiService::handle($request, $this->karyawan);
 	}
 
 	public function getRegulasi(Request $request)
