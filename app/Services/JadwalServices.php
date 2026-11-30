@@ -1262,23 +1262,57 @@ class JadwalServices
 
             $jamMulai = array_values(is_array($dataAdd->jam_mulai ?? null) ? $dataAdd->jam_mulai : []);
             $jamSelesai = array_values(is_array($dataAdd->jam_selesai ?? null) ? $dataAdd->jam_selesai : []);
-            $kategoriList = is_array($dataAdd->kategori ?? null) ? array_values($dataAdd->kategori) : [];
+            // Jangan array_values kategori: lubang indeks boleh menggeser kategori ke tanggal lain.
+            $kategoriRaw = is_array($dataAdd->kategori ?? null) ? $dataAdd->kategori : [];
+            ksort($kategoriRaw);
             $warnaList = array_values(is_array($dataAdd->warna ?? null) ? $dataAdd->warna : []);
             $durasiList = array_values(is_array($dataAdd->durasi ?? null) ? $dataAdd->durasi : []);
             $statusList = array_values(is_array($dataAdd->status ?? null) ? $dataAdd->status : []);
             $noteList = array_values(is_array($dataAdd->note ?? null) ? $dataAdd->note : []);
-            $driverList = array_values(is_array($dataAdd->driver ?? null) ? $dataAdd->driver : []);
+            // driver per slot (nested) — pertahankan posisi kosong eksplisit []
+            $driverRaw = is_array($dataAdd->driver ?? null) ? $dataAdd->driver : [];
+            ksort($driverRaw);
             $kendaraanList = array_values(is_array($dataAdd->kendaraan ?? null) ? $dataAdd->kendaraan : []);
             $idCabangList = array_values(is_array($dataAdd->id_cabang ?? null) ? $dataAdd->id_cabang : (array) ($dataAdd->id_cabang ?? []));
 
+            $kategoriList = [];
+            foreach ($tanggalList as $i => $_tanggal) {
+                if (!array_key_exists($i, $kategoriRaw)) {
+                    throw new Exception("Kategori wajib diisi untuk tanggal ke-" . ($i + 1) . ".", 401);
+                }
+                $katSlot = $kategoriRaw[$i];
+                if (!is_array($katSlot)) {
+                    $katSlot = ($katSlot !== null && $katSlot !== '') ? [$katSlot] : [];
+                }
+                $katSlot = array_values(array_filter($katSlot, static function ($v) {
+                    return $v !== null && $v !== '';
+                }));
+                if ($katSlot === []) {
+                    throw new Exception("Kategori wajib diisi untuk tanggal ke-" . ($i + 1) . ".", 401);
+                }
+                $kategoriList[$i] = $katSlot;
+            }
+
+            // Induk (index 0) + parsial (index 1..n) dari Request Sampling Plan / Revisi
             $temBody = [];
-            for ($i = 0; $i < $slotCount; $i++) {
+            foreach ($tanggalList as $i => $tanggal) {
                 $samplerSlot = $samplerList[$i] ?? null;
                 if ($samplerSlot === null || $samplerSlot === '' || (is_array($samplerSlot) && count(array_filter((array) $samplerSlot)) === 0)) {
                     throw new Exception("Sampler wajib diisi untuk tanggal ke-" . ($i + 1) . ".", 401);
                 }
                 if (!is_array($samplerSlot)) {
                     $samplerSlot = [$samplerSlot];
+                }
+
+                $driverSlot = array_key_exists($i, $driverRaw) ? $driverRaw[$i] : null;
+                if (is_array($driverSlot)) {
+                    $driverSlot = array_values(array_filter($driverSlot, static function ($v) {
+                        return $v !== null && $v !== '';
+                    }));
+                    // Kolom jadwal.driver varchar — ambil driver pertama di slot (kosong = null).
+                    $driverSlot = $driverSlot[0] ?? null;
+                } elseif ($driverSlot === '' || $driverSlot === null) {
+                    $driverSlot = null;
                 }
 
                 $temBody[] = [
@@ -1289,15 +1323,15 @@ class JadwalServices
                     "id_sampling" => $dataAdd->id_sampling,
                     "id_cabang" => $idCabangList,
                     "alamat" => $dataAdd->alamat,
-                    "tanggal" => Carbon::parse($tanggalList[$i])->format("Y-m-d"),
+                    "tanggal" => Carbon::parse($tanggal)->format("Y-m-d"),
                     "periode" => $dataAdd->periode != "" ? $dataAdd->periode : null,
                     "jam" => $arrAt($jamMulai, $i),
                     "jam_mulai" => $arrAt($jamMulai, $i),
                     "jam_selesai" => $arrAt($jamSelesai, $i),
-                    "kategori" => json_encode($arrAt($kategoriList, $i, [])),
+                    "kategori" => json_encode($kategoriList[$i]),
                     "sampler" => array_values($samplerSlot),
                     "warna" => $arrAt($warnaList, $i),
-                    "driver" => $arrAt($driverList, $i),
+                    "driver" => $driverSlot,
 
                     "note" => $arrAt($noteList, $i),
                     "durasi" => $arrAt($durasiList, $i),

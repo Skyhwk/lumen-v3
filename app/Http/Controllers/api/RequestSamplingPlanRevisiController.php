@@ -372,11 +372,13 @@ class RequestSamplingPlanRevisiController extends Controller
                 if (is_array($ObjectData->tanggal)) {
                     for ($i = 0; $i < count($ObjectData->tanggal); $i++) {
                         $tanggal_baru = $ObjectData->tanggal[$i];
-                        $kategori_array = $ObjectData->kategori[$i];
-                        
-                        if (is_array($kategori_array) && count($kategori_array) > 0) {
-                            JadwalServices::syncTanggalSamplingOrderDetail($ObjectData->no_quotation, $kategori_array, $tanggal_baru);
+                        $kategori_array = $ObjectData->kategori[$i] ?? null;
+
+                        if (!is_array($kategori_array) || count(array_filter($kategori_array)) === 0) {
+                            throw new \Exception('Kategori wajib diisi untuk tanggal ke-' . ($i + 1) . '.', 400);
                         }
+
+                        JadwalServices::syncTanggalSamplingOrderDetail($ObjectData->no_quotation, $kategori_array, $tanggal_baru);
                     }
                 } else {
                     // Fallback jika dikirim bukan sebagai array (misal format lama)
