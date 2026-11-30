@@ -6,6 +6,7 @@ namespace App\Http\Controllers\api;
 
 use App\Helpers\EmailLhpRilisHelpers;
 use App\Helpers\DraftLhpRejectHelper;
+use App\Services\MdlEmisiKendaraanService;
 use App\Models\{HistoryAppReject,KonfirmasiLhp,MasterKaryawan,LhpsEmisiHeader,LhpsEmisiDetail,LhpsEmisiHeaderHistory,LhpsEmisiDetailHistory,LhpsEmisiCHeader,LhpsEmisiCDetail,LhpsEmisiCHeaderHistory,LhpsEmisiCDetailHistory,OrderDetail,MetodeSampling,MasterBakumutu,PengesahanLhp,Subkontrak,DataLapanganEmisiCerobong,DataLapanganEmisiKendaraan,EmisiCerobongHeader,MasterRegulasi,Parameter,GenerateLink,QrDocument,LhpsEmisiCustom,LinkLhp};
 
 // service
@@ -456,198 +457,13 @@ class DraftEmisiSumberBergerakController extends Controller
         }
     }
 
-    // public function handleDatadetail(Request $request)
-    // {
-    //     try {
-    //         $cek_lhp = LhpsEmisiHeader::with('lhpsEmisiDetail', 'lhpsEmisiCustom')
-    //             ->where('no_lhp', $request->cfr)->get();
-
-
-    //         if ($cek_lhp->isNotEmpty()) {
-    //             $data_entry = [];
-    //             $data_custom = [];
-    //             $cek_regulasi = [];
-
-    //             foreach ($cek_lhp as $lhp) {
-    //                 foreach ($lhp->lhpsEmisiDetail->toArray() as $key => $val) {
-
-    //                     $hasilUji = json_decode($val['hasil_uji'], true);
-    //                     $bakuMutu = json_decode($val['baku_mutu'], true);
-
-    //                     $data_entry[$key] = [
-    //                         'id' => $val['id'],
-    //                         'no_sampel' => $val['no_sampel'],
-    //                         'nama_kendaraan' => $val['nama_kendaraan'] ?? '-',
-    //                         'bobot' => $val['bobot_kendaraan'] ?? '-',
-    //                         'tahun' => $val['tahun_kendaraan'] ?? '-',
-    //                         'hasil_co' => $hasilUji['CO'] ?? null,
-    //                         'hasil_hc' => $hasilUji['HC'] ?? null,
-    //                         'hasil_op' => $hasilUji['OP'] ?? null,
-    //                         'baku_co' => $bakuMutu['CO'] ?? null,
-    //                         'baku_hc' => $bakuMutu['HC'] ?? null,
-    //                         'baku_op' => $bakuMutu['OP'] ?? null,
-    //                         'regulasi' => $val['peraturan'] ?? null,
-    //                         'tanggal_sampling' => $val['tanggal_sampling'] ?? null,
-    //                         'status' => ($val['akr'] ?? null) == 'ẍ'
-    //                             ? "BELUM AKREDITASI"
-    //                             : "AKREDITASI",
-    //                     ];
-    //                 }
-
-
-    //             }
-
-    //             // --- Other regulasi kalau ada
-    //             if (!empty($request->other_regulasi)) {
-    //                 $cek_regulasi = MasterRegulasi::whereIn('id', $request->other_regulasi)
-    //                     ->select('id', 'peraturan as regulasi')
-    //                     ->get()->toArray();
-    //             }
-
-
-    //             foreach ($cek_lhp as $lhp) {
-    //                 if (!empty($lhp->lhpsEmisiCustom)) {
-    //                     // Group by page
-    //                     $groupedCustom = [];
-    //                     foreach ($lhp->lhpsEmisiCustom as $val) {
-    //                         $groupedCustom[$val->page][] = $val;
-    //                     }
-    //                 }
-
-    //                 // Buat mapping regulasi berdasarkan urutan halaman
-    //                 foreach ($cek_regulasi as $item) {
-    //                     $id_regulasi = "id_" . $item['id'];
-    //                     $page = array_search($item, $cek_regulasi) + 1;
-
-    //                     if (!empty($groupedCustom[$page])) {
-    //                         foreach ($groupedCustom[$page] as $val) {
-
-    //                             $hasil_uji = json_decode($val['hasil_uji'], true);
-    //                             $baku_mutu = json_decode($val['baku_mutu'], true);
-
-    //                             $data_custom[$id_regulasi][] = [
-    //                                 'id' => $val['id'],
-    //                                 'no_sampel' => $val['no_sampel'],
-    //                                 'nama_kendaraan' => $val['nama_kendaraan'] ?? '-',
-    //                                 'bobot' => $val['bobot_kendaraan'] ?? '-',
-    //                                 'tahun' => $val['tahun_kendaraan'] ?? '-',
-    //                                 'hasil_co' => $hasil_uji['CO'] ?? null,
-    //                                 'hasil_hc' => $hasil_uji['HC'] ?? null,
-    //                                 'hasil_op' => $hasil_uji['OP'] ?? null,
-    //                                 'baku_co' => $baku_mutu['CO'] ?? null,
-    //                                 'baku_hc' => $baku_mutu['HC'] ?? null,
-    //                                 'baku_op' => $baku_mutu['OP'] ?? null,
-    //                                 'tanggal_sampling' => $val['tanggal_sampling'] ?? null,
-    //                                 'status' => $val['akr'] == 'ẍ' ? "BELUM AKREDITASI" : "AKREDITASI",
-    //                             ];
-    //                         }
-    //                     }
-    //                 }
-    //             }
-
-
-
-    //             return response()->json([
-    //                 'status' => true,
-    //                 'data' => $data_entry,
-    //                 'next_page' => json_encode($data_custom),
-    //                 'keterangan' => [
-    //                     '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
-    //                     '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
-    //                     'ẍ Parameter belum terakreditasi.'
-    //                 ]
-    //             ], 200);
-    //         }
-
-    //         // =======================================
-    //         // 2️⃣ CASE: Jika BELUM ADA LHP EMISI
-    //         // =======================================
-
-    //         $mainData = [];
-    //         $methodsUsed = [];
-    //         $otherRegulations = [];
-
-    //         // Ambil data dari lapangan (hasil uji kendaraan)
-    //         $order_details = OrderDetail::where('cfr', $request->cfr)
-    //             ->where('is_active', true)->get();
-    //         // dd($order_details);
-    //         $no_sampel = $order_details->pluck('no_sampel')->toArray();
-
-
-    //         $lapangan = DataLapanganEmisiKendaraan::with('emisiOrder.kendaraan','detail')
-    //             ->whereIn('no_sampel', $no_sampel)
-    //             ->get();
-    //         if ($lapangan->isNotEmpty()) {
-    //             foreach ($lapangan as $lapangan) {
-
-    //                 $kendaraan = $lapangan->emisiOrder->kendaraan;
-    //                 $baku = MasterBakumutu::where('id_regulasi', $lapangan->emisiOrder->id_regulasi)
-    //                     ->where('is_active', true)
-    //                     ->get();
-    //                 $hc = $co = $op = '-';
-    //                 foreach ($baku as $xx) {
-    //                     if (in_array($xx->parameter, ['HC', 'HC (Bensin)', 'HC (Gas)']))
-    //                         $hc = $xx->baku_mutu;
-    //                     if (in_array($xx->parameter, ['CO', 'CO (Bensin)', 'CO (Gas)']))
-    //                         $co = $xx->baku_mutu;
-    //                     if (in_array($xx->parameter, ['Opasitas', 'Opasitas (Solar)']))
-    //                         $op = $xx->baku_mutu;
-    //                 }
-
-    //                 $tanggal_sampling = $order_details->where('no_sampel', $lapangan->no_sampel)->first()->tanggal_terima ?? null;
-
-    //                 $mainData[] = [
-    //                     'no_sampel' => $lapangan->no_sampel,
-    //                     'nama_kendaraan' => $lapangan->detail->keterangan_1 ?? $kendaraan->merk_kendaraan ?? '-',
-    //                     'bobot' => $kendaraan->bobot_kendaraan ?? '-',
-    //                     'tahun' => $kendaraan->tahun_pembuatan ?? '-',
-    //                     'hasil_co' => $lapangan->co,
-    //                     'hasil_hc' => $lapangan->hc,
-    //                     'hasil_op' => $lapangan->opasitas,
-    //                     'baku_co' => $co,
-    //                     'baku_hc' => $hc,
-    //                     'baku_op' => $op,
-    //                     'tanggal_sampling' => $tanggal_sampling,
-    //                     'status' => 'AKREDITASI'
-    //                 ];
-
-    //             }
-    //             ;
-    //         }
-
-    //         // --- handle other regulasi jika ada
-    //         if (!empty($request->other_regulasi)) {
-    //             foreach ($request->other_regulasi as $id_regulasi) {
-    //                 $otherRegulations["id_" . $id_regulasi] = $mainData;
-    //             }
-    //         }
-
-
-    //         return response()->json([
-    //             'status' => true,
-    //             'data' => $mainData,
-    //             'next_page' => json_encode($otherRegulations),
-    //             'keterangan' => [
-    //                 '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
-    //                 '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
-    //                 'ẍ Parameter belum terakreditasi.'
-    //             ]
-    //         ], 200);
-    //     } catch (\Throwable $e) {
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' => 'Terjadi kesalahan: ' . $e->getMessage(),
-    //             'line' => $e->getLine(),
-    //         ], 500);
-    //     }
-    // }
-
     public function handleDatadetail(Request $request)
     {
         try {
             $data_entry   = [];
             $data_custom  = [];
             $cek_regulasi = [];
+            $mdlCtx       = MdlEmisiKendaraanService::context();
 
             // =============================================
             // CASE 1: Ambil dari LHP jika ada
@@ -667,9 +483,9 @@ class DraftEmisiSumberBergerakController extends Controller
                             'nama_kendaraan'   => $val['nama_kendaraan'] ?? '-',
                             'bobot'            => $val['bobot_kendaraan'] ?? '-',
                             'tahun'            => $val['tahun_kendaraan'] ?? '-',
-                            'hasil_co'         => $hasilUji['CO'] ?? null,
-                            'hasil_hc'         => $hasilUji['HC'] ?? null,
-                            'hasil_op'         => $hasilUji['OP'] ?? null,
+                            'hasil_co'         => MdlEmisiKendaraanService::format($hasilUji['CO'] ?? null, 'CO', $mdlCtx),
+                            'hasil_hc'         => MdlEmisiKendaraanService::format($hasilUji['HC'] ?? null, 'HC', $mdlCtx),
+                            'hasil_op'         => MdlEmisiKendaraanService::format($hasilUji['OP'] ?? null, 'OP', $mdlCtx),
                             'baku_co'          => $bakuMutu['CO'] ?? null,
                             'baku_hc'          => $bakuMutu['HC'] ?? null,
                             'baku_op'          => $bakuMutu['OP'] ?? null,
@@ -711,9 +527,9 @@ class DraftEmisiSumberBergerakController extends Controller
                                     'nama_kendaraan'   => $val['nama_kendaraan'] ?? '-',
                                     'bobot'            => $val['bobot_kendaraan'] ?? '-',
                                     'tahun'            => $val['tahun_kendaraan'] ?? '-',
-                                    'hasil_co'         => $hasil_uji['CO'] ?? null,
-                                    'hasil_hc'         => $hasil_uji['HC'] ?? null,
-                                    'hasil_op'         => $hasil_uji['OP'] ?? null,
+                                    'hasil_co'         => MdlEmisiKendaraanService::format($hasil_uji['CO'] ?? null, 'CO', $mdlCtx),
+                                    'hasil_hc'         => MdlEmisiKendaraanService::format($hasil_uji['HC'] ?? null, 'HC', $mdlCtx),
+                                    'hasil_op'         => MdlEmisiKendaraanService::format($hasil_uji['OP'] ?? null, 'OP', $mdlCtx),
                                     'baku_co'          => $baku_mutu['CO'] ?? null,
                                     'baku_hc'          => $baku_mutu['HC'] ?? null,
                                     'baku_op'          => $baku_mutu['OP'] ?? null,
@@ -755,13 +571,20 @@ class DraftEmisiSumberBergerakController extends Controller
                         ->where('is_active', true)->get();
 
                     $hc = $co = $op = '-';
+                    $bakuParam = ['CO' => null, 'HC' => null, 'OP' => null];
                     foreach ($baku as $xx) {
-                        if (in_array($xx->parameter, ['HC', 'HC (Bensin)', 'HC (Gas)']))
+                        if (in_array($xx->parameter, ['HC', 'HC (Bensin)', 'HC (Gas)'])) {
                             $hc = $xx->baku_mutu;
-                        if (in_array($xx->parameter, ['CO', 'CO (Bensin)', 'CO (Gas)']))
+                            $bakuParam['HC'] = $xx;
+                        }
+                        if (in_array($xx->parameter, ['CO', 'CO (Bensin)', 'CO (Gas)'])) {
                             $co = $xx->baku_mutu;
-                        if (in_array($xx->parameter, ['Opasitas', 'Opasitas (Solar)']))
+                            $bakuParam['CO'] = $xx;
+                        }
+                        if (in_array($xx->parameter, ['Opasitas', 'Opasitas (Solar)'])) {
                             $op = $xx->baku_mutu;
+                            $bakuParam['OP'] = $xx;
+                        }
                     }
 
                     $tanggal_sampling = $order_details
@@ -772,9 +595,9 @@ class DraftEmisiSumberBergerakController extends Controller
                         'nama_kendaraan'   => $lap->detail->keterangan_1 ?? $kendaraan->merk_kendaraan ?? '-',
                         'bobot'            => $kendaraan->bobot_kendaraan ?? '-',
                         'tahun'            => $kendaraan->tahun_pembuatan ?? '-',
-                        'hasil_co'         => $lap->co,
-                        'hasil_hc'         => $lap->hc,
-                        'hasil_op'         => $lap->opasitas,
+                        'hasil_co'         => MdlEmisiKendaraanService::format($lap->co, 'CO', $mdlCtx, $bakuParam['CO']),
+                        'hasil_hc'         => MdlEmisiKendaraanService::format($lap->hc, 'HC', $mdlCtx, $bakuParam['HC']),
+                        'hasil_op'         => MdlEmisiKendaraanService::format($lap->opasitas, 'OP', $mdlCtx, $bakuParam['OP']),
                         'baku_co'          => $co,
                         'baku_hc'          => $hc,
                         'baku_op'          => $op,

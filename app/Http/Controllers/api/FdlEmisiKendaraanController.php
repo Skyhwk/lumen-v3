@@ -14,6 +14,7 @@ use App\Models\MasterKaryawan;
 use App\Models\Parameter;
 use App\Models\MasterRegulasi;
 use App\Models\MasterBakumutu;
+use App\Services\MdlEmisiKendaraanService;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -96,6 +97,21 @@ class FdlEmisiKendaraanController extends Controller
             } else {
                 $bakumutu = [];
             }
+
+            $bakuParam = ['CO' => null, 'HC' => null, 'OP' => null];
+            foreach ($bakumutu as $val) {
+                if (in_array($val->parameter, ['CO', 'Co', 'CO (Bensin)', 'CO (Gas)'])) {
+                    $bakuParam['CO'] = $val;
+                } elseif (in_array($val->parameter, ['HC', 'HC (Bensin)', 'HC (Gas)'])) {
+                    $bakuParam['HC'] = $val;
+                } elseif (in_array($val->parameter, ['Opasitas', 'Opasitas (Solar)'])) {
+                    $bakuParam['OP'] = $val;
+                }
+            }
+            $mdlCtx = MdlEmisiKendaraanService::context();
+            $hasilCo = MdlEmisiKendaraanService::format($data1->co, 'CO', $mdlCtx, $bakuParam['CO']);
+            $hasilHc = MdlEmisiKendaraanService::format($data1->hc, 'HC', $mdlCtx, $bakuParam['HC']);
+            $hasilOp = MdlEmisiKendaraanService::format($data1->opasitas, 'OP', $mdlCtx, $bakuParam['OP']);
             
             foreach($bakumutu as $keys =>$val){
                 if($val->parameter == 'CO' || $val->parameter == 'CO (Bensin)' || $val->parameter == 'Co' || $val->parameter == 'CO (Gas)'){
@@ -117,16 +133,14 @@ class FdlEmisiKendaraanController extends Controller
                         $status = 'Tidak Memenuhi Baku Mutu';
                     }
                 }
-            $co = $data1->co;
-            if($data1->co!=null && $data1->co < 0.02)$co = '<0.02';
             $data[0]['param'] =  'CO';
-            $data[0]['hasil'] =  $co;
+            $data[0]['hasil'] =  $hasilCo;
             $data[0]['status'] =  $status_co;
             $data[1]['param'] =  'HC';
-            $data[1]['hasil'] =  $data1->hc;
+            $data[1]['hasil'] =  $hasilHc;
             $data[1]['status'] =  $status_hc;
             $data[2]['param'] =  'Opasitas';
-            $data[2]['hasil'] =  $data1->opasitas;
+            $data[2]['hasil'] =  $hasilOp;
             $data[2]['status'] =  $status;
 
             }

@@ -5,6 +5,10 @@ namespace App\Http\Controllers\api;
 use App\Helpers\HelperSatuan;
 use App\Http\Controllers\Controller;
 use App\Models\DataLapanganSwab;
+use App\Models\DebuPersonalHeader;
+use App\Models\DirectLainHeader;
+use App\Models\DustfallHeader;
+use App\Models\PartikulatHeader;
 use App\Models\HistoryAppReject;
 use App\Models\KebisinganHeader;
 use App\Models\LingkunganHeader;
@@ -19,6 +23,7 @@ use App\Models\Subkontrak;
 use App\Models\SwabTestHeader;
 use App\Models\WsValueLingkungan;
 use App\Models\WsValueUdara;
+use App\Services\WsFinalResultEditLogService;
 use Carbon\Carbon;
 use Datatables;
 use Illuminate\Http\Request;
@@ -851,6 +856,102 @@ class WsFinalUdaraSwabTesController extends Controller
                 'message' => 'Gagal mengapprove data: ' . $th->getMessage(),
                 'success' => false,
             ], 500);
+        }
+    }
+
+    public function updateNilaiUji(Request $request)
+    {
+        DB::beginTransaction();
+        try {
+            if (!$request->filled('nilai_uji') || !trim((string) $request->catatan)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Nilai uji dan catatan wajib diisi',
+                ], 422);
+            }
+
+            $wsList = WsValueUdara::where('no_sampel', $request->no_sampel)->get();
+            if ($wsList->isEmpty()) {
+                return response()->json(
+                    [
+                        'message' => 'Data WsValueUdara tidak ditemukan.',
+                    ],
+                    404
+                );
+            }
+            $headerMap = [
+                'id_microbiologi_header' => MicrobioHeader::class,
+            ];
+            foreach ($wsList as $wsUdara) {
+                if ($wsUdara->id_subkontrak) {
+                    $valid = Subkontrak::where('id', $wsUdara->id_subkontrak)->where('parameter', $request->parameter)->exists();
+                    if ($valid) {
+                        for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
+                            $wsUdara->{"f_koreksi_$i"} = $request->nilai_uji;
+                        }
+                        $wsUdara->save();
+                        WsFinalResultEditLogService::record($request, $this->karyawan);
+                        DB::commit();
+                        return response()->json([
+                            'success' => true,
+                            'message' => 'Hasil berhasil direplace',
+                        ]);
+                    }
+                }
+                foreach ($headerMap as $field => $model) {
+                    if ($wsUdara->$field) {
+                        $valid = $model::where('id', $wsUdara->$field)->where('parameter', $request->parameter)->where('is_active', 1)->exists();
+                        if ($valid) {
+                            for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
+                                $wsUdara->{"f_koreksi_$i"} = $request->nilai_uji;
+                            }
+                            $wsUdara->save();
+                            WsFinalResultEditLogService::record($request, $this->karyawan);
+                            DB::commit();
+                            return response()->json([
+                                'success' => true,
+                                'message' => 'Hasil berhasil direplace',
+                            ]);
+                        }
+                    }
+                }
+            }
+
+            $subkontrak = Subkontrak::create([
+                'no_sampel' => $request->no_sampel,
+                'parameter' => $request->parameter,
+                'created_by' => $this->karyawan,
+                'category_id' => 4,
+                'is_approve' => 1,
+                'approved_by' => $this->karyawan,
+                'approved_at' => Carbon::now(),
+            ]);
+            $wsUdara = $wsList->first();
+            foreach ($headerMap as $field => $model) {
+                $wsUdara->$field = null;
+            }
+            $wsUdara->id_subkontrak = $subkontrak->id;
+            for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
+                $wsUdara->{"f_koreksi_$i"} = $request->nilai_uji;
+            }
+            $wsUdara->save();
+            WsFinalResultEditLogService::record($request, $this->karyawan);
+            DB::commit();
+            return response()->json([
+                'success' => true,
+                'message' => 'Hasil berhasil disimpan ke subkontrak baru',
+            ]);
+        } catch (\Throwable $e) {
+            dd($e);
+            DB::rollBack();
+            \Log::error($e);
+            return response()->json(
+                [
+                    'success' => false,
+                    'message' => 'Terjadi kesalahan',
+                ],
+                500
+            );
         }
     }
 
