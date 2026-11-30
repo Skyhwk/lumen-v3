@@ -225,43 +225,6 @@ class PermohonanPenyesuaianGajiController extends Controller
         ]);
     }
 
-    public function indexSeniorManagerInbox(Request $request)
-    {
-        if (!SalaryAdjustmentWorkflowService::isSeniorManagerGrade($this->grade)) {
-            return response()->json(['success' => false, 'message' => 'Hanya Senior Manager yang dapat mengakses inbox ini'], 403);
-        }
-        if (!Schema::hasColumn('salary_adjustment_requests', 'senior_manager_id')) {
-            return response()->json(['success' => false, 'message' => 'Kolom senior_manager_id belum tersedia. Jalankan migrasi terlebih dahulu.'], 503);
-        }
-
-        $periode = $request->periode ?? date('Y');
-        $query = $this->seniorManagerInboxQuery($periode)
-            ->select(
-                'sar.id',
-                'sar.no_document',
-                'sar.request_type',
-                'sar.employee_id',
-                'sar.jabatan',
-                'sar.status',
-                'sar.created_at',
-                'sar.catatan_tambahan',
-                'karyawan.nama_lengkap',
-                'd.nama_divisi',
-                'sender.nama_lengkap as manager_pengaju'
-            )
-            ->orderByDesc('sar.id');
-
-        return $this->applyDatatablesFilter(
-            $this->decorateRequestTypeColumn(
-                Datatables::of($query)
-                    ->addColumn('status_label', function ($row) {
-                        return SalaryAdjustmentWorkflowService::statusLabel($row->status);
-                    })
-                    ->addColumn('can_respond', fn () => true)
-            )
-        )->make(true);
-    }
-
     public function respondSeniorManager(Request $request)
     {
         if (!SalaryAdjustmentWorkflowService::isSeniorManagerGrade($this->grade)) {
@@ -1210,7 +1173,8 @@ class PermohonanPenyesuaianGajiController extends Controller
 
     private function seniorManagerInboxCount($periode): int
     {
-        if (!SalaryAdjustmentWorkflowService::isSeniorManagerGrade($this->grade)
+        if (
+            !SalaryAdjustmentWorkflowService::isSeniorManagerGrade($this->grade)
             || !Schema::hasColumn('salary_adjustment_requests', 'senior_manager_id')
         ) {
             return 0;
