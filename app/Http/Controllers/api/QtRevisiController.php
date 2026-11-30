@@ -8,6 +8,7 @@ use App\Models\OrderHeader;
 use App\Services\DateColumnFilterService;
 use Illuminate\Http\Request;
 use Yajra\DataTables\Facades\DataTables;
+use App\Services\SalesOwnershipScopeService;
 
 class QtRevisiController extends Controller
 {
@@ -21,19 +22,7 @@ class QtRevisiController extends Controller
             ->where('is_active', 1)
             ->orderBy('tanggal_penawaran', 'desc');
 
-        $jabatan = $request->attributes->get('user')->karyawan->id_jabatan;
-        switch ($jabatan) {
-            case 24: // Sales Staff
-                $data->where('sales_id', $this->user_id);
-                break;
-            case 21: // Sales Supervisor
-                $bawahan = MasterKaryawan::whereJsonContains('atasan_langsung', (string) $this->user_id)
-                    ->pluck('id')
-                    ->toArray();
-                array_push($bawahan, $this->user_id);
-                $data->whereIn('sales_id', $bawahan);
-                break;
-        }
+        app(SalesOwnershipScopeService::class)->applyToQuery($data, 'sales_id');
 
         return DataTables::of($data)
             ->addColumn('status_quotation', function ($row) {

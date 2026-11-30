@@ -38,6 +38,7 @@ use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use App\Services\SalesOwnershipScopeService;
 
 class QtOrderedController extends Controller
 {
@@ -139,19 +140,7 @@ class QtOrderedController extends Controller
                 }
             }
 
-            $jabatan = $request->attributes->get('user')->karyawan->id_jabatan;
-            switch ($jabatan) {
-                case 24: // Sales Staff
-                    $data->where('sales_id', $this->user_id);
-                    break;
-                case 21: // Sales Supervisor
-                    $bawahan = MasterKaryawan::whereJsonContains('atasan_langsung', (string) $this->user_id)
-                        ->pluck('id')
-                        ->toArray();
-                    array_push($bawahan, $this->user_id);
-                    $data->whereIn('sales_id', $bawahan);
-                    break;
-            }
+            app(SalesOwnershipScopeService::class)->applyToQuery($data, 'sales_id');
 
             return DataTables::of($data)
                 ->addColumn('count_jadwal', function ($row) {
@@ -247,19 +236,7 @@ class QtOrderedController extends Controller
                 }
             }
 
-            $jabatan = $request->attributes->get('user')->karyawan->id_jabatan;
-            switch ($jabatan) {
-                case 24: // Sales Staff
-                    $data->where('sales_id', $this->user_id);
-                    break;
-                case 21: // Sales Supervisor
-                    $bawahan = MasterKaryawan::whereJsonContains('atasan_langsung', (string) $this->user_id)
-                        ->pluck('id')
-                        ->toArray();
-                    array_push($bawahan, $this->user_id);
-                    $data->whereIn('sales_id', $bawahan);
-                    break;
-            }
+            app(SalesOwnershipScopeService::class)->applyToQuery($data, 'sales_id');
 
             $data = $data->get();
 
@@ -476,18 +453,25 @@ class QtOrderedController extends Controller
     {
         DB::beginTransaction();
         try {
-            if ($request->mode == 'non_kontrak' || $request->mode == "null") {
-                $data = QuotationNonKontrak::where('is_active', true)
-                    ->where('id', $request->id)
-                    ->first();
+            $mode = ($request->mode == 'null' || $request->mode === null)
+                ? 'non_kontrak'
+                : $request->mode;
+            [$data, $denied] = app(SalesOwnershipScopeService::class)->loadQuotationWithAccess($request->id, $mode);
+            if ($denied) {
+                DB::rollback();
+                return $denied;
+            }
+            if (!$data) {
+                DB::rollback();
+                return response()->json(['message' => 'Data quotation tidak ditemukan.'], 404);
+            }
+
+            if ($mode == 'non_kontrak') {
                 $type_doc = 'quotation';
                 if (count(json_decode($data->data_pendukung_sampling)) == 0) {
                     $data->is_ready_order = 1;
                 }
-            } else if ($request->mode == 'kontrak') {
-                $data = QuotationKontrakH::where('is_active', true)
-                    ->where('id', $request->id)
-                    ->first();
+            } else if ($mode == 'kontrak') {
                 $type_doc = 'quotation_kontrak';
             }
 
@@ -537,6 +521,17 @@ class QtOrderedController extends Controller
     {
         // DB::beginTransaction();
         try {
+            $mode = ($request->status_quotation == 'null' || $request->status_quotation === null)
+                ? 'non_kontrak'
+                : $request->status_quotation;
+            [$qt, $denied] = app(SalesOwnershipScopeService::class)->loadQuotationWithAccess($request->id, $mode);
+            if ($denied) {
+                return $denied;
+            }
+            if (!$qt) {
+                return response()->json(['message' => 'Data quotation tidak ditemukan.'], 404);
+            }
+
             if ($request->status_quotation == 'non_kontrak' || $request->status_quotation == 'null') {
                 $job = new CopyNonKontrakJob($this->idcabang, $this->karyawan, $request->id);
                 $this->dispatch($job);

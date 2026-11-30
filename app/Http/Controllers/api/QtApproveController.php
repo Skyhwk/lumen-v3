@@ -25,6 +25,7 @@ use App\Services\GetAtasan;
 use App\Services\SendEmail;
 use App\Services\Printing;
 use Illuminate\Support\Facades\DB;
+use App\Services\SalesOwnershipScopeService;
 
 
 class QtApproveController extends Controller
@@ -57,19 +58,7 @@ class QtApproveController extends Controller
                 ->whereYear('tanggal_penawaran', $request->periode);
         }
 
-        $jabatan = $request->attributes->get('user')->karyawan->id_jabatan;
-        switch ($jabatan) {
-            case 24: // Sales Staff
-                $data->where('sales_id', $this->user_id);
-                break;
-            case 21: // Sales Supervisor
-                $bawahan = MasterKaryawan::whereJsonContains('atasan_langsung', (string) $this->user_id)
-                    ->pluck('id')
-                    ->toArray();
-                array_push($bawahan, $this->user_id);
-                $data->whereIn('sales_id', $bawahan);
-                break;
-        }
+        app(SalesOwnershipScopeService::class)->applyToQuery($data, 'sales_id');
 
         return Datatables::of($data)
             ->filterColumn('created_at', function ($query, $keyword) use ($request) {
@@ -92,8 +81,16 @@ class QtApproveController extends Controller
 
     public function approve(Request $request)
     {
+        [$quotation, $denied] = app(SalesOwnershipScopeService::class)->loadQuotationWithAccess($request->id, $request->mode);
+        if ($denied) {
+            return $denied;
+        }
+        if (!$quotation) {
+            return response()->json(['message' => 'Data quotation tidak ditemukan.'], 404);
+        }
+
         if ($request->mode == 'non_kontrak') {
-            $quotationNonKontrak = QuotationNonKontrak::where('id', $request->id)->first();
+            $quotationNonKontrak = $quotation;
 
             // GENERATE QR
             (new GenerateQrDocument())->insert('quotation_non_kontrak', $quotationNonKontrak, $this->karyawan);
@@ -121,7 +118,7 @@ class QtApproveController extends Controller
 
             $quotationNonKontrak->save();
         } else if ($request->mode == 'kontrak') {
-            $quotationKontrak = QuotationKontrakH::where('id', $request->id)->first();
+            $quotationKontrak = $quotation;
 
             // GENERATE QR
             (new GenerateQrDocument())->insert('quotation_kontrak', $quotationKontrak, $this->karyawan);
