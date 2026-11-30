@@ -116,6 +116,8 @@ class Kernel extends ConsoleKernel
         Commands\VoidNeverOrderedQuotationsCommand::class,
         Commands\SyncPrinterStatusCommand::class,
         Commands\InspectSkK3RefsCommand::class,
+        Commands\PrgProjectSmokeCommand::class,
+        Commands\PrgProjectAnnualExportCommand::class,
         // Commands\LhpBackfillCommand::class,
         // Commands\LhpRefreshKpgiDetailCommand::class,
         // Commands\LhpRefreshLingHeaderCommand::class,
