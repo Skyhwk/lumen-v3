@@ -104,6 +104,16 @@ class RekapQuotationController extends Controller
                     }
                     $query->where($tableName . '.updated_by', 'like', '%' . $keyword . '%');
                 })
+                ->filterColumn('created_at', function ($query, $keyword) use ($tableName) {
+                    DateColumnFilterService::apply($query, $tableName . '.created_at', $keyword);
+                })
+                ->filterColumn('created_by', function ($query, $keyword) use ($tableName) {
+                    $keyword = trim((string) $keyword);
+                    if ($keyword === '') {
+                        return;
+                    }
+                    $query->where($tableName . '.created_by', 'like', '%' . $keyword . '%');
+                })
                 ->filterColumn('status_quotation', function ($query, $keyword) use ($tableName) {
                     $keyword = trim((string) $keyword);
                     if ($keyword === '') {
@@ -215,7 +225,7 @@ class RekapQuotationController extends Controller
             $spreadsheet = new Spreadsheet();
             $sheet = $spreadsheet->getActiveSheet();
             $sheet->setTitle('Recap QT');
-            $lastCol = 'W';
+            $lastCol = 'Y'; // 25 kolom (A-Y): index FE tanpa Action + Keterangan Void
 
             $sheet->setCellValue('A1', 'REPORT RECAP QUOTATION');
             $sheet->mergeCells('A1:' . $lastCol . '1');
@@ -256,6 +266,8 @@ class RekapQuotationController extends Controller
                 'Nilai Tagihan',
                 'Nama Sales',
                 'Nama Administrasi',
+                'Created At',
+                'Created By',
                 'Keterangan Void',
             ];
 
@@ -309,8 +321,14 @@ class RekapQuotationController extends Controller
                 $sheet->setCellValue('R' . $rowNum, (float) ($row->total_ppn ?? 0));
                 $sheet->setCellValue('S' . $rowNum, (float) ($row->total_pph ?? 0));
                 $sheet->setCellValue('T' . $rowNum, (float) ($row->piutang ?? 0));
+                $createdAt = $row->created_at
+                    ? Carbon::parse($row->created_at)->locale('id')->translatedFormat('d F Y H:i')
+                    : '-';
+
                 $sheet->setCellValue('U' . $rowNum, optional($row->sales)->nama_lengkap ?? '-');
                 $sheet->setCellValue('V' . $rowNum, $row->updated_by ?? '-');
+                $sheet->setCellValue('W' . $rowNum, $createdAt);
+                $sheet->setCellValue('X' . $rowNum, $row->created_by ?? '-');
                 $sheet->setCellValueExplicit(
                     $lastCol . $rowNum,
                     $this->formatVoidDescription($row->alasanVoidQt),
