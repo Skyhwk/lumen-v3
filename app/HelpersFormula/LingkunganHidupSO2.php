@@ -51,16 +51,19 @@ class LingkunganHidupSO2
             // C (PPM) : 24.45*(C2/64.066)
             $C2 = \str_replace(",", "", number_format(24.45 * floatval($C1) / 64.066, 5));
 
-            $C14 = $C2;
-
+            
             // Vu (Nm3) = Rerata Laju Alir*t
             $Vu_alt = round($data->average_flow * $data->durasi, 4);
-
+            
             // C (ug/m3) = (a/Vu)*1000
             $C15 = round((floatval($value) / floatval($Vu_alt)) * 1000, 4);
-
+            
             // C17 = C16/1000
             $C16 = round(floatval($C15) / 1000, 4);
+            
+            // 30-11-2026 update rumus permintaan TA
+            // C15 (BDS)
+            $C14 = 24.45 * ($C16 / 64.066);
 
             $C_value[] = $C;
             $C1_value[] = $C1;
