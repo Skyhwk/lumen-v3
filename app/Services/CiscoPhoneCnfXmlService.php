@@ -517,7 +517,7 @@ class CiscoPhoneCnfXmlService
         $this->appendTextNode($doc, $device, 'certHash', '');
         $this->appendTextNode($doc, $device, 'encrConfig', 'false');
 
-        return $doc->saveXML();
+        return $this->serializeCiscoXml($doc);
     }
 
     private function resolveEmbeddedPhonebookUrl(array $config): string
@@ -582,7 +582,7 @@ class CiscoPhoneCnfXmlService
 
         $this->appendDeviceDirectoryUrl($doc, $device, $config);
 
-        return $doc->saveXML();
+        return $this->serializeCiscoXml($doc);
     }
 
     private function generateFullXml(array $config, string $phoneModel, ?string $userId, ?string $password): string
@@ -609,7 +609,7 @@ class CiscoPhoneCnfXmlService
             $this->appendTextNode($doc, $device, 'password', $password);
         }
 
-        return $doc->saveXML();
+        return $this->serializeCiscoXml($doc);
     }
 
     private function appendMinimalSipProfile(DOMDocument $doc, \DOMElement $device, array $config, string $phoneModel, string $transport): void
@@ -948,10 +948,18 @@ class CiscoPhoneCnfXmlService
     private function appendTextNode(DOMDocument $doc, \DOMElement $parent, string $name, string $value): void
     {
         $node = $doc->createElement($name);
-        if ($value !== '') {
-            $node->appendChild($doc->createTextNode($value));
-        }
+        $node->appendChild($doc->createTextNode($value));
         $parent->appendChild($node);
+    }
+
+    /**
+     * Firmware SIP Cisco (78xx/3905) parser XML-nya ketat:
+     * - file dari Windows (CRLF + <tag></tag>) register normal
+     * - file hasil PHP di Linux (LF + <tag/>) sering stuck "Registering"
+     */
+    private function serializeCiscoXml(DOMDocument $doc): string
+    {
+        return $this->normalizeCiscoXmlBytes($doc->saveXML() ?: '');
     }
 
     public function writeToTftp(string $xml, string $mac): array
@@ -970,7 +978,8 @@ class CiscoPhoneCnfXmlService
             throw new \RuntimeException("Folder TFTP tidak dapat ditulis: {$directory}");
         }
 
-        $written = file_put_contents($fullPath, $xml);
+        $xml = $this->normalizeCiscoXmlBytes($xml);
+        $written = file_put_contents($fullPath, $xml, LOCK_EX);
         if ($written === false) {
             throw new \RuntimeException("Gagal menulis file konfigurasi: {$fullPath}");
         }
@@ -992,5 +1001,18 @@ class CiscoPhoneCnfXmlService
         if (is_file($fullPath)) {
             @unlink($fullPath);
         }
+    }
+
+    public function normalizeCiscoXmlBytes(string $xml): string
+    {
+        if (strncmp($xml, "\xEF\xBB\xBF", 3) === 0) {
+            $xml = substr($xml, 3);
+        }
+
+        $xml = preg_replace('/<([A-Za-z_][\w.\-]*)([^>]*)\s*\/>/', '<$1$2></$1>', $xml) ?? $xml;
+        $xml = str_replace(["\r\n", "\r"], "\n", $xml);
+        $xml = str_replace("\n", "\r\n", $xml);
+
+        return $xml;
     }
 }
