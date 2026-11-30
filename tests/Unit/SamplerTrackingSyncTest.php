@@ -2721,6 +2721,82 @@ class SamplerTrackingSyncTest extends TestCase
         }));
     }
 
+    public function testGroupedMonitorOffersOnlyBlockedSesaatMembers(): void
+    {
+        $connection = $this->db->getConnection('mysql');
+        $schema = $connection->getSchemaBuilder();
+        if (!$schema->hasColumn('order_header', 'id_pelanggan')) {
+            $schema->table('order_header', function (Blueprint $table) {
+                $table->integer('id_pelanggan')->nullable();
+            });
+        }
+        $schema->dropIfExists('sampler_tracking_activity_opens');
+        (new \CreateSamplerTrackingActivityOpens())->up();
+        $schema->create('master_karyawan', function (Blueprint $table) {
+            $table->increments('id');
+            $table->string('nama_lengkap');
+        });
+
+        $date = '2026-09-19';
+        $pending = [];
+        foreach ([['ORD-LONG', 2, 501], ['ORD-SAME', 0, 501], ['ORD-TARGET', 0, 502]] as [$order, $duration, $customer]) {
+            $session = SamplerTrackingSession::create([
+                'team_key' => $order,
+                'tanggal_sampling' => $date,
+                'nama_perusahaan' => 'Pelanggan ' . $customer,
+                'no_order' => $order,
+                'is_active' => true,
+            ]);
+            $connection->table('order_header')->insert([
+                'no_document' => 'QT-' . $order,
+                'no_order' => $order,
+                'id_pelanggan' => $customer,
+                'is_active' => true,
+            ]);
+            foreach ([10 => 'A', 20 => 'B'] as $samplerId => $name) {
+                $member = SamplerTrackingMember::create([
+                    'sampler_tracking_session_id' => $session->id,
+                    'sampler_id' => $samplerId,
+                    'sampler_name' => $name,
+                    'effective_duration' => $duration,
+                    'is_active' => true,
+                ]);
+                if ($order === 'ORD-TARGET') {
+                    $pending[] = $member;
+                    continue;
+                }
+                $connection->table('sampler_tracking_events')->insert([
+                    'sampler_tracking_session_id' => $session->id,
+                    'sampler_tracking_member_id' => $member->id,
+                    'event_type' => 'checkin',
+                    'event_at' => $date . ' 08:00:00',
+                ]);
+            }
+        }
+
+        $rows = $this->service->listTrackingRows($date)['data'];
+        $this->assertCount(1, $rows);
+        $row = $rows->first();
+        $this->assertSame('ORD-LONG', $row['session']->no_order);
+        $this->assertSame(array_map(fn ($member) => $member->id, $pending), array_column($row['open_activity_targets'], 'member_id'));
+        $this->assertSame(['ORD-TARGET', 'ORD-TARGET'], array_column($row['open_activity_targets'], 'no_order'));
+
+        $openService = new \App\Services\SamplerTrackingActivityOpenService();
+        $openService->open($pending[0]->id, 601, 'Buka penugasan sesaat');
+        $targets = $this->service->listTrackingRows($date)['data']->first()['open_activity_targets'];
+        $this->assertSame([$pending[1]->id], array_column($targets, 'member_id'));
+
+        $connection->table('sampler_tracking_events')->insert([
+            'sampler_tracking_session_id' => $pending[1]->sampler_tracking_session_id,
+            'sampler_tracking_member_id' => $pending[1]->id,
+            'event_type' => 'checkin',
+            'event_at' => $date . ' 09:00:00',
+        ]);
+        $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+        $this->expectExceptionMessage('Sampler sudah check-in pada penugasan ini.');
+        $openService->open($pending[1]->id, 601, 'Permintaan dari daftar lama');
+    }
+
     public function testOpenActivityIconHiddenWhenAllAssignmentsAreSesaat(): void
     {
         $connection = $this->db->getConnection('mysql');
@@ -2755,6 +2831,7 @@ class SamplerTrackingSyncTest extends TestCase
         $rows = $this->service->listTrackingRows('2026-09-19', 10)['data'];
         foreach ($rows as $row) {
             $this->assertNotTrue($row['can_open_parallel_activity'] ?? false);
+            $this->assertSame([], $row['open_activity_targets']);
         }
     }
 

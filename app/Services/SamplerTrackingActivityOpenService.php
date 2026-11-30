@@ -178,29 +178,31 @@ class SamplerTrackingActivityOpenService
                 throw new HttpException(422, 'Open activity hanya untuk penugasan sesaat.');
             }
 
-            $activitySessionIds = array_map('intval', $session->activity_session_ids ?? [$session->id]);
-            if ($this->hasActiveGrantForMember(
-                $member->sampler_id,
-                (int) $member->id,
-                $activitySessionIds,
-                (int) $member->sampler_tracking_session_id,
-                SamplerTrackingActivity::grantMemberIds($member)
-            )) {
-                throw new HttpException(422, 'Activity ini sudah dibuka untuk sampler.');
-            }
-
             $tracking = app(SamplerTrackingService::class);
             $sessions = $tracking->listByDate(
                 $session->tanggal_sampling,
                 $member->sampler_id,
                 $member->sampler_name
             );
+            $targetSession = $sessions->first(function ($candidate) use ($session) {
+                return in_array((int) $session->id, array_map('intval', $candidate->activity_session_ids ?? [$candidate->id]), true);
+            });
+            $targetMember = $targetSession ? $this->sessionMemberForSampler($targetSession, $member) : null;
+            if (!$targetMember || !SamplerTrackingActivity::isSesaat($targetMember)) {
+                throw new HttpException(422, 'Penugasan sesaat ini sudah tidak tersedia untuk sampler.');
+            }
+            if (SamplerTrackingActivity::hasEvent($targetMember, 'checkin')) {
+                throw new HttpException(422, 'Sampler sudah check-in pada penugasan ini.');
+            }
 
             if (!$tracking->samplerHasNonSesaatAssignment($sessions, $member->sampler_id, $member->sampler_name)) {
                 throw new HttpException(422, 'Open activity hanya untuk kombinasi sesaat dengan penugasan 8 jam / multi hari di hari yang sama.');
             }
 
-            $state = $this->parallelCheckinState($member, $session, $sessions);
+            $state = $this->parallelCheckinState($targetMember, $targetSession, $sessions);
+            if ($state['grant']) {
+                throw new HttpException(422, 'Activity ini sudah dibuka untuk sampler.');
+            }
             if (!$state['blocked']) {
                 throw new HttpException(422, 'Sampler tidak terkunci check-in paralel pada penugasan ini.');
             }
