@@ -57,9 +57,12 @@ class CreateInvoiceJob extends Job
         $this->acquireLock($lockName);
         $createdInvoices = [];
         $transactionStarted = false;
+        $mode = (string) ($this->payload['mode'] ?? 'initial');
 
         try {
-            if (Invoice::where('no_order', $orderHeader->no_order)->where('is_active', 1)->exists()) {
+            if ($mode !== 'additional'
+                && Invoice::where('no_order', $orderHeader->no_order)->where('is_active', 1)->exists()
+            ) {
                 Log::info('CreateInvoiceJob: invoice order sudah ada, proses dilewati.', [
                     'no_order' => $orderHeader->no_order,
                 ]);
@@ -69,7 +72,9 @@ class CreateInvoiceJob extends Job
             DB::beginTransaction();
             $transactionStarted = true;
 
-            if ($this->quotationType === 'kontrak' && ($this->payload['jenis_tagihan'] ?? null) === 'periode') {
+            if ($mode === 'additional') {
+                $createdInvoices = $this->createAdditionalInvoices($orderHeader, $quotation);
+            } elseif ($this->quotationType === 'kontrak' && ($this->payload['jenis_tagihan'] ?? null) === 'periode') {
                 $createdInvoices = $this->createKontrakPeriodeInvoices($orderHeader, $quotation);
             } else {
                 $createdInvoices = $this->createDefaultInvoices($orderHeader, $quotation);
@@ -84,6 +89,7 @@ class CreateInvoiceJob extends Job
             Log::error('CreateInvoiceJob: gagal membuat invoice. ' . $th->getMessage(), [
                 'no_order' => $orderHeader->no_order,
                 'no_document' => $quotation->no_document,
+                'mode' => $mode,
                 'line' => $th->getLine(),
             ]);
 
@@ -95,6 +101,205 @@ class CreateInvoiceJob extends Job
         if (count($createdInvoices) > 0) {
             $this->renderInvoice($createdInvoices, $quotation->no_document);
         }
+    }
+
+    /**
+     * Invoice tambahan dari reorder (nomor baru). Update invoice lama tetap sync di controller.
+     *
+     * @return list<string>
+     */
+    private function createAdditionalInvoices($orderHeader, $quotation)
+    {
+        $variant = (string) ($this->payload['variant'] ?? 'default');
+        $first = (bool) ($this->payload['first'] ?? true);
+        $firstPeriode = (bool) ($this->payload['first_periode'] ?? false);
+        $periode = $this->payload['periode'] ?? null;
+
+        if ($variant === 'kontrak_periode') {
+            if ($periode === null || $periode === '') {
+                Log::warning('CreateInvoiceJob additional kontrak_periode tanpa periode.', [
+                    'no_order' => $orderHeader->no_order,
+                ]);
+                return [];
+            }
+
+            $no = $this->insertAdditionalKontrakPeriodeInvoice(
+                $orderHeader,
+                $quotation,
+                (string) $periode,
+                $first,
+                $firstPeriode
+            );
+
+            return $no ? [$no] : [];
+        }
+
+        $no = $this->insertAdditionalDefaultInvoice($orderHeader, $quotation, $first);
+
+        return $no ? [$no] : [];
+    }
+
+    /**
+     * Mirror ReadyOrderController::createInvoice (jatuh tempo +90 hari).
+     */
+    private function insertAdditionalDefaultInvoice($orderHeader, $quotation, $first)
+    {
+        $rekening = ($quotation->total_ppn != null || $quotation->total_ppn != 0) ? 'ppn' : 'non-ppn';
+        $jadwal = Jadwal::where('no_quotation', $quotation->no_document)->orderBy('tanggal', 'asc')->first();
+        $jadwalTanggal = $jadwal ? $jadwal->tanggal : Carbon::now()->format('Y-m-d');
+        $tanggalJatuhTempo = Carbon::parse($jadwalTanggal)->addDays(90)->format('Y-m-d');
+        $cekRekening = $rekening == 'ppn' ? '4976688988' : '4978881988';
+        $invoiceDate = Carbon::now();
+        $noInvoice = $this->generateNoInvoice($cekRekening, $rekening, $invoiceDate);
+        $expired = date('Y-m-d', strtotime($tanggalJatuhTempo . ' + 2 years'));
+
+        $noDoc = explode('/', $orderHeader->no_document);
+        $periode = (isset($noDoc[1]) && $noDoc[1] == 'QTC') ? 'all' : null;
+
+        $tagihanAwal = str_replace(',', '', (string) ($this->payload['tagihan_awal'] ?? 0));
+        $nilaiTagihan = $first
+            ? (float) $tagihanAwal
+            : ((float) $quotation->biaya_akhir - (float) $tagihanAwal);
+
+        if ($nilaiTagihan <= 10) {
+            return null;
+        }
+
+        $namaPerusahaan = $quotation->konsultan != null
+            ? $quotation->konsultan . ' (' . $quotation->nama_perusahaan . ')'
+            : $quotation->nama_perusahaan;
+
+        $keterangan = $first
+            ? ($this->payload['keterangan_tagihan'] ?? 'Total Tagihan')
+            : 'Total Tagihan';
+
+        $insert = [
+            'no_quotation' => $orderHeader->no_document,
+            'periode' => $periode,
+            'no_order' => $orderHeader->no_order,
+            'nama_perusahaan' => $namaPerusahaan,
+            'pelanggan_id' => $quotation->pelanggan_ID,
+            'no_invoice' => $noInvoice,
+            'faktur_pajak' => null,
+            'no_faktur' => null,
+            'no_spk' => null,
+            'no_po' => null,
+            'tgl_jatuh_tempo' => $tanggalJatuhTempo,
+            'keterangan_tambahan' => null,
+            'tgl_faktur' => date('Y-m-d H:i:s'),
+            'tgl_invoice' => $invoiceDate->format('Y-m-d H:i:s'),
+            'nilai_tagihan' => $nilaiTagihan,
+            'total_tagihan' => $nilaiTagihan,
+            'rekening' => $cekRekening,
+            'nama_pj' => 'Yulia Agustina',
+            'jabatan_pj' => 'Account Receivable Adm. Supervisor',
+            'keterangan' => $keterangan,
+            'alamat_penagihan' => $orderHeader->alamat_kantor,
+            'nama_pic' => $orderHeader->nama_pic_order,
+            'no_pic' => $orderHeader->no_pic_order,
+            'email_pic' => $orderHeader->email_pic_order,
+            'jabatan_pic' => $orderHeader->jabatan_pic_order,
+            'ppnbm' => $quotation->total_diskon,
+            'ppn' => $quotation->total_ppn,
+            'piutang' => $nilaiTagihan,
+            'created_by' => 'System',
+            'created_at' => date('Y-m-d H:i:s'),
+            'is_emailed' => 0,
+            'is_generate' => 0,
+            'expired' => $expired,
+        ];
+
+        Invoice::insert($insert);
+        $this->generateQrInvoice($noInvoice, $insert);
+
+        return $noInvoice;
+    }
+
+    /**
+     * Mirror ReadyOrderController::createInvoiceKontrakPeriode (jatuh tempo +90 hari).
+     */
+    private function insertAdditionalKontrakPeriodeInvoice($orderHeader, $quotation, $periode, $first, $firstPeriode)
+    {
+        $detail = $quotation->detail()->where('periode_kontrak', $periode)->first();
+        if (!$detail) {
+            Log::warning('CreateInvoiceJob additional: detail periode tidak ditemukan.', [
+                'no_document' => $quotation->no_document,
+                'periode' => $periode,
+            ]);
+            return null;
+        }
+
+        $rekening = ($detail->total_ppn != null || $detail->total_ppn != 0) ? 'ppn' : 'non-ppn';
+        $invoiceDate = $this->getInvoiceDate($periode);
+        $jadwal = Jadwal::where('no_quotation', $quotation->no_document)
+            ->where('periode', $periode)
+            ->orderBy('tanggal', 'asc')
+            ->first();
+        $jadwalTanggal = $jadwal ? $jadwal->tanggal : Carbon::now()->format('Y-m-d');
+        $tanggalJatuhTempo = Carbon::parse($jadwalTanggal)->addDays(90)->format('Y-m-d');
+        $cekRekening = $rekening == 'ppn' ? '4976688988' : '4978881988';
+        $noInvoice = $this->generateNoInvoice($cekRekening, $rekening, $invoiceDate);
+        $expired = date('Y-m-d', strtotime($tanggalJatuhTempo . ' + 2 years'));
+
+        $tagihanAwal = $firstPeriode
+            ? str_replace(',', '', (string) ($this->payload['tagihan_awal'] ?? 0))
+            : $detail->biaya_akhir;
+        $nilaiTagihan = $first
+            ? $tagihanAwal
+            : ((float) $detail->biaya_akhir - (float) $tagihanAwal);
+
+        if ((float) $nilaiTagihan <= 10) {
+            return null;
+        }
+
+        $namaPerusahaan = $quotation->konsultan != null
+            ? $quotation->konsultan . ' (' . $quotation->nama_perusahaan . ')'
+            : $quotation->nama_perusahaan;
+
+        $keterangan = ($first && $firstPeriode)
+            ? ($this->payload['keterangan_tagihan'] ?? 'Total Tagihan')
+            : 'Total Tagihan';
+
+        $insert = [
+            'no_quotation' => $orderHeader->no_document,
+            'periode' => $periode,
+            'no_order' => $orderHeader->no_order,
+            'nama_perusahaan' => $namaPerusahaan,
+            'pelanggan_id' => $quotation->pelanggan_ID,
+            'no_invoice' => $noInvoice,
+            'faktur_pajak' => null,
+            'no_faktur' => null,
+            'no_spk' => null,
+            'no_po' => null,
+            'tgl_jatuh_tempo' => $tanggalJatuhTempo,
+            'keterangan_tambahan' => null,
+            'tgl_faktur' => date('Y-m-d H:i:s'),
+            'tgl_invoice' => $invoiceDate->format('Y-m-d H:i:s'),
+            'nilai_tagihan' => $first ? $nilaiTagihan : $detail->biaya_akhir - $tagihanAwal,
+            'total_tagihan' => $first ? $detail->biaya_akhir : $detail->biaya_akhir - $tagihanAwal,
+            'rekening' => $cekRekening,
+            'nama_pj' => 'Yulia Agustina',
+            'jabatan_pj' => 'Account Receivable Adm. Supervisor',
+            'keterangan' => $keterangan,
+            'alamat_penagihan' => $orderHeader->alamat_kantor,
+            'nama_pic' => $orderHeader->nama_pic_order,
+            'no_pic' => $orderHeader->no_pic_order,
+            'email_pic' => $orderHeader->email_pic_order,
+            'jabatan_pic' => $orderHeader->jabatan_pic_order,
+            'ppnbm' => $detail->total_diskon,
+            'ppn' => $detail->total_ppn,
+            'piutang' => $first ? $detail->biaya_akhir : $detail->biaya_akhir - $tagihanAwal,
+            'created_by' => 'System',
+            'created_at' => date('Y-m-d H:i:s'),
+            'is_emailed' => 0,
+            'is_generate' => 0,
+            'expired' => $expired,
+        ];
+
+        Invoice::insert($insert);
+        $this->generateQrInvoice($noInvoice, $insert);
+
+        return $noInvoice;
     }
 
     /**

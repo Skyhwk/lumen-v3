@@ -2698,187 +2698,50 @@ class ReadyOrderController extends Controller
         $this->dispatch($job);
     }
 
+    /**
+     * Buat invoice nomor baru via job (share GET_LOCK dengan order baru).
+     * Update invoice nomor lama tetap sync di caller.
+     */
+    private function dispatchAdditionalInvoiceJob($dataOrderHeader, $dataQuotation, $quotationType, array $payload)
+    {
+        JobTask::insert([
+            'job' => 'CreateInvoice',
+            'status' => 'processing',
+            'no_document' => $dataQuotation->no_document,
+            'timestamp' => Carbon::now()->format('Y-m-d H:i:s'),
+        ]);
+
+        $this->dispatch(new CreateInvoiceJob(
+            $dataOrderHeader->id,
+            $quotationType === 'kontrak' ? 'kontrak' : 'non_kontrak',
+            $dataQuotation->id,
+            array_merge($payload, ['mode' => 'additional'])
+        ));
+    }
+
     public function createInvoice($dataOrderHeader, $dataQuotation, $request, $first = true)
     {
-        $rekening = ($dataQuotation->total_ppn != null || $dataQuotation->total_ppn != 0) ? 'ppn' : 'non-ppn';
-        $jadwal = Jadwal::where('no_quotation', $dataQuotation->no_document)->orderBy('tanggal', 'asc')->first();
+        $noDoc = explode('/', (string) $dataOrderHeader->no_document);
+        $quotationType = (isset($noDoc[1]) && $noDoc[1] === 'QTC') ? 'kontrak' : 'non_kontrak';
 
-        if (empty($jadwal)) {
-            $jadwal = Carbon::now()->format('Y-m-d');
-        } else {
-            $jadwal = $jadwal->tanggal;
-        }
-
-        $tanggal_jatuh_tempo = Carbon::parse($jadwal)->addDays(90)->format('Y-m-d');
-        $cek_rekening = $rekening == 'ppn' ? '4976688988' : '4978881988';
-
-        $invoiceYear = Carbon::now()->format('Y');
-        $shortYear = substr($invoiceYear, -2);
-
-        $lastInvoice = Invoice::where('rekening', $cek_rekening)
-            ->whereYear('tgl_invoice', $invoiceYear)
-            ->where('no_invoice', 'like', '%' . $shortYear . '%')
-            ->orderBy('no_invoice', 'desc')
-            ->value('no_invoice');
-
-        $prefix = $rekening == 'ppn' ? 'INV' : 'IV';
-
-        $defaultNo = '00001';
-
-        $no = $lastInvoice ? str_pad(intval(substr($lastInvoice, -5)) + 1, 5, "0", STR_PAD_LEFT) : $defaultNo;
-        $noInvoice = "ISL/{$prefix}/{$shortYear}{$no}";
-
-        $expired = date('Y-m-d', strtotime($tanggal_jatuh_tempo . ' + 2 years'));
-
-        $noDoc = \explode("/", $dataOrderHeader->no_document);
-
-        if ($noDoc[1] == 'QTC') {
-            $periode = 'all';
-        } else {
-            $periode = null;
-        }
-
-        $total_diskon = $dataQuotation->total_diskon;
-        $nilai_tagihan = str_replace(',', '', $request->tagihan_awal);
-
-        $nilai_tagihan = $first ? floatval($nilai_tagihan) : (floatval($dataQuotation->biaya_akhir) - floatval($nilai_tagihan));
-        $nilai_tagihan = $first ? floatval($nilai_tagihan) : (floatval($dataQuotation->biaya_akhir) - floatval($nilai_tagihan));
-
-        $namaPerusahaan = '-';
-        if ($dataQuotation->konsultan != null) {
-            $namaPerusahaan = $dataQuotation->konsultan . ' (' . $dataQuotation->nama_perusahaan . ')';
-        } else {
-            $namaPerusahaan = $dataQuotation->nama_perusahaan;
-        }
-        if ($nilai_tagihan <= 10) return;
-
-        $insert[] = [
-            'no_quotation' => $dataOrderHeader->no_document,
-            'periode' => $periode,
-            'no_order' => $dataOrderHeader->no_order,
-            'nama_perusahaan' => $namaPerusahaan,
-            'pelanggan_id' => $dataQuotation->pelanggan_ID,
-            'no_invoice' => $noInvoice,
-            'faktur_pajak' => null,
-            'no_faktur' => null,
-            'no_spk' => null,
-            'no_po' => null,
-            'tgl_jatuh_tempo' => $tanggal_jatuh_tempo,
-            'keterangan_tambahan' => null,
-            'tgl_faktur' => DATE('Y-m-d H:i:s'),
-            'tgl_invoice' => Carbon::now()->format('Y-m-d H:i:s'),
-            'nilai_tagihan' => $nilai_tagihan,
-            'total_tagihan' => $nilai_tagihan,
-            'rekening' => $cek_rekening,
-            'nama_pj' => 'Yulia Agustina',
-            'jabatan_pj' => 'Account Receivable Adm. Supervisor',
-            'keterangan' => $first ? $request->keterangan_tagihan : "Total Tagihan",
-            'alamat_penagihan' => $dataOrderHeader->alamat_kantor,
-            'nama_pic' => $dataOrderHeader->nama_pic_order,
-            'no_pic' => $dataOrderHeader->no_pic_order,
-            'email_pic' => $dataOrderHeader->email_pic_order,
-            'jabatan_pic' => $dataOrderHeader->jabatan_pic_order,
-            'ppnbm' => $total_diskon,
-            'ppn' => $dataQuotation->total_ppn,
-            'piutang' => $nilai_tagihan,
-            'created_by' => 'System',
-            'created_at' => DATE('Y-m-d H:i:s'),
-            'is_emailed' => 0,
-            'is_generate' => 0,
-            'expired' => $expired,
-        ];
-        Invoice::insert($insert);
-        self::generateQrInvoice($noInvoice, $insert[0]);
+        $this->dispatchAdditionalInvoiceJob($dataOrderHeader, $dataQuotation, $quotationType, [
+            'variant' => 'default',
+            'first' => $first,
+            'tagihan_awal' => $request->tagihan_awal,
+            'keterangan_tagihan' => $request->keterangan_tagihan,
+        ]);
     }
 
     public function createInvoiceKontrakPeriode($dataOrderHeader, $dataQuotation, $request, $periode, $first = true, $firstPeriode = false)
     {
-        $detail = $dataQuotation->detail()->where('periode_kontrak', $periode)->first();
-        $rekening = ($detail->total_ppn != null || $detail->total_ppn != 0) ? 'ppn' : 'non-ppn';
-        $today = Carbon::now();
-        $invoiceDate = Carbon::parse($periode . '-01')->startOfDay();
-        $invoiceDate->day(min($today->day, $invoiceDate->daysInMonth))->setTimeFrom($today);
-
-        $jadwal = Jadwal::where('no_quotation', $dataQuotation->no_document)->where('periode', $periode)->orderBy('tanggal', 'asc')->first();
-        if (empty($jadwal)) {
-            $jadwal = Carbon::now()->format('Y-m-d');
-        } else {
-            $jadwal = $jadwal->tanggal;
-        }
-
-        $tanggal_jatuh_tempo = Carbon::parse($jadwal)->addDays(90)->format('Y-m-d');
-        $cek_rekening = $rekening == 'ppn' ? '4976688988' : '4978881988';
-
-        $invoiceYear = $invoiceDate->format('Y');
-        $shortYear = substr($invoiceYear, -2);
-
-        $lastInvoice = Invoice::where('rekening', $cek_rekening)
-            ->whereYear('tgl_invoice', $invoiceYear)
-            ->where('no_invoice', 'like', '%' . $shortYear . '%')
-            ->orderBy('no_invoice', 'desc')
-            ->value('no_invoice');
-
-        $prefix = ($rekening == 'ppn') ? 'INV' : 'IV';
-
-        $defaultNo = '00001';
-
-        $no = $lastInvoice ? str_pad(intval(substr($lastInvoice, -5)) + 1, 5, "0", STR_PAD_LEFT) : $defaultNo;
-        $noInvoice = "ISL/{$prefix}/{$shortYear}{$no}";
-
-        $expired = date('Y-m-d', strtotime($tanggal_jatuh_tempo . ' + 2 years'));
-
-        $total_diskon = $detail->total_diskon;
-        $tagihan_awal = $firstPeriode ? str_replace(',', '', $request->tagihan_awal) : $detail->biaya_akhir;
-
-        $nilai_tagihan = $first ? $tagihan_awal : (floatval($detail->biaya_akhir) - floatval($tagihan_awal));
-        $nilai_tagihan = $first ? $tagihan_awal : (floatval($detail->biaya_akhir) - floatval($tagihan_awal));
-
-        $namaPerusahaan = '-';
-        if ($dataQuotation->konsultan != null) {
-            $namaPerusahaan = $dataQuotation->konsultan . ' (' . $dataQuotation->nama_perusahaan . ')';
-        } else {
-            $namaPerusahaan = $dataQuotation->nama_perusahaan;
-        }
-
-        if ($nilai_tagihan <= 10) return;
-
-        $insert[] = [
-            'no_quotation' => $dataOrderHeader->no_document,
+        $this->dispatchAdditionalInvoiceJob($dataOrderHeader, $dataQuotation, 'kontrak', [
+            'variant' => 'kontrak_periode',
             'periode' => $periode,
-            'no_order' => $dataOrderHeader->no_order,
-            'nama_perusahaan' => $namaPerusahaan,
-            'pelanggan_id' => $dataQuotation->pelanggan_ID,
-            'no_invoice' => $noInvoice,
-            'faktur_pajak' => null,
-            'no_faktur' => null,
-            'no_spk' => null,
-            'no_po' => null,
-            'tgl_jatuh_tempo' => $tanggal_jatuh_tempo,
-            'keterangan_tambahan' => null,
-            'tgl_faktur' => DATE('Y-m-d H:i:s'),
-            'tgl_invoice' => $invoiceDate->format('Y-m-d H:i:s'),
-            'nilai_tagihan' => $first ? $nilai_tagihan : $detail->biaya_akhir - $tagihan_awal,
-            'total_tagihan' => $first ? $detail->biaya_akhir : $detail->biaya_akhir - $tagihan_awal,
-            'rekening' => $cek_rekening,
-            'nama_pj' => 'Yulia Agustina',
-            'jabatan_pj' => 'Account Receivable Adm. Supervisor',
-            'keterangan' => ($first && $firstPeriode) ? $request->keterangan_tagihan : 'Total Tagihan',
-            'alamat_penagihan' => $dataOrderHeader->alamat_kantor,
-            'nama_pic' => $dataOrderHeader->nama_pic_order,
-            'no_pic' => $dataOrderHeader->no_pic_order,
-            'email_pic' => $dataOrderHeader->email_pic_order,
-            'jabatan_pic' => $dataOrderHeader->jabatan_pic_order,
-            'ppnbm' => $total_diskon,
-            'ppn' => $detail->total_ppn,
-            'piutang' => $first ? $detail->biaya_akhir : $detail->biaya_akhir - $tagihan_awal,
-            'created_by' => 'System',
-            'created_at' => DATE('Y-m-d H:i:s'),
-            'is_emailed' => 0,
-            'is_generate' => 0,
-            'expired' => $expired,
-        ];
-        Invoice::insert($insert);
-        self::generateQrInvoice($noInvoice, $insert[0]);
+            'first' => $first,
+            'first_periode' => $firstPeriode,
+            'tagihan_awal' => $request->tagihan_awal,
+            'keterangan_tagihan' => $request->keterangan_tagihan,
+        ]);
     }
 
     private function generateQrInvoice($noInvoice, $insert)
