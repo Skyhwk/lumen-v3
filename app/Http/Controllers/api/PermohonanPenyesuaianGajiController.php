@@ -184,11 +184,7 @@ class PermohonanPenyesuaianGajiController extends Controller
         $query = $this->baseManagerQuery($periode);
 
         $counts = [
-            SalaryAdjustmentWorkflowService::MANAGER_TAB_WAITING => (clone $query)
-                ->whereIn('sar.status', SalaryAdjustmentWorkflowService::statusesForManagerTab(
-                    SalaryAdjustmentWorkflowService::MANAGER_TAB_WAITING
-                ))
-                ->count(),
+            SalaryAdjustmentWorkflowService::MANAGER_TAB_WAITING => $this->waitingManagerCount($query, $periode),
             SalaryAdjustmentWorkflowService::MANAGER_TAB_IN_PROGRESS => (clone $query)
                 ->whereIn('sar.status', SalaryAdjustmentWorkflowService::statusesForManagerTab(
                     SalaryAdjustmentWorkflowService::MANAGER_TAB_IN_PROGRESS
@@ -880,6 +876,9 @@ class PermohonanPenyesuaianGajiController extends Controller
         $statuses = SalaryAdjustmentWorkflowService::statusesForManagerTab($tab);
 
         $query = $this->listQuery($periode)->whereIn('sar.status', $statuses);
+        if ($tab === SalaryAdjustmentWorkflowService::MANAGER_TAB_WAITING) {
+            $this->orWhereAssignedSeniorManager($query, $periode);
+        }
 
         return $this->applyDatatablesFilter(
             $this->decorateRequestTypeColumn(
@@ -897,6 +896,12 @@ class PermohonanPenyesuaianGajiController extends Controller
                             && $row->request_type === EmployeeAdjustmentTypeRegistry::TYPE_MUTASI
                             && $row->status === SalaryAdjustmentWorkflowService::STATUS_WAITING_GIVER
                             && (int) $row->requested_by_id === (int) $this->user_id;
+                    })
+                    ->addColumn('can_respond_senior_manager', function ($row) use ($tab) {
+                        return $tab === SalaryAdjustmentWorkflowService::MANAGER_TAB_WAITING
+                            && $row->status === SalaryAdjustmentWorkflowService::STATUS_WAITING_SENIOR_MANAGER
+                            && SalaryAdjustmentWorkflowService::isSeniorManagerGrade($this->grade)
+                            && (int) ($row->senior_manager_id ?? 0) === (int) $this->user_id;
                     })
                     ->editColumn('adjustment_gaji_pokok', fn($row) => $this->formatRupiah($row->adjustment_gaji_pokok))
                     ->editColumn('adjustment_tunjangan', fn($row) => $this->formatRupiah($row->adjustment_tunjangan))
@@ -964,30 +969,35 @@ class PermohonanPenyesuaianGajiController extends Controller
 
     private function listQuery($periode)
     {
+        $columns = [
+            'sar.id',
+            'sar.no_document',
+            'sar.request_type',
+            'sar.employee_id',
+            'sar.jabatan',
+            'sar.adjustment_gaji_pokok',
+            'sar.adjustment_tunjangan',
+            'sar.requested_gaji_pokok',
+            'sar.requested_tunjangan_kerja',
+            'sar.bulan_efektif',
+            'sar.status',
+            'sar.requested_by_id',
+            'sar.created_by',
+            'sar.created_at',
+            'sar.processed_by',
+            'sar.processed_at',
+            'sar.rejected_by',
+            'sar.rejected_at',
+            'sar.reject_reason',
+            'karyawan.nama_lengkap',
+            'd.nama_divisi',
+        ];
+        if (Schema::hasColumn('salary_adjustment_requests', 'senior_manager_id')) {
+            $columns[] = 'sar.senior_manager_id';
+        }
+
         return $this->baseManagerQuery($periode)
-            ->select(
-                'sar.id',
-                'sar.no_document',
-                'sar.request_type',
-                'sar.employee_id',
-                'sar.jabatan',
-                'sar.adjustment_gaji_pokok',
-                'sar.adjustment_tunjangan',
-                'sar.requested_gaji_pokok',
-                'sar.requested_tunjangan_kerja',
-                'sar.bulan_efektif',
-                'sar.status',
-                'sar.requested_by_id',
-                'sar.created_by',
-                'sar.created_at',
-                'sar.processed_by',
-                'sar.processed_at',
-                'sar.rejected_by',
-                'sar.rejected_at',
-                'sar.reject_reason',
-                'karyawan.nama_lengkap',
-                'd.nama_divisi'
-            )
+            ->select($columns)
             ->orderByDesc('sar.id');
     }
 
@@ -1152,6 +1162,37 @@ class PermohonanPenyesuaianGajiController extends Controller
             ->where('receiver_manager_id', (int) $this->user_id)
             ->where('status', SalaryAdjustmentWorkflowService::STATUS_WAITING_RECEIVER)
             ->count();
+    }
+
+    private function waitingManagerCount($query, $periode): int
+    {
+        $waiting = (clone $query)->whereIn(
+            'sar.status',
+            SalaryAdjustmentWorkflowService::statusesForManagerTab(
+                SalaryAdjustmentWorkflowService::MANAGER_TAB_WAITING
+            )
+        );
+        $this->orWhereAssignedSeniorManager($waiting, $periode);
+
+        return $waiting->count();
+    }
+
+    private function orWhereAssignedSeniorManager($query, $periode): void
+    {
+        if (
+            !SalaryAdjustmentWorkflowService::isSeniorManagerGrade($this->grade)
+            || !Schema::hasColumn('salary_adjustment_requests', 'senior_manager_id')
+        ) {
+            return;
+        }
+
+        $seniorId = (int) $this->user_id;
+        $query->orWhere(function ($q) use ($periode, $seniorId) {
+            $q->where('sar.is_active', true)
+                ->whereYear('sar.created_at', $periode)
+                ->where('sar.status', SalaryAdjustmentWorkflowService::STATUS_WAITING_SENIOR_MANAGER)
+                ->where('sar.senior_manager_id', $seniorId);
+        });
     }
 
     private function seniorManagerInboxQuery($periode)
