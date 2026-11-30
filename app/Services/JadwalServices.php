@@ -1235,43 +1235,125 @@ class JadwalServices
                 $cek = QuotationNonKontrak::where('no_document', $dataAdd->no_quotation)->select('wilayah')->first();
                 $wilayah = explode('-', $cek->wilayah)[1];
             }
-            // bentuk data
-            
+            // bentuk data — reindex agar index selaras dengan tanggal[] (hindari gap form.id)
+            $tanggalList = array_values(is_array($dataAdd->tanggal) ? $dataAdd->tanggal : []);
+            $samplerList = is_array($dataAdd->sampler) ? $dataAdd->sampler : [];
+            // sampler[n][] bisa punya key loncat (legacy form.id-1); rapikan ke 0..n-1
+            ksort($samplerList);
+            $samplerList = array_values($samplerList);
+
+            $slotCount = count($tanggalList);
+            if ($slotCount === 0) {
+                throw new Exception("Tanggal is required when add jadwal", 401);
+            }
+            if (count($samplerList) < $slotCount) {
+                throw new Exception(
+                    "Sampler wajib diisi untuk setiap tanggal/parsial (tanggal: {$slotCount}, sampler: " . count($samplerList) . ").",
+                    401
+                );
+            }
+
+            $arrAt = static function ($source, int $i, $default = null) {
+                if (!is_array($source)) {
+                    return $i === 0 ? $source : $default;
+                }
+                return array_key_exists($i, $source) ? $source[$i] : $default;
+            };
+
+            $jamMulai = array_values(is_array($dataAdd->jam_mulai ?? null) ? $dataAdd->jam_mulai : []);
+            $jamSelesai = array_values(is_array($dataAdd->jam_selesai ?? null) ? $dataAdd->jam_selesai : []);
+            // Jangan array_values kategori: lubang indeks boleh menggeser kategori ke tanggal lain.
+            $kategoriRaw = is_array($dataAdd->kategori ?? null) ? $dataAdd->kategori : [];
+            ksort($kategoriRaw);
+            $warnaList = array_values(is_array($dataAdd->warna ?? null) ? $dataAdd->warna : []);
+            $durasiList = array_values(is_array($dataAdd->durasi ?? null) ? $dataAdd->durasi : []);
+            $statusList = array_values(is_array($dataAdd->status ?? null) ? $dataAdd->status : []);
+            $noteList = array_values(is_array($dataAdd->note ?? null) ? $dataAdd->note : []);
+            // driver per slot (nested) — pertahankan posisi kosong eksplisit []
+            $driverRaw = is_array($dataAdd->driver ?? null) ? $dataAdd->driver : [];
+            ksort($driverRaw);
+            $kendaraanList = array_values(is_array($dataAdd->kendaraan ?? null) ? $dataAdd->kendaraan : []);
+            $idCabangList = array_values(is_array($dataAdd->id_cabang ?? null) ? $dataAdd->id_cabang : (array) ($dataAdd->id_cabang ?? []));
+
+            $kategoriList = [];
+            foreach ($tanggalList as $i => $_tanggal) {
+                if (!array_key_exists($i, $kategoriRaw)) {
+                    throw new Exception("Kategori wajib diisi untuk tanggal ke-" . ($i + 1) . ".", 401);
+                }
+                $katSlot = $kategoriRaw[$i];
+                if (!is_array($katSlot)) {
+                    $katSlot = ($katSlot !== null && $katSlot !== '') ? [$katSlot] : [];
+                }
+                $katSlot = array_values(array_filter($katSlot, static function ($v) {
+                    return $v !== null && $v !== '';
+                }));
+                if ($katSlot === []) {
+                    throw new Exception("Kategori wajib diisi untuk tanggal ke-" . ($i + 1) . ".", 401);
+                }
+                $kategoriList[$i] = $katSlot;
+            }
+
+            // Induk (index 0) + parsial (index 1..n) dari Request Sampling Plan / Revisi
             $temBody = [];
-            for ($i = 0; $i < count($dataAdd->tanggal); $i++) {
+            foreach ($tanggalList as $i => $tanggal) {
+                $samplerSlot = $samplerList[$i] ?? null;
+                if ($samplerSlot === null || $samplerSlot === '' || (is_array($samplerSlot) && count(array_filter((array) $samplerSlot)) === 0)) {
+                    throw new Exception("Sampler wajib diisi untuk tanggal ke-" . ($i + 1) . ".", 401);
+                }
+                if (!is_array($samplerSlot)) {
+                    $samplerSlot = [$samplerSlot];
+                }
+
+                $driverSlot = array_key_exists($i, $driverRaw) ? $driverRaw[$i] : null;
+                if (is_array($driverSlot)) {
+                    $driverSlot = array_values(array_filter($driverSlot, static function ($v) {
+                        return $v !== null && $v !== '';
+                    }));
+                    // Kolom jadwal.driver varchar — ambil driver pertama di slot (kosong = null).
+                    $driverSlot = $driverSlot[0] ?? null;
+                } elseif ($driverSlot === '' || $driverSlot === null) {
+                    $driverSlot = null;
+                }
+
                 $temBody[] = [
                     "no_quotation" => $dataAdd->no_quotation,
                     "quotation_id" => $dataAdd->quotation_id,
                     "no_document" => $dataAdd->no_document,
                     "nama_perusahaan" => $dataAdd->nama_perusahaan,
                     "id_sampling" => $dataAdd->id_sampling,
-                    "id_cabang" => $dataAdd->id_cabang,
+                    "id_cabang" => $idCabangList,
                     "alamat" => $dataAdd->alamat,
-                    "tanggal" => Carbon::parse($dataAdd->tanggal[$i])->format("Y-m-d"),
+                    "tanggal" => Carbon::parse($tanggal)->format("Y-m-d"),
                     "periode" => $dataAdd->periode != "" ? $dataAdd->periode : null,
-                    "jam" => $dataAdd->jam_mulai[$i],
-                    "jam_mulai" => $dataAdd->jam_mulai[$i],
-                    "jam_selesai" => $dataAdd->jam_selesai[$i],
-                    "kategori" => json_encode($dataAdd->kategori[$i]),
-                    "sampler" => $dataAdd->sampler[$i],
-                    "warna" => $dataAdd->warna[$i],
-                    "driver" => $dataAdd->driver[$i] ?? null,
+                    "jam" => $arrAt($jamMulai, $i),
+                    "jam_mulai" => $arrAt($jamMulai, $i),
+                    "jam_selesai" => $arrAt($jamSelesai, $i),
+                    "kategori" => json_encode($kategoriList[$i]),
+                    "sampler" => array_values($samplerSlot),
+                    "warna" => $arrAt($warnaList, $i),
+                    "driver" => $driverSlot,
 
-                    "note" => $dataAdd->note[$i],
-                    "durasi" => $dataAdd->durasi[$i],
-                    "status" => $dataAdd->status[$i],
+                    "note" => $arrAt($noteList, $i),
+                    "durasi" => $arrAt($durasiList, $i),
+                    "status" => $arrAt($statusList, $i),
                     "created_by" => $dataAdd->karyawan,
                     "created_at" => $this->timestamp,
-                    "kendaraan" => self::normalizeKendaraan($dataAdd->kendaraan[$i] ?? null),
+                    "kendaraan" => self::normalizeKendaraan($arrAt($kendaraanList, $i)),
                     "tebeng_dengan" => self::normalizeTebengDengan(
                         is_array($dataAdd->tebeng_dengan ?? null)
                             ? ($dataAdd->tebeng_dengan[$i] ?? null)
                             : ($dataAdd->tebeng_dengan ?? null)
                     ),
                     "wilayah" => $wilayah,
-                    "isokinetic" => $dataAdd->isokinetic[$i] ?? 0,
-                    "pendampingan_k3" => $dataAdd->pendampingan_k3[$i] ?? 0,
-                    "durasi_personal" => $dataAdd->durasi_personal[$i] ?? null,
+                    "isokinetic" => is_array($dataAdd->isokinetic ?? null)
+                        ? ($dataAdd->isokinetic[$i] ?? 0)
+                        : ($dataAdd->isokinetic ?? 0),
+                    "pendampingan_k3" => is_array($dataAdd->pendampingan_k3 ?? null)
+                        ? ($dataAdd->pendampingan_k3[$i] ?? 0)
+                        : ($dataAdd->pendampingan_k3 ?? 0),
+                    "durasi_personal" => is_array($dataAdd->durasi_personal ?? null)
+                        ? ($dataAdd->durasi_personal[$i] ?? null)
+                        : ($dataAdd->durasi_personal ?? null),
                     "tujuan_sampling" => is_array($dataAdd->tujuan_sampling ?? null) ? ($dataAdd->tujuan_sampling[$i] ?? null) : ($dataAdd->tujuan_sampling ?? null),
                     "estimasi_perjalanan" => is_array($dataAdd->estimasi_perjalanan ?? null) ? ($dataAdd->estimasi_perjalanan[$i] ?? null) : ($dataAdd->estimasi_perjalanan ?? null),
                     "waktu_berangkat_estimasi" => is_array($dataAdd->waktu_berangkat_estimasi ?? null) ? ($dataAdd->waktu_berangkat_estimasi[$i] ?? null) : ($dataAdd->waktu_berangkat_estimasi ?? null),
