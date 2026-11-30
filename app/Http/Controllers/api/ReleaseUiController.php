@@ -119,7 +119,7 @@ class ReleaseUiController extends Controller
 
             $commands = [
                 "cd $projectDir && git pull --ff-only origin main",
-                "cd $projectDir && npm i && npm run build",
+                "cd $projectDir && npm i && NODE_OPTIONS=--max-old-space-size=6144 npm run build",
                 "mkdir -p $backupDir && cp -r $deployDir/* $backupDir/ || true",
                 "rsync -a --delete $buildDir/ $deployDir/"
             ];

@@ -159,6 +159,8 @@ class CiscoPhoneCnfXmlService
         $merged['semi_attended_transfer'] = filter_var($merged['semi_attended_transfer'] ?? false, FILTER_VALIDATE_BOOLEAN);
         $merged['transfer_onhook_enabled'] = filter_var($merged['transfer_onhook_enabled'] ?? false, FILTER_VALIDATE_BOOLEAN);
         $merged['kpml'] = (int) ($merged['kpml'] ?? 0);
+        $merged['directory_uri'] = '';
+        $merged['enable_phonebook'] = filter_var($merged['enable_phonebook'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
         // CP-3905 sering gagal register jika pakai TCP — defaultkan UDP untuk model basic
         if (self::isBasicPhoneModel($merged['phone_model'] ?? 'CP-3905')) {
@@ -172,9 +174,19 @@ class CiscoPhoneCnfXmlService
         return $merged;
     }
 
-    public function generate(array $config, string $mac, string $phoneModel, ?string $userId = null, ?string $password = null): string
-    {
+    public function generate(
+        array $config,
+        string $mac,
+        string $phoneModel,
+        ?string $userId = null,
+        ?string $password = null,
+        bool $forceEmptyDirectory = false
+    ): string {
         $config = self::mergeConfig($config);
+        if ($forceEmptyDirectory) {
+            $config['directory_uri'] = '';
+            $config['enable_phonebook'] = false;
+        }
         $config['phone_model'] = trim($phoneModel) ?: 'CP-3905';
         $phoneModel = $config['phone_model'];
 
@@ -479,12 +491,18 @@ class CiscoPhoneCnfXmlService
         $phoneServices = $doc->createElement('phoneServices');
         $phoneServices->setAttribute('useHTTPS', 'false');
         $this->appendTextNode($doc, $phoneServices, 'provisioning', '2');
-        foreach ([
+        $phoneServicesList = [
             ['1', 'Missed Calls', 'Application:Cisco/MissedCalls'],
             ['1', 'Received Calls', 'Application:Cisco/ReceivedCalls'],
             ['1', 'Placed Calls', 'Application:Cisco/PlacedCalls'],
             ['2', 'Voicemail', 'Application:Cisco/Voicemail'],
-        ] as [$type, $serviceName, $url]) {
+        ];
+        $bookUrl = $this->resolveEmbeddedPhonebookUrl($config);
+        if ($bookUrl !== '') {
+            $title = CiscoPhoneDirectoryXmlService::settingsPayload()['title'] ?: 'Phonebook';
+            $phoneServicesList[] = ['1', $title, $bookUrl];
+        }
+        foreach ($phoneServicesList as [$type, $serviceName, $url]) {
             $service = $doc->createElement('phoneService');
             $service->setAttribute('type', $type);
             $service->setAttribute('category', '0');
@@ -499,7 +517,27 @@ class CiscoPhoneCnfXmlService
         $this->appendTextNode($doc, $device, 'certHash', '');
         $this->appendTextNode($doc, $device, 'encrConfig', 'false');
 
-        return $doc->saveXML();
+        return $this->serializeCiscoXml($doc);
+    }
+
+    private function resolveEmbeddedPhonebookUrl(array $config): string
+    {
+        if (empty($config['enable_phonebook'])) {
+            return '';
+        }
+
+        $service = new CiscoPhoneDirectoryXmlService();
+        $url = $service->phonebookServiceUrl();
+        if ($url !== '') {
+            return $url;
+        }
+
+        if (!empty($config['is_preview'])) {
+            return CiscoPhoneDirectoryXmlService::defaultDirectoryUrl(true)
+                ?: CiscoPhoneDirectoryXmlService::defaultDirectoryUrl(false);
+        }
+
+        return '';
     }
 
     public static function isBasicPhoneModel(string $model): bool
@@ -542,7 +580,9 @@ class CiscoPhoneCnfXmlService
             $this->appendTextNode($doc, $device, 'password', $password);
         }
 
-        return $doc->saveXML();
+        $this->appendDeviceDirectoryUrl($doc, $device, $config);
+
+        return $this->serializeCiscoXml($doc);
     }
 
     private function generateFullXml(array $config, string $phoneModel, ?string $userId, ?string $password): string
@@ -559,6 +599,7 @@ class CiscoPhoneCnfXmlService
         $this->appendCommonProfile($doc, $device, $config);
         $this->appendNetworkLocale($doc, $device, $config);
         $this->appendLoadInformation($doc, $device, $config, $phoneModel);
+        $this->appendDeviceDirectoryUrl($doc, $device, $config);
 
         if ($userId !== null && $userId !== '') {
             $this->appendTextNode($doc, $device, 'userId', $userId);
@@ -568,7 +609,7 @@ class CiscoPhoneCnfXmlService
             $this->appendTextNode($doc, $device, 'password', $password);
         }
 
-        return $doc->saveXML();
+        return $this->serializeCiscoXml($doc);
     }
 
     private function appendMinimalSipProfile(DOMDocument $doc, \DOMElement $device, array $config, string $phoneModel, string $transport): void
@@ -894,6 +935,11 @@ class CiscoPhoneCnfXmlService
         }
     }
 
+    private function appendDeviceDirectoryUrl(DOMDocument $doc, \DOMElement $device, array $config): void
+    {
+        // Phonebook tidak disematkan ke cnf.xml — CP-78xx bisa stuck "Registration in progress".
+    }
+
     private function appendUriNode(DOMDocument $doc, \DOMElement $parent, string $name, ?string $value): void
     {
         $this->appendTextNode($doc, $parent, $name, ($value !== null && $value !== '') ? $value : '#');
@@ -902,10 +948,18 @@ class CiscoPhoneCnfXmlService
     private function appendTextNode(DOMDocument $doc, \DOMElement $parent, string $name, string $value): void
     {
         $node = $doc->createElement($name);
-        if ($value !== '') {
-            $node->appendChild($doc->createTextNode($value));
-        }
+        $node->appendChild($doc->createTextNode($value));
         $parent->appendChild($node);
+    }
+
+    /**
+     * Firmware SIP Cisco (78xx/3905) parser XML-nya ketat:
+     * - file dari Windows (CRLF + <tag></tag>) register normal
+     * - file hasil PHP di Linux (LF + <tag/>) sering stuck "Registering"
+     */
+    private function serializeCiscoXml(DOMDocument $doc): string
+    {
+        return $this->normalizeCiscoXmlBytes($doc->saveXML() ?: '');
     }
 
     public function writeToTftp(string $xml, string $mac): array
@@ -924,7 +978,8 @@ class CiscoPhoneCnfXmlService
             throw new \RuntimeException("Folder TFTP tidak dapat ditulis: {$directory}");
         }
 
-        $written = file_put_contents($fullPath, $xml);
+        $xml = $this->normalizeCiscoXmlBytes($xml);
+        $written = file_put_contents($fullPath, $xml, LOCK_EX);
         if ($written === false) {
             throw new \RuntimeException("Gagal menulis file konfigurasi: {$fullPath}");
         }
@@ -946,5 +1001,18 @@ class CiscoPhoneCnfXmlService
         if (is_file($fullPath)) {
             @unlink($fullPath);
         }
+    }
+
+    public function normalizeCiscoXmlBytes(string $xml): string
+    {
+        if (strncmp($xml, "\xEF\xBB\xBF", 3) === 0) {
+            $xml = substr($xml, 3);
+        }
+
+        $xml = preg_replace('/<([A-Za-z_][\w.\-]*)([^>]*)\s*\/>/', '<$1$2></$1>', $xml) ?? $xml;
+        $xml = str_replace(["\r\n", "\r"], "\n", $xml);
+        $xml = str_replace("\n", "\r\n", $xml);
+
+        return $xml;
     }
 }

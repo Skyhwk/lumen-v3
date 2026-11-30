@@ -194,6 +194,25 @@ class TicketProgrammingController extends Controller
         }
     }
 
+    public function show(Request $request)
+    {
+        try {
+            $id = (int) $request->input('id');
+            if ($id < 1) {
+                return response()->json(['message' => 'id wajib'], 422);
+            }
+
+            $ticket = $this->baseTicketListQuery($request)->where('id', $id)->first();
+            if (!$ticket) {
+                return response()->json(['message' => 'Ticket tidak ditemukan'], 404);
+            }
+
+            return response()->json(['success' => true, 'data' => $ticket]);
+        } catch (\Throwable $th) {
+            return response()->json(['message' => $th->getMessage()], 500);
+        }
+    }
+
     public function getAllMenu(Request $request)
     {
         try {
