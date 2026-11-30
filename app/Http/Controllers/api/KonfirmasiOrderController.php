@@ -25,6 +25,7 @@ use App\Models\AlasanVoidQt;
 use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
 use Exception;
+use App\Services\SalesOwnershipScopeService;
 
 class KonfirmasiOrderController extends Controller
 {
@@ -73,19 +74,7 @@ class KonfirmasiOrderController extends Controller
 			}
 		}
 
-		$jabatan = $request->attributes->get('user')->karyawan->id_jabatan;
-		switch ($jabatan) {
-			case 24: // Sales Staff
-				$data->where('sales_id', $this->user_id);
-				break;
-			case 21: // Sales Supervisor
-				$bawahan = MasterKaryawan::whereJsonContains('atasan_langsung', (string) $this->user_id)
-					->pluck('id')
-					->toArray();
-				array_push($bawahan, $this->user_id);
-				$data->whereIn('sales_id', $bawahan);
-				break;
-		}
+		app(SalesOwnershipScopeService::class)->applyToQuery($data, 'sales_id');
 
 		return DataTables::of($data)
 			->filterColumn('created_at', function ($query, $keyword) use ($request) {

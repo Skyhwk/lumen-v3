@@ -14,6 +14,7 @@ use Yajra\DataTables\Facades\DataTables;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
+use App\Services\SalesOwnershipScopeService;
 
 class NeedApproveController extends Controller
 {
@@ -42,19 +43,7 @@ class NeedApproveController extends Controller
                 ->whereYear('tanggal_penawaran', $request->periode);
         }
 
-        $jabatan = $request->attributes->get('user')->karyawan->id_jabatan;
-        switch ($jabatan) {
-            case 24: // Sales Staff
-                $data->where('sales_id', $this->user_id);
-                break;
-            case 21: // Sales Supervisor
-                $bawahan = MasterKaryawan::whereJsonContains('atasan_langsung', $this->user_id)
-                    ->pluck('id')
-                    ->toArray();
-                array_push($bawahan, (string) $this->user_id);
-                $data->whereIn('sales_id', $bawahan);
-                break;
-        }
+        app(SalesOwnershipScopeService::class)->applyToQuery($data, 'sales_id');
 
         return Datatables::of($data)
             ->filterColumn('created_at', function ($query, $keyword) use ($request) {
@@ -100,14 +89,22 @@ class NeedApproveController extends Controller
         DB::beginTransaction();
         try {
             if (isset($request->id) || $request->id != '') {
+                [$data, $denied] = app(SalesOwnershipScopeService::class)->loadQuotationWithAccess($request->id, $request->mode);
+                if ($denied) {
+                    DB::rollback();
+                    return $denied;
+                }
+                if (!$data) {
+                    DB::rollback();
+                    return response()->json(['message' => 'Data quotation tidak ditemukan.'], 404);
+                }
+
                 if ($request->mode == 'non_kontrak') {
-                    $data = QuotationNonKontrak::where('id', $request->id)->where('is_active', true)->first();
                     $type_doc = 'quotation';
                     if (count(json_decode($data->data_pendukung_sampling)) == 0) {
                         $data->is_ready_order = 1;
                     }
                 } else if ($request->mode == 'kontrak') {
-                    $data = QuotationKontrakH::where('id', $request->id)->where('is_active', true)->first();
                     $type_doc = 'quotation_kontrak';
                 }
 

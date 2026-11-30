@@ -10,6 +10,7 @@ use App\Models\RequestQR;
 use App\Services\GetBawahan;
 use Exception;
 use Illuminate\Http\Request;
+use App\Services\SalesOwnershipScopeService;
 
 class QuotationPipelineController extends Controller
 {
@@ -107,21 +108,10 @@ class QuotationPipelineController extends Controller
 
     private function salesIds(Request $request)
     {
-        $jabatan = $this->getJabatan($request);
-
-        if ($jabatan == 24) {
-            return array($this->user_id);
-        }
-
-        if ($jabatan == 21) {
-            $bawahan = MasterKaryawan::whereJsonContains('atasan_langsung', (string) $this->user_id)
-                ->pluck('id')
-                ->toArray();
-            array_push($bawahan, $this->user_id);
-            return $bawahan;
-        }
-
-        return null;
+        // Samakan dengan RekapQuotation / daftar QT: SO(24) + CRO(148) milik sendiri.
+        return app(SalesOwnershipScopeService::class)->resolveSalesIds((int) $this->user_id, 
+            $this->getJabatan($request) !== null ? (int) $this->getJabatan($request) : null
+        );
     }
 
     private function applyYearRange($query, $range, $column)
@@ -135,12 +125,13 @@ class QuotationPipelineController extends Controller
         $query = RequestQR::where('is_active', true);
         $this->applyYearRange($query, $range, 'created_at');
 
-        $jabatan = $this->getJabatan($request);
-        if ($jabatan == 21) {
-            $bawahan = GetBawahan::where('id', $this->user_id)->get()->pluck('nama_lengkap')->toArray();
-            $query->whereIn('created_by', $bawahan);
-        } elseif ($jabatan == 24) {
-            $query->where('created_by', $this->karyawan);
+        $scopedNames = app(SalesOwnershipScopeService::class)->resolveSalesNames((int) $this->user_id);
+        if (is_array($scopedNames)) {
+            if ($scopedNames === []) {
+                $query->whereRaw('0 = 1');
+            } else {
+                $query->whereIn('created_by', $scopedNames);
+            }
         } else {
             $query->where('is_rejected', false)->where('is_processed', false);
         }
