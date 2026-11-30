@@ -97,13 +97,6 @@ class RekapQuotationController extends Controller
                 ->filterColumn('created_at', function ($query, $keyword) use ($tableName) {
                     DateColumnFilterService::apply($query, $tableName . '.created_at', $keyword);
                 })
-                ->filterColumn('created_by', function ($query, $keyword) use ($tableName) {
-                    $keyword = trim((string) $keyword);
-                    if ($keyword === '') {
-                        return;
-                    }
-                    $query->where($tableName . '.created_by', 'like', '%' . $keyword . '%');
-                })
                 ->filterColumn('status_quotation', function ($query, $keyword) use ($tableName) {
                     $keyword = trim((string) $keyword);
                     if ($keyword === '') {
@@ -218,7 +211,7 @@ class RekapQuotationController extends Controller
             $spreadsheet = new Spreadsheet();
             $sheet = $spreadsheet->getActiveSheet();
             $sheet->setTitle('Recap QT');
-            $lastCol = 'Y'; // 25 kolom (A-Y): index FE tanpa Action + Keterangan Void
+            $lastCol = 'X'; // 24 kolom (A-X): index FE tanpa Action/Created By + Keterangan Void
 
             $sheet->setCellValue('A1', 'REPORT RECAP QUOTATION');
             $sheet->mergeCells('A1:' . $lastCol . '1');
@@ -260,7 +253,6 @@ class RekapQuotationController extends Controller
                 'Nama Sales',
                 'Nama Administrasi',
                 'Created At',
-                'Created By',
                 'Keterangan Void',
             ];
 
@@ -321,7 +313,6 @@ class RekapQuotationController extends Controller
                 $sheet->setCellValue('U' . $rowNum, optional($row->sales)->nama_lengkap ?? '-');
                 $sheet->setCellValue('V' . $rowNum, $row->updated_by ?? '-');
                 $sheet->setCellValue('W' . $rowNum, $createdAt);
-                $sheet->setCellValue('X' . $rowNum, $row->created_by ?? '-');
                 $sheet->setCellValueExplicit(
                     $lastCol . $rowNum,
                     $this->formatVoidDescription($row->alasanVoidQt),
