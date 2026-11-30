@@ -41,6 +41,7 @@ use Carbon\Carbon;
 use App\Jobs\CreateNonKontrakJob;
 use App\Jobs\CreateKontrakJob;
 use App\Jobs\ChangeJadwalJob;
+use App\Services\SalesOwnershipScopeService;
 
 class RequestQuotationController extends Controller
 {
@@ -73,19 +74,7 @@ class RequestQuotationController extends Controller
                 break;
         }
 
-        $jabatan = $request->attributes->get('user')->karyawan->id_jabatan;
-        switch ($jabatan) {
-            case 24: // Sales Staff
-                $data = $data->where('sales_id', $this->user_id);
-                break;
-            case 21: // Sales Supervisor
-                $bawahan = MasterKaryawan::whereJsonContains('atasan_langsung', (string) $this->user_id)
-                    ->pluck('id')
-                    ->toArray();
-                array_push($bawahan, $this->user_id);
-                $data = $data->whereIn('sales_id', $bawahan);
-                break;
-        }
+        app(SalesOwnershipScopeService::class)->applyToQuery($data, 'sales_id');
 
         return Datatables::of($data)
             ->filterColumn(
@@ -134,14 +123,22 @@ class RequestQuotationController extends Controller
         DB::beginTransaction();
         try {
             if (isset($request->id) || $request->id != '') {
+                [$data, $denied] = app(SalesOwnershipScopeService::class)->loadQuotationWithAccess($request->id, $request->mode);
+                if ($denied) {
+                    DB::rollback();
+                    return $denied;
+                }
+                if (!$data) {
+                    DB::rollback();
+                    return response()->json(['message' => 'Data quotation tidak ditemukan.', 'status' => '404'], 404);
+                }
+
                 if ($request->mode == 'non_kontrak') {
-                    $data = QuotationNonKontrak::where('id', $request->id)->where('is_active', true)->first();
                     $type_doc = 'quotation';
                     if (count(json_decode($data->data_pendukung_sampling)) == 0) {
                         $data->is_ready_order = 1;
                     }
                 } else if ($request->mode == 'kontrak') {
-                    $data = QuotationKontrakH::where('id', $request->id)->where('is_active', true)->first();
                     $type_doc = 'quotation_kontrak';
                 }
 
@@ -209,10 +206,12 @@ class RequestQuotationController extends Controller
     public function delete(Request $request)
     {
         try {
-            if ($request->mode == 'non_kontrak') {
-                $data = QuotationNonKontrak::where('id', $request->id)->firstOrFail();
-            } else if ($request->mode == 'kontrak') {
-                $data = QuotationKontrakH::where('id', $request->id)->firstOrFail();
+            [$data, $denied] = app(SalesOwnershipScopeService::class)->loadQuotationWithAccess($request->id, $request->mode);
+            if ($denied) {
+                return $denied;
+            }
+            if (!$data) {
+                return response()->json(['message' => 'Data quotation tidak ditemukan.'], 404);
             }
             $data->deleted_at = Carbon::now()->format('Y-m-d H:i:s');
             $data->deleted_by = $this->karyawan;

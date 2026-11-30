@@ -36,6 +36,7 @@ use PhpOffice\PhpSpreadsheet\Style\Fill;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use App\Services\SalesOwnershipScopeService;
 
 class MasterPelangganController extends Controller
 {
@@ -45,35 +46,9 @@ class MasterPelangganController extends Controller
 
         $user = $request->attributes->get('user');
         if (isset($user->karyawan) && $user->karyawan != null) {
-            $jabatan = $user->karyawan->id_jabatan;
-
-            if ($jabatan == 24) {
-                $data->where('sales_id', $this->user_id);
-            }
-
-            if ($jabatan == 21) {
-                $bawahan = MasterKaryawan::where('is_active', true)->whereJsonContains('atasan_langsung', (string) $this->user_id)->pluck('id')->toArray();
-
-                array_push($bawahan, $this->user_id);
-
-                $data->whereIn('sales_id', $bawahan);
-            }
-
-            if ($jabatan == 157) {
-                $bawahan = GetBawahan::where('id', $this->user_id)->get()->pluck('id')->toArray();
-
-                $karyawanNonAktif = MasterKaryawan::where('is_active', false)->pluck('id')->toArray();
-
-                $bawahan = array_merge($bawahan, $karyawanNonAktif);
-
-                array_push($bawahan, 14);
-
-                if (!in_array($this->user_id, $bawahan)) {
-                    $bawahan[] = $this->user_id;
-                }
-
-                $data->whereIn('sales_id', $bawahan);
-            }
+            // SO/CRO sendiri; SPV/CRM Manager(157)/Manager = tree atasan_langsung
+            // (tim SO Adhitya atau tim CRO Siti Nur Faidhah → tanpa SE luar tree).
+            app(SalesOwnershipScopeService::class)->applyToQuery($data, 'sales_id');
 
             if ($this->user_id != 127) {
                 $data->where('sales_id', '!=', 127);
@@ -106,33 +81,28 @@ class MasterPelangganController extends Controller
         $data = MasterPelanggan::with(['kontak_pelanggan', 'alamat_pelanggan', 'pic_pelanggan'])
             ->where('is_active', true);
 
-        $user = $request->attributes->get('user');
-        if (isset($user->karyawan) && $user->karyawan != null) {
-            $jabatan = $user->karyawan->id_jabatan;
-            if ($jabatan == 24) {
-                $data->where('sales_id', $this->user_id);
-            }
-
-            if ($jabatan == 21) {
-                $bawahan = MasterKaryawan::where('is_active', true)->whereJsonContains('atasan_langsung', (string) $this->user_id)->pluck('id')->toArray();
-                array_push($bawahan, $this->user_id);
-
-                $data->whereIn('sales_id', $bawahan);
-            }
-        }
+        // Daftar customer hanya milik akun login (SO/CRO) / bawahan (SPV).
+        app(SalesOwnershipScopeService::class)->applyToQuery($data, 'sales_id');
+        $scopedSalesIds = app(SalesOwnershipScopeService::class)->resolveSalesIds((int) $this->user_id);
 
         return Datatables::of($data)
             ->addColumn('is_ordered', function ($row) {
                 return OrderHeader::where('id_pelanggan', $row->id_pelanggan)->exists();
             })
-            ->addColumn('last_quoted', function ($row) {
-                $lastKontrak = QuotationKontrakH::where('pelanggan_ID', $row->id_pelanggan)
-                    ->orderByDesc('tanggal_penawaran')
-                    ->value('tanggal_penawaran');
+            ->addColumn('last_quoted', function ($row) use ($scopedSalesIds) {
+                // Ringkasan tanggal penawaran terakhir hanya dari QT yang boleh diakses.
+                $lastKontrakQ = QuotationKontrakH::where('pelanggan_ID', $row->id_pelanggan);
+                $lastNonKontrakQ = QuotationNonKontrak::where('pelanggan_ID', $row->id_pelanggan);
+                if (is_array($scopedSalesIds)) {
+                    if ($scopedSalesIds === []) {
+                        return null;
+                    }
+                    $lastKontrakQ->whereIn('sales_id', $scopedSalesIds);
+                    $lastNonKontrakQ->whereIn('sales_id', $scopedSalesIds);
+                }
 
-                $lastNonKontrak = QuotationNonKontrak::where('pelanggan_ID', $row->id_pelanggan)
-                    ->orderByDesc('tanggal_penawaran')
-                    ->value('tanggal_penawaran');
+                $lastKontrak = $lastKontrakQ->orderByDesc('tanggal_penawaran')->value('tanggal_penawaran');
+                $lastNonKontrak = $lastNonKontrakQ->orderByDesc('tanggal_penawaran')->value('tanggal_penawaran');
 
                 $dates = array_filter([$lastKontrak, $lastNonKontrak]);
 
@@ -143,18 +113,40 @@ class MasterPelangganController extends Controller
 
     public function getQuotationsHistory(Request $request)
     {
+        $idPelanggan = $request->id_pelanggan;
+        $pelanggan = MasterPelanggan::where('id_pelanggan', $idPelanggan)->first()
+            ?: MasterPelanggan::where('id', $idPelanggan)->first();
+
+        if (!$pelanggan) {
+            return response()->json(['message' => 'Pelanggan tidak ditemukan.'], 404);
+        }
+
+        $denied = app(SalesOwnershipScopeService::class)->denyIfCannotAccess($pelanggan->sales_id);
+        if ($denied) {
+            return $denied;
+        }
+
+        $scopedSalesIds = app(SalesOwnershipScopeService::class)->resolveSalesIds((int) $this->user_id);
+        $pelangganId = $pelanggan->id_pelanggan;
+
         $data = collect([
             QuotationKontrakH::class,
             QuotationNonKontrak::class
-        ])->flatMap(
-            fn($model) =>
-            $model::with(['order', 'sales'])
+        ])->flatMap(function ($model) use ($pelangganId, $scopedSalesIds) {
+            $query = $model::with(['order', 'sales'])
                 ->where([
-                    'pelanggan_ID' => $request->id_pelanggan,
+                    'pelanggan_ID' => $pelangganId,
                     'is_active' => true,
-                ])
-                ->get()
-        );
+                ]);
+            if (is_array($scopedSalesIds)) {
+                if ($scopedSalesIds === []) {
+                    return collect();
+                }
+                $query->whereIn('sales_id', $scopedSalesIds);
+            }
+
+            return $query->get();
+        });
 
         return Datatables::of($data)->make(true);
     }
