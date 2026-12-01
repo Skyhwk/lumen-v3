@@ -44,7 +44,7 @@ class DirectLain {
                     $c3_raw = $totalNilai / $jumlahElemen; // ppm
 
                     $c2_raw = (($c3_raw * 28.01) / 24.45)
-                                * ($suhu / $tekanan_udara)
+                                * ($tekanan_udara / $suhu)
                                 * (298 / 760);
 
                     $c1_raw  = $c2_raw * 1000;
@@ -98,7 +98,7 @@ class DirectLain {
                     $vocRata2 = $totalNilai / $jumlahElemen;
 
                     // HITUNG MURNI
-                    $c2_raw  = $vocRata2 * ($suhu / $tekanan_udara) * (298 / 760);
+                    $c2_raw  = $vocRata2 * ($tekanan_udara / $suhu) * (298 / 760);
                     $c1_raw  = $c2_raw * 1000;
                     $c17_raw = $vocRata2;
                     $c16_raw = $c17_raw * 1000;
@@ -136,7 +136,7 @@ class DirectLain {
                     // gunakan nilai numerik dulu
                     $c3  = $rata_rata;
 
-                    $c2  = (($c3 * 44.01) / 24.45) * ($suhu / $tekanan_udara) * (298 / 760);
+                    $c2  = (($c3 * 44.01) / 24.45) * ($tekanan_udara / $suhu) * (298 / 760);
                     $c1  = $c2 * 1000;
 
                     $c4  = $c3 * 1000;

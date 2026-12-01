@@ -765,6 +765,13 @@ class IoPeralatanTimService
             array_key_exists('kendaraan', $inherit) ? (string) ($inherit['kendaraan'] ?? '') : null
         );
 
+        // Tim lama sempat di-release (kode aset unlock); kunci ulang di tim baru.
+        MonitoringPeralatanService::syncSedangDigunakanFromPeralatan(
+            [],
+            $inherit['peralatan'] ?? [],
+            $actor
+        );
+
         if (Schema::hasColumn('io_peralatan_tim', 'snapshots') && $record) {
             $snapshots = is_array($record->snapshots) ? $record->snapshots : [];
             $snapshots[] = array_merge(
@@ -837,11 +844,15 @@ class IoPeralatanTimService
             $source = self::findActiveByBatches($tanggalNorm, $idsOnNewDate);
         }
         $inheritPayload = self::captureInheritPayload($source);
+        // Tim sama: jangan treat sebagai warisan antar-tim, tapi batch IO harus ikut id jadwal baru
+        // agar tidak orphan → release (yang menghapus kode_aset).
+        $sameTeamPayload = null;
         if (
             $inheritPayload
             && $newKey !== ''
             && ($inheritPayload['petugas_key'] ?? '') === $newKey
         ) {
+            $sameTeamPayload = $inheritPayload;
             $inheritPayload = null;
         }
 
@@ -865,6 +876,39 @@ class IoPeralatanTimService
         }
 
         $targetBatchIds = $newIds !== [] ? $newIds : $oldIds;
+
+        // Tim sama + tanggal sama: remap batch_ids ke jadwal baru, pertahankan peralatan/kode_aset/driver/kendaraan.
+        if (
+            $sameTeamPayload
+            && $newKey !== ''
+            && $targetBatchIds !== []
+            && (!$tanggalLamaNorm || $tanggalLamaNorm === $tanggalNorm)
+        ) {
+            $record = self::upsert(
+                $tanggalNorm,
+                (string) $newPetugasSampling,
+                $targetBatchIds,
+                $sameTeamPayload['peralatan'] ?? [],
+                $sameTeamPayload['id_cabang'] ?? null,
+                $actor,
+                array_key_exists('driver', $sameTeamPayload) ? (string) ($sameTeamPayload['driver'] ?? '') : null,
+                array_key_exists('kendaraan', $sameTeamPayload) ? (string) ($sameTeamPayload['kendaraan'] ?? '') : null
+            );
+            // Pastikan monitoring tetap mengunci kode aset yang sama.
+            MonitoringPeralatanService::syncSedangDigunakanFromPeralatan(
+                [],
+                $sameTeamPayload['peralatan'] ?? [],
+                $actor
+            );
+            $out['tanggal']['remapped'][] = [
+                'from_io_id' => $sameTeamPayload['io_id'] ?? null,
+                'to_io_id' => $record ? (int) $record->id : null,
+                'petugas_sampling' => (string) $newPetugasSampling,
+                'batch_ids' => $targetBatchIds,
+                'action' => 'same_team_batch_remap',
+            ];
+        }
+
         if ($inheritPayload && $newKey !== '' && $targetBatchIds !== []) {
             $out['inherit'] = self::inheritToNewTeam(
                 $tanggalNorm,
