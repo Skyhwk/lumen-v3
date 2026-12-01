@@ -21,6 +21,7 @@ class Payroll extends Sector{
         'periode_payroll',
         'hari_kerja',
         'tidak_hadir',
+        'izin_kegiatan',
         'gaji_pokok',
         'tunjangan',
         'bonus',

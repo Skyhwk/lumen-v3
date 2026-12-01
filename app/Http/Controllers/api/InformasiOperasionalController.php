@@ -636,6 +636,29 @@ class InformasiOperasionalController extends Controller
         $savedTim = ($tanggal && $petugasKey !== '')
             ? IoPeralatanTimService::findActive($tanggal, $petugasKey)
             : null;
+        if (!$savedTim && $tanggal) {
+            $savedTim = IoPeralatanTimService::findActiveByBatches($tanggal, $flatBatchIdsForDurasi);
+        }
+
+        // Transport aktual: jangan hilang hanya karena row sempat inactive setelah re-insert jadwal.
+        $transportSaved = $savedTim;
+        if (
+            !$transportSaved
+            && $tanggal
+            && $petugasKey !== ''
+            && Schema::hasTable('io_peralatan_tim')
+        ) {
+            $inactive = IoPeralatanTimService::findByTanggalPetugas($tanggal, $petugasKey);
+            if (
+                $inactive
+                && (
+                    trim((string) ($inactive->driver ?? '')) !== ''
+                    || trim((string) ($inactive->kendaraan ?? '')) !== ''
+                )
+            ) {
+                $transportSaved = $inactive;
+            }
+        }
 
         $savedAktual = null;
         if ($savedTim && !empty($savedTim->peralatan)) {
@@ -663,7 +686,7 @@ class InformasiOperasionalController extends Controller
         $tanggalEnd = $tanggal
             ? JadwalMobilisasiService::resolveEndDate($tanggal, $durasi)
             : null;
-        $transport = $this->formatTransportDisplay($savedTim, $kendaraanFromJadwal, $driverFromJadwal);
+        $transport = $this->formatTransportDisplay($transportSaved, $kendaraanFromJadwal, $driverFromJadwal);
 
         return response()->json([
             'petugas_sampling' => $petugas,
@@ -1726,8 +1749,12 @@ class InformasiOperasionalController extends Controller
     {
         $kendaraanJadwal = trim((string) $kendaraanJadwal) ?: null;
         $driverJadwal = trim((string) $driverJadwal) ?: null;
-        $kendaraanAktual = $saved && $saved->kendaraan !== null ? trim($saved->kendaraan) : null;
-        $driverAktual = $saved && $saved->driver !== null ? trim($saved->driver) : null;
+        $kendaraanAktual = ($saved && $saved->kendaraan !== null && trim((string) $saved->kendaraan) !== '')
+            ? trim((string) $saved->kendaraan)
+            : null;
+        $driverAktual = ($saved && $saved->driver !== null && trim((string) $saved->driver) !== '')
+            ? trim((string) $saved->driver)
+            : null;
         $hasAktual = $kendaraanAktual !== null || $driverAktual !== null;
 
         return [
