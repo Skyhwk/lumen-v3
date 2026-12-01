@@ -185,10 +185,10 @@ class PerubahanSampelService
                             WsValueUdara::where('no_sampel', $item['old'])->whereIn('id', $idWsUdara)->update(['no_sampel' => $item['new'], 'no_sampel_lama' => json_encode($oldSample)]);
 
                             $idWsLingkungan = [];
-                            $wsLingkungan = WsValueLingkungan::where('no_sampel', $item['old'])->get();
+                            $wsLingkungan = WsValueUdara::where('no_sampel', $item['old'])->get();
                             foreach ($wsLingkungan as $ws) {
-                                if (isset($ws->lingkungan_header_id) && $ws->lingkungan_header_id != null) {
-                                    LingkunganHeader::where('id', $ws->lingkungan_header_id)->update(['no_sampel' => $item['new'], 'no_sampel_lama' => json_encode($oldSample)]);
+                                if (isset($ws->id_lingkungan_header) && $ws->id_lingkungan_header != null) {
+                                    LingkunganHeader::where('id', $ws->id_lingkungan_header)->update(['no_sampel' => $item['new'], 'no_sampel_lama' => json_encode($oldSample)]);
                                     array_push($idWsLingkungan, $ws->id);
                                 }
 
@@ -197,7 +197,7 @@ class PerubahanSampelService
                                     array_push($idWsLingkungan, $ws->id);
                                 }
                             }
-                            WsValueLingkungan::where('no_sampel', $item['old'])->whereIn('id', $idWsLingkungan)->update(['no_sampel' => $item['new'], 'no_sampel_lama' => json_encode($oldSample)]);
+                            WsValueUdara::where('no_sampel', $item['old'])->whereIn('id', $idWsLingkungan)->update(['no_sampel' => $item['new'], 'no_sampel_lama' => json_encode($oldSample)]);
                         } else if (in_array(explode('-', $oldDetail->kategori_3)[0], [23, 24, 25])) {
                             // kebisingan header
                             DataLapanganKebisingan::where('no_sampel', $item['old'])->update(['no_sampel' => $item['new'], 'no_sampel_lama' => json_encode($oldSample)]);

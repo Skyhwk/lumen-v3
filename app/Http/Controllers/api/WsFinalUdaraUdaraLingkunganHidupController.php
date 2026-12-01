@@ -228,96 +228,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 
 			return Datatables::of($processedData)
 				->addColumn('nilai_uji', function ($item) use ($getSatuan, $getHasilUji) {
-					// ambil satuan dan index (boleh null)
-					$satuan = $item->satuan ?? null;
-					$index  = $getSatuan->udara($satuan);
-
-					// pilih sumber hasil: ws_udara dulu, kalau ga ada pakai ws_value_linkungan
-					$source = $item->ws_udara ?? $item->ws_value_linkungan ?? null;
-					if (!$source) return 'noWs';
-
-					// pastikan array
-					$hasil = is_array($source) ? $source : $source->toArray();
-					// helper kecil: cek tersedia dan tidak kosong
-					$has = function ($key) use ($hasil) {
-						return isset($hasil[$key]) && $hasil[$key] !== null && $hasil[$key] !== '';
-					};
-
-					// jika index tidak diketahui, coba serangkaian fallback (dari paling prioritas ke paling umum)
-					if ($index === null) {
-						// 1) f_koreksi_c (tanpa nomor) lalu f_koreksi_c1..f_koreksi_c16
-						if ($has('f_koreksi_c')) return $getHasilUji(1, $item->id_parameter, $hasil['f_koreksi_c']);
-
-						for ($i = config('column_ws.ws_value_lingkungan.min'); $i <= config('column_ws.ws_value_lingkungan.max'); $i++) {
-							if ((int) $i === 0) continue;
-							$k = "f_koreksi_c{$i}";
-							if ($has($k)) return $getHasilUji($i + 1, $item->id_parameter, $hasil[$k]);
-						}
-
-
-						// 2) C (tanpa nomor) lalu C1..C16
-						if ($has('C')) return $getHasilUji(1, $item->id_parameter, $hasil['C']);
-						for ($i = config('column_ws.ws_value_lingkungan.min'); $i <= config('column_ws.ws_value_lingkungan.max'); $i++) {
-							$k = "C{$i}";
-							if ($has($k)) return $getHasilUji($i + 1, $item->id_parameter, $hasil[$k]);
-						}
-
-						// 3) f_koreksi_1..f_koreksi_17
-						for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
-							$k = "f_koreksi_{$i}";
-							if ($has($k)) return $getHasilUji($i, $item->id_parameter, $hasil[$k]);
-						}
-
-						// 4) hasil1..hasil17
-						for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
-							$k = "hasil{$i}";
-							if ($has($k)) return $getHasilUji($i, $item->id_parameter, $hasil[$k]);
-						}
-
-						// kalau semua gagal
-						return '-';
-					}
-
-					$CIndex = $index == 1 ? '' : $index - 1;
-					// bila index diketahui, cek urutan preferensi khusus index itu
-					$keysToTry = [
-						"f_koreksi_c{$index}", // contoh: f_koreksi_c3
-						"C{$CIndex}",           // contoh: C3
-						"f_koreksi_{$index}",  // contoh: f_koreksi_3
-						"hasil{$index}"
-					];
-
-					if ($index == 17) {
-						foreach ($keysToTry as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-						foreach (['f_koreksi_c2', 'C2', 'f_koreksi_2', 'hasil2'] as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-					} elseif ($index == 15) {
-						foreach ($keysToTry as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-						foreach (['f_koreksi_c3', 'C3', 'f_koreksi_3', 'hasil3'] as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-					} elseif ($index == 16) {
-						foreach ($keysToTry as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-						foreach (['f_koreksi_c1', 'C1', 'f_koreksi_1', 'hasil1'] as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-					} else {
-						foreach ($keysToTry as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-						foreach (['f_koreksi_c1', 'C1', 'f_koreksi_1', 'hasil1'] as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-					}
-
-					return '-';
+					return \App\Support\WsNilaiUjiDisplay::forDatatableRow($item, $getSatuan, $getHasilUji);
 				})->addColumn("koreksi_udara", function($item) use ($parameterHasKoreksi) {
 					return $parameterHasKoreksi;
 				})->addColumn("index_satuan", function($item) use ($getSatuan) {
@@ -946,7 +857,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 	}
 
 	// ========================
-	// 🔽 SAVE DATA SECTION 🔽
+	// ?? SAVE DATA SECTION ??
 	// ========================
 
 	public function saveData(Request $request)
@@ -1012,8 +923,8 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 			}
 			
 			// Ambil WsValueLingkungan (juga di-update untuk sinkronisasi)
-			// $valuews = WsValueLingkungan::where('no_sampel', $no_sampel)
-			// 	->where('lingkungan_header_id', $lingkungan->id)
+			// $valuews = WsValueUdara::where('no_sampel', $no_sampel)
+			// 	->where('id_lingkungan_header', $lingkungan->id)
 			// 	->where('is_active', 1)
 			// 	->first();
 
@@ -1191,12 +1102,12 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 
 			/**
 			 * =====================================================
-			 * 1️⃣ LOOP SEMUA WS UDARA
+			 * 1?? LOOP SEMUA WS UDARA
 			 * =====================================================
 			 */
 			foreach ($wsList as $wsUdara) {
 
-				// 🔹 CEK SUBKONTRAK
+				// ?? CEK SUBKONTRAK
 				if ($wsUdara->id_subkontrak) {
 					$valid = Subkontrak::where('id', $wsUdara->id_subkontrak)
 						->where('parameter', $request->parameter)
@@ -1217,7 +1128,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 					}
 				}
 
-				// 🔹 CEK HEADER
+				// ?? CEK HEADER
 				foreach ($headerMap as $field => $model) {
 					if ($wsUdara->$field) {
 						$valid = $model::where('id', $wsUdara->$field)
@@ -1244,7 +1155,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 
 			/**
 			 * =====================================================
-			 * 2️⃣ JIKA TIDAK ADA YANG MATCH → BUAT SUBKONTRAK BARU
+			 * 2?? JIKA TIDAK ADA YANG MATCH ? BUAT SUBKONTRAK BARU
 			 * =====================================================
 			 */
 			$subkontrak = Subkontrak::create([

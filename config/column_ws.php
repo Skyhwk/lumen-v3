@@ -9,6 +9,7 @@
  * MAX_COLUMN_WS_EMISI=11
  */
 return [
+    // Kolom utama udara: hasil1..hasilN, f_koreksi_1..f_koreksi_N (bukan C / f_koreksi_c*).
     'ws_value_udara' => [
         'min' => env('MIN_COLUMN_WS_UDARA', 0),
         'max' => env('MAX_COLUMN_WS_UDARA', 22),

@@ -187,7 +187,7 @@ class LimsFdlLingkunganHidupController extends Controller
                             if (Str::contains($lowerParam, 'suhu')) {
                                 $dataLingkungan['C11'] = $rataRata;
                                 $dataUdara['hasil12'] = $rataRata;
-                                $dataUdara['satuan'] = 'Â°C';
+                                $dataUdara['satuan'] = '°C';
                             }
 
                             if (Str::contains($lowerParam, 'kelembaban')) {
@@ -203,22 +203,20 @@ class LimsFdlLingkunganHidupController extends Controller
                             }
 
 
-                            // Simpan ke WsValueLingkungan
-                            WsValueLingkungan::updateOrCreate(
-                                [
-                                    'lingkungan_header_id' => $id_header,
+                            $payload = \App\Support\WsLingkunganUdaraColumnMap::mergeLingkunganAndUdaraPayload(
+                                $dataLingkungan,
+                                array_merge($dataUdara, [
+                                    'id_lingkungan_header' => $id_header,
                                     'no_sampel' => $data->no_sampel,
-                                ],
-                                $dataLingkungan
+                                ])
                             );
 
-                            // Simpan ke WsValueUdara
                             WsValueUdara::updateOrCreate(
                                 [
                                     'id_lingkungan_header' => $id_header,
                                     'no_sampel' => $data->no_sampel,
                                 ],
-                                $dataUdara
+                                $payload
                             );
                         }
                     }
@@ -365,8 +363,8 @@ class LimsFdlLingkunganHidupController extends Controller
     //                         $lowerParam = strtolower($param);
 
     //                         if (Str::contains($lowerParam, 'suhu')) {
-    //                             $satuan = 'Â°C';
-    //                             $c12 = $rataRata; //Â°C
+    //                             $satuan = '°C';
+    //                             $c12 = $rataRata; //°C
     //                         } elseif (Str::contains($lowerParam, 'kelembaban')) {
     //                             $satuan = '%';
     //                             $c5 = $rataRata; //%
@@ -518,7 +516,7 @@ class LimsFdlLingkunganHidupController extends Controller
                     ]
                 );
 
-                WsValueLingkungan::where('no_sampel', $request->no_sampel_lama)
+                WsValueUdara::where('no_sampel', $request->no_sampel_lama)
                 ->update(
                     [
                         'no_sampel' => $request->no_sampel_baru,

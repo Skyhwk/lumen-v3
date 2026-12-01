@@ -1614,7 +1614,7 @@ class InputParameterController extends Controller
 								$rumus = new FunctionValue();
 								$result = $rumus->valDustfall($id_po, $request, $par->id, $po->tanggal_terima, $this->karyawan);
 
-								WsValueLingkungan::create($result);
+								WsValueUdara::create(\App\Support\WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($result));
 
 								DB::commit();
 
@@ -2829,16 +2829,13 @@ class InputParameterController extends Controller
 
 					$data_kalkulasi['debu_personal_header_id'] = $header->id;
 					$data_kalkulasi['no_sampel'] = $request->no_sample;
-					$data_kalkulasi['created_by'] = $this->karyawan;
 					$satuan = $data_kalkulasi['satuan'];
-					unset($data_kalkulasi['satuan']);
-					WsValueLingkungan::create($data_kalkulasi);
-
-					$data_udara = array();
+					unset($data_kalkulasi['created_by'], $data_kalkulasi['satuan']);
+					$data_udara = \App\Support\WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($data_kalkulasi);
 					$data_udara['id_debu_personal_header'] = $header->id;
 					$data_udara['no_sampel'] = $request->no_sample;
-					$data_udara['hasil16'] = $data_kalkulasi['C15'];
-					$data_udara['hasil17'] = $data_kalkulasi['C16'];
+					$data_udara['hasil16'] = $data_kalkulasi['C15'] ?? null;
+					$data_udara['hasil17'] = $data_kalkulasi['C16'] ?? null;
 					$data_udara['satuan'] = $satuan;
 					WsValueUdara::create($data_udara);
 
@@ -3888,20 +3885,12 @@ class InputParameterController extends Controller
 				$header->created_at     = Carbon::now()->format('Y-m-d H:i:s');
 				$header->save();
 
-				$data_lingkungan = $data_kalkulasi;
-				$data_lingkungan['dustfall_header_id'] = $header->id;
-				$data_lingkungan['no_sampel'] = $request->no_sample;
-				$data_lingkungan['created_by'] = $this->karyawan;
-				$data_lingkungan['C5'] = $data_kalkulasi['hasil'];
-				unset($data_lingkungan['satuan']);
-				unset($data_lingkungan['hasil']);
-				WsValueLingkungan::create($data_lingkungan);
-
-				$data_udara = array();
-				$data_udara['id_dustfall_header']   = $header->id;
-				$data_udara['no_sampel']            = $request->no_sample;
-				$data_udara['hasil6']               = $data_kalkulasi['hasil'];
-				$data_udara['satuan']               = $data_kalkulasi['satuan'];
+				$data_udara = \App\Support\WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($data_kalkulasi);
+				$data_udara['id_dustfall_header'] = $header->id;
+				$data_udara['no_sampel'] = $request->no_sample;
+				$data_udara['hasil6'] = $data_kalkulasi['hasil'];
+				$data_udara['satuan'] = $data_kalkulasi['satuan'] ?? null;
+				unset($data_udara['hasil']);
 				WsValueUdara::create($data_udara);
 
 				DB::commit();
@@ -4508,7 +4497,7 @@ class InputParameterController extends Controller
 					->where('is_active', true)
 					->first();
 				if (Carbon::parse($order_detail->tanggal_terima) < Carbon::parse('2025-11-01') && isset($existLingkungan->id)) {
-					$data_udara = WsValueUdara::where('id_lingkungan_header', $existLingkungan->id)->orderBy('id', 'desc')->first();
+					$data_udara = \App\Support\WsValueLookup::first(['id_lingkungan_header' => $existLingkungan->id]);
 					$data_udara->id_subkontrak  = $data->id;
 					for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
 						$key = 'f_koreksi_' . $i;

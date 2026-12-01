@@ -159,7 +159,7 @@ class SpektroUvVisUdaraController extends Controller
             $data->deleted_by = $this->karyawan;
             $data->save();
 
-            $ws_value = WsValueLingkungan::where('lingkungan_header_id', $request->id)->where('is_active', true)->first();
+            $ws_value = \App\Support\WsValueLookup::first(['id_lingkungan_header' => $request->id, 'is_active' => true]);
             if ($ws_value) {
                 $ws_value->is_active = false;
                 $ws_value->save();

@@ -115,7 +115,7 @@ class LimsFdlLingkunganKerjaController extends Controller
                             ]
                         );
 
-                    WsValueLingkungan::where('no_sampel', $request->no_sampel_lama)
+                    WsValueUdara::where('no_sampel', $request->no_sampel_lama)
                         ->update(
                             [
                                 'no_sampel' => $request->no_sampel_baru,
@@ -246,21 +246,6 @@ class LimsFdlLingkunganKerjaController extends Controller
                             // id header
                             $id_header = $header->id;
 
-                            // Simpan ke WsValueLingkungan
-                            WsValueLingkungan::updateOrCreate(
-                                [
-                                    'lingkungan_header_id' => $id_header,
-                                    'no_sampel' => $data->no_sampel, // <- harus pakai no_sampel, bukan rata-rata
-                                ],
-                                [
-                                    'C17' => $hasil['hasil'],
-                                    'tanggal_terima' =>$tanggalTerima,
-                                    'created_at' => Carbon::now()->format('Y-m-d H:i:s'),
-                                    'created_by' => $this->karyawan,
-                                ]
-                            );
-
-                            // Simpan ke WsValueUdara
                             WsValueUdara::updateOrCreate(
                                 [
                                     'id_lingkungan_header' => $id_header,
@@ -268,7 +253,7 @@ class LimsFdlLingkunganKerjaController extends Controller
                                 ],
                                 [
                                     'hasil18' => $hasil['hasil'],
-                                    'satuan' => $hasil['satuan'],
+                                    'satuan' => $hasil['satuan'] ?? null,
                                 ]
                             );
                         }
@@ -322,7 +307,7 @@ class LimsFdlLingkunganKerjaController extends Controller
                                 'suhu' => [
                                     'lingkungan' => 'C11',
                                     'udara' => 'hasil12',
-                                    'satuan' => '°C',
+                                    'satuan' => '�C',
                                     'decimal' => 1
                                 ],
                                 'kelembaban' => [
@@ -341,7 +326,7 @@ class LimsFdlLingkunganKerjaController extends Controller
                                     'lingkungan' => 'C7',
                                     'udara' => 'hasil8',
                                     'satuan' => 'm/s',
-                                    'decimal' => 4 // 👈 khusus ini
+                                    'decimal' => 4 // ?? khusus ini
                                 ],
                             ];
 
@@ -369,22 +354,20 @@ class LimsFdlLingkunganKerjaController extends Controller
 
                             $udaraUpdate['satuan'] = $satuan;
 
-                            // ✅ Save Lingkungan
-                            WsValueLingkungan::updateOrCreate(
-                                [
-                                    'lingkungan_header_id' => $header->id,
+                            $payload = \App\Support\WsLingkunganUdaraColumnMap::mergeLingkunganAndUdaraPayload(
+                                $lingkunganUpdate,
+                                array_merge($udaraUpdate, [
+                                    'id_lingkungan_header' => $header->id,
                                     'no_sampel' => $data->no_sampel,
-                                ],
-                                $lingkunganUpdate
+                                ])
                             );
 
-                            // ✅ Save Udara
                             WsValueUdara::updateOrCreate(
                                 [
                                     'id_lingkungan_header' => $header->id,
                                     'no_sampel' => $data->no_sampel,
                                 ],
-                                $udaraUpdate
+                                $payload
                             );
                         }
                     }

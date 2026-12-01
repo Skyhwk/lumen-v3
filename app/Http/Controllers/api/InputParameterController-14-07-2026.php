@@ -18,7 +18,7 @@ use App\Models\Colorimetri;
 use App\Models\Gravimetri;
 use App\Models\LingkunganHeader;
 use App\Models\DebuPersonalHeader;
-use App\Models\WsValueLingkungan;
+use App\Support\WsLingkunganUdaraColumnMap;
 use App\Models\EmisiCerobongHeader;
 use App\Models\DustFallHeader;
 use App\Models\MicrobioHeader;
@@ -2363,7 +2363,7 @@ class InputParameterController extends Controller
 								$rumus = new FunctionValue();
 								$result = $rumus->valDustfall($id_po, $request, $par->id, $po->tanggal_terima, $this->karyawan);
 
-								WsValueLingkungan::create($result);
+								WsValueUdara::create(WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($result));
 
 								DB::commit();
 
@@ -3581,7 +3581,7 @@ class InputParameterController extends Controller
 					$data_kalkulasi['created_by'] = $this->karyawan;
 					$satuan = $data_kalkulasi['satuan'];
 					unset($data_kalkulasi['satuan']);
-					WsValueLingkungan::create($data_kalkulasi);
+					WsValueUdara::create(WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($data_kalkulasi));
 
 					$data_udara = array();
 					$data_udara['id_debu_personal_header'] = $header->id;
@@ -4066,7 +4066,7 @@ class InputParameterController extends Controller
 				$data_kalkulasi['tanggal_terima']       = $tgl_terima;
 				$data_kalkulasi['no_sampel']            = $request->no_sample;
 				unset($data_kalkulasi['satuan']);
-				WsValueLingkungan::create($data_kalkulasi);
+				WsValueUdara::create(WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($data_kalkulasi));
 
 				DB::commit();
 				return (object)[
@@ -4596,7 +4596,7 @@ class InputParameterController extends Controller
 				$data_lingkungan['C5'] = $data_kalkulasi['hasil'];
 				unset($data_lingkungan['satuan']);
 				unset($data_lingkungan['hasil']);
-				WsValueLingkungan::create($data_lingkungan);
+				WsValueUdara::create(WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($data_lingkungan));
 
 				$data_udara = array();
 				$data_udara['id_dustfall_header']   = $header->id;

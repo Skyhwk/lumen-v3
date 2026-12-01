@@ -296,7 +296,7 @@ class WsFinalUdaraIklimKerjaController extends Controller
 
 
 
-				$ws = new WsValueLingkungan();
+				$ws = new WsValueUdara();
 
 				$ws->no_sampel = $request->no_sampel;
 
@@ -306,11 +306,11 @@ class WsFinalUdaraIklimKerjaController extends Controller
 
 				$ws->durasi = $request->durasi;
 
-				$ws->C = $request->C;
+				$ws->hasil1 = $request->C;
 
-				$ws->C1 = $request->C1;
+				$ws->hasil2 = $request->C1;
 
-				$ws->C2 = $request->C2;
+				$ws->hasil3 = $request->C2;
 
 				$ws->is_active = true;
 

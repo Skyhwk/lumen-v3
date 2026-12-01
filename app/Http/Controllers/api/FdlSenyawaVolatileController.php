@@ -78,7 +78,7 @@ class FdlSenyawaVolatileController extends Controller
                         ]
                     );
 
-                    WsValueLingkungan::where('no_sampel', $request->no_sampel_lama)
+                    WsValueUdara::where('no_sampel', $request->no_sampel_lama)
                     ->update(
                         [
                             'no_sampel' => $request->no_sampel_baru,

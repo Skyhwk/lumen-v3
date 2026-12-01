@@ -15,8 +15,8 @@ use App\Models\MicrobioHeader;
 use App\Models\PartikulatHeader;
 use App\Models\SinarUvHeader;
 use App\Models\Subkontrak;
-use App\Models\WsValueLingkungan;
 use App\Models\WsValueUdara;
+use App\Support\WsValueLookup;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -207,12 +207,7 @@ class WsFinalUdaraLingkunganKerjaDetailService
 
         $wsUdaraByFk = $this->loadWsUdaraMaps($idsByFk);
         $lingkunganIds = $items->where('data_type', 'lingkungan')->pluck('id');
-        $wsLingkunganMap = $lingkunganIds->isEmpty()
-            ? collect()
-            : WsValueLingkungan::whereIn('lingkungan_header_id', $lingkunganIds)
-                ->where('is_active', true)
-                ->get()
-                ->keyBy('lingkungan_header_id');
+        $wsLingkunganMap = WsValueLookup::mapByLingkunganHeaderIds($lingkunganIds);
 
         foreach ($items as $item) {
             $fkColumn = self::WS_UDARA_FK[$item->data_type] ?? null;

@@ -5,7 +5,6 @@ namespace App\Http\Controllers\api;
 use App\Models\LingkunganHeader;
 use App\Models\DebuPersonalHeader;
 use App\Models\OrderDetail;
-use App\Models\WsValueLingkungan;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
@@ -197,11 +196,15 @@ class GravimetriUdaraController extends Controller
             $data->deleted_by = $this->karyawan;
             $data->save();
 
-            $ws_value = WsValueLingkungan::where('lingkungan_header_id', $request->id)->where('is_active', true)->first();
-            if($ws_value){
-                $ws_value->is_active = false;
-                $ws_value->save();
+            $wsCriteria = ['is_active' => true];
+            if ($data instanceof LingkunganHeader) {
+                $wsCriteria['id_lingkungan_header'] = $data->id;
+            } elseif ($data instanceof DebuPersonalHeader) {
+                $wsCriteria['id_debu_personal_header'] = $data->id;
+            } elseif ($data instanceof DustFallHeader) {
+                $wsCriteria['id_dustfall_header'] = $data->id;
             }
+            \App\Support\WsValueLookup::deactivate($wsCriteria);
 
             DB::commit();
 

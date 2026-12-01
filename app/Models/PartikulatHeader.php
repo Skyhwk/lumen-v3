@@ -25,7 +25,7 @@ class PartikulatHeader extends Sector
 
     public function ws_value_linkungan()
     {
-        return $this->belongsTo('App\Models\WsValueLingkungan', 'id', 'lingkungan_header_id')->with('dataLapanganLingkunganHidup', 'dataLapanganLingkunganKerja', 'detailLingkunganHidup', 'detailLingkunganKerja')->where('is_active', true);
+        return $this->ws_udara();
     }
 
     public function parameter_udara()

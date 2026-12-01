@@ -158,89 +158,7 @@ class WsFinalSwabTesController extends Controller
 
             return Datatables::of($merge)
                 ->addColumn('nilai_uji', function ($item) use ($getSatuan, $getHasilUji) {
-                    $satuan = $item->satuan ?? null;
-                    $index  = $getSatuan->udara($satuan);
-
-                    $source = $item->ws_udara ?? $item->ws_value_linkungan ?? null;
-                    if (!$source) {
-                        return 'noWs';
-                    }
-
-                    $hasil = is_array($source) ? $source : $source->toArray();
-                    $has   = function ($key) use ($hasil) {
-                        return isset($hasil[$key]) && $hasil[$key] !== null && $hasil[$key] !== '';
-                    };
-
-                    if ($index === null) {
-                        // 1) f_koreksi_c (tanpa nomor) lalu f_koreksi_c1..f_koreksi_c16
-                        if ($has('f_koreksi_c')) return $getHasilUji(1, $item->id_parameter, $hasil['f_koreksi_c']);
-
-                        for ($i = config('column_ws.ws_value_lingkungan.min'); $i <= config('column_ws.ws_value_lingkungan.max'); $i++) {
-                            $k = "f_koreksi_c{$i}";
-                            if ($has($k)) return $getHasilUji(1, $item->id_parameter, $hasil[$k]);
-                        }
-
-                        // 2) C (tanpa nomor) lalu C1..C16
-                        if ($has('C')) return $hasil['C'];
-                        for ($i = config('column_ws.ws_value_lingkungan.min'); $i <= config('column_ws.ws_value_lingkungan.max'); $i++) {
-                            $k = "C{$i}";
-                            if ($has($k)) return $getHasilUji(1, $item->id_parameter, $hasil[$k]);
-                        }
-
-                        // 3) f_koreksi_1..f_koreksi_17
-                        for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
-                            $k = "f_koreksi_{$i}";
-                            if ($has($k)) return $getHasilUji(1, $item->id_parameter, $hasil[$k]);
-                        }
-
-                        // 4) hasil1..hasil17
-                        for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
-                            $k = "hasil{$i}";
-                            if ($has($k)) return $getHasilUji(1, $item->id_parameter, $hasil[$k]);
-                        }
-
-                        return '-';
-                    }
-
-                    $CIndex     = $index == 1 ? '' : $index - 1;
-                    $keysToTry  = [
-                        "f_koreksi_c{$index}",
-                        "C{$CIndex}",
-                        "f_koreksi_{$index}",
-                        "hasil{$index}",
-                    ];
-
-                    if ($index == 17) {
-                        foreach ($keysToTry as $k) {
-                            if ($has($k) && $hasil[$k]) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-                        }
-                        foreach (['f_koreksi_c2', 'C2', 'f_koreksi_2', 'hasil2'] as $k) {
-                            if ($has($k) && $hasil[$k]) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-                        }
-                    } elseif ($index == 15) {
-                        foreach ($keysToTry as $k) {
-                            if ($has($k) && $hasil[$k]) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-                        }
-                        foreach (['f_koreksi_c3', 'C3', 'f_koreksi_3', 'hasil3'] as $k) {
-                            if ($has($k) && $hasil[$k]) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-                        }
-                    } elseif ($index == 16) {
-                        foreach ($keysToTry as $k) {
-                            if ($has($k) && $hasil[$k]) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-                        }
-                        foreach (['f_koreksi_c1', 'C1', 'f_koreksi_1', 'hasil1'] as $k) {
-                            if ($has($k) && $hasil[$k]) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-                        }
-                    } else {
-                        foreach ($keysToTry as $k) {
-                            if ($has($k) && isset($hasil[$k])) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-                        }
-                        foreach (['f_koreksi_c1', 'C1', 'f_koreksi_1', 'hasil1'] as $k) {
-                            if ($has($k) && isset($hasil[$k])) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-                        }
-                    }
-
-                    return '-';
+                    return \App\Support\WsNilaiUjiDisplay::forDatatableRow($item, $getSatuan, $getHasilUji);
                 })
                 ->make(true);
 
@@ -343,14 +261,14 @@ class WsFinalSwabTesController extends Controller
                 $data->created_by      = $this->karyawan;
                 $data->save();
 
-                $ws                = new WsValueLingkungan();
+                $ws                = new WsValueUdara();
                 $ws->no_sampel     = $request->no_sampel;
                 $ws->id_subkontrak = $data->id;
                 $ws->flow          = $request->flow;
                 $ws->durasi        = $request->durasi;
-                $ws->C             = $request->C;
-                $ws->C1            = $request->C1;
-                $ws->C2            = $request->C2;
+                $ws->hasil1 = $request->C;
+                $ws->hasil2 = $request->C1;
+                $ws->hasil3 = $request->C2;
                 $ws->is_active     = true;
                 $ws->status        = 0;
                 $ws->save();

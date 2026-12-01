@@ -21,7 +21,7 @@ class DebuPersonalHeader extends Sector{
 
     public function ws_value()
     {
-        return $this->hasOne(WsValueLingkungan::class, 'debu_personal_header_id', 'id');
+        return $this->hasOne(WsValueUdara::class, 'id_debu_personal_header', 'id');
     }
 
     // public function ws_udara()
@@ -45,7 +45,7 @@ class DebuPersonalHeader extends Sector{
 
     public function ws_lingkungan()
     {
-        return $this->belongsTo('App\Models\WsValueLingkungan', 'no_sampel', 'no_sampel');
+        return $this->ws_udara();
     }
 
     public function createdByKaryawan()

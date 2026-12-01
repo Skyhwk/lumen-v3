@@ -24,8 +24,9 @@ class LingkunganHeader extends Sector
         return $this->hasOne('App\Models\Ftc'::class, 'no_sample', 'no_sampel');
     }
 
-    public function ws_value() {
-        return $this->belongsTo('App\Models\WsValueLingkungan', 'id', 'lingkungan_header_id')->where('is_active', true);
+    public function ws_value()
+    {
+        return $this->belongsTo(WsValueUdara::class, 'id', 'id_lingkungan_header')->where('is_active', true);
     }
 
     public function ws_udara()
@@ -35,7 +36,9 @@ class LingkunganHeader extends Sector
 
     public function ws_value_linkungan()
     {
-        return $this->belongsTo('App\Models\WsValueLingkungan', 'id', 'lingkungan_header_id')->with('dataLapanganLingkunganHidup', 'dataLapanganLingkunganKerja', 'detailLingkunganHidup', 'detailLingkunganKerja')->where('is_active', true);
+        return $this->belongsTo(WsValueUdara::class, 'id', 'id_lingkungan_header')
+            ->with('detailLingkunganKerja')
+            ->where('is_active', true);
     }
 
     public function master_parameter()

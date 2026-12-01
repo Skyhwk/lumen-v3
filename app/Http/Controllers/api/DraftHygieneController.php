@@ -723,40 +723,19 @@ class DraftHygieneController extends Controller
 
         $getSatuan = new HelperSatuan;
 
-        $index    = $getSatuan->udara($bakumutu->satuan ?? null) ?? 1;
-        $ws_udara = (object) $val->ws_udara;
-
-        $ws_value_lingkungan = (object) $val->ws_lingkungan;
-        $ws          = null;
-        if ($ws_udara != null) {
-            $fKoreksiKey = "f_koreksi_$index";
-            $hasilKey    = "hasil$index";
-            $ws = $ws_udara;
-        } else {
-            $i           = ($index - 1);
-            $i           = ($i == 0) ? '' : $i;
-            $fKoreksiKey = "f_koreksi_c{$i}";
-            $hasilKey    = "C{$i}";
-            $ws = $ws_value_lingkungan;
-        }
-
-
-        $entry['hasil_uji'] = $ws->$fKoreksiKey ?? $ws->$hasilKey ?? null;
+        $index = $getSatuan->udara($bakumutu->satuan ?? null) ?? 1;
+        $udaraRow = (array) ($val->ws_udara ?? []);
+        $lingRow = (array) ($val->ws_lingkungan ?? []);
+        $entry['hasil_uji'] = \App\Support\WsNilaiUjiDisplay::extractFromUdaraAndLingkungan($udaraRow, $lingRow, $index);
         if ($bakumutu && in_array($bakumutu->satuan, ["mg/m³", "mg/m³", "mg/m3"]) && ($entry['hasil_uji'] === null || $entry['hasil_uji'] === '-')) {
-            $fKoreksi2          = $ws->f_koreksi_2 ?? null;
-            $hasil2             = $ws->hasil2 ?? null;
-            $entry['hasil_uji'] = $fKoreksi2 ?? $hasil2 ?? $entry['hasil_uji'];
+            $entry['hasil_uji'] = \App\Support\WsNilaiUjiDisplay::extractFromUdaraAndLingkungan($udaraRow, $lingRow, 2) ?? $entry['hasil_uji'];
         }
         if ($bakumutu && in_array($bakumutu->satuan, ["BDS", "bds"]) && ($entry['hasil_uji'] === null || $entry['hasil_uji'] === '-')) {
-            $fKoreksi3          = $ws->f_koreksi_3 ?? null;
-            $hasil3             = $ws->hasil3 ?? null;
-            $entry['hasil_uji'] = $fKoreksi3 ?? $hasil3 ?? $entry['hasil_uji'];
+            $entry['hasil_uji'] = \App\Support\WsNilaiUjiDisplay::extractFromUdaraAndLingkungan($udaraRow, $lingRow, 3) ?? $entry['hasil_uji'];
         }
 
         if ($bakumutu && in_array($bakumutu->satuan, ["µg/m³", "µg/m3"]) && ($entry['hasil_uji'] === null || $entry['hasil_uji'] === '-')) {
-            $fKoreksi1          = $ws->f_koreksi_1 ?? null;
-            $hasil1             = $ws->hasil1 ?? null;
-            $entry['hasil_uji'] = $fKoreksi1 ?? $hasil1 ?? $entry['hasil_uji'];
+            $entry['hasil_uji'] = \App\Support\WsNilaiUjiDisplay::extractFromUdaraAndLingkungan($udaraRow, $lingRow, 1) ?? $entry['hasil_uji'];
         }
 
         if ($bakumutu && $bakumutu->method) {

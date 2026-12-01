@@ -29,6 +29,6 @@ class DustFallHeader extends Sector{
 
     public function ws_value()
     {
-        return $this->hasOne('App\Models\WsValueLingkungan'::class, 'dustfall_header_id', 'id');
+        return $this->hasOne(WsValueUdara::class, 'id_dustfall_header', 'id');
     }
 }

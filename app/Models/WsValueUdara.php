@@ -2,7 +2,7 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Model;
+use App\Support\WsLingkunganUdaraColumnMap;
 use App\Models\Sector;
 
 class WsValueUdara extends Sector
@@ -11,6 +11,56 @@ class WsValueUdara extends Sector
     public $timestamps = false;
 
     protected $guarded = [];
+
+    protected static function boot()
+    {
+        parent::boot();
+
+        static::creating(function (WsValueUdara $model) {
+            $model->replaceAttributesWithUdaraColumns();
+        });
+
+        static::updating(function (WsValueUdara $model) {
+            $model->replaceAttributesWithUdaraColumns();
+        });
+    }
+
+    /**
+     * Map C / f_koreksi_c* / *_header_id ke kolom asli ws_value_udara sebelum INSERT/UPDATE.
+     */
+    public function replaceAttributesWithUdaraColumns(): void
+    {
+        $normalized = WsLingkunganUdaraColumnMap::normalizeRowForUdaraTable($this->getAttributes());
+        $this->setRawAttributes($normalized, true);
+    }
+
+    public static function createFromPayload(array $attributes)
+    {
+        return static::create(WsLingkunganUdaraColumnMap::normalizeRowForUdaraTable($attributes));
+    }
+
+    public function getAttribute($key)
+    {
+        $udaraKey = WsLingkunganUdaraColumnMap::lingkunganColumnToUdara($key);
+        if ($udaraKey !== null && $udaraKey !== $key) {
+            $value = parent::getAttribute($udaraKey);
+            if ($value !== null) {
+                return $value;
+            }
+        }
+
+        return parent::getAttribute($key);
+    }
+
+    public function setAttribute($key, $value)
+    {
+        $udaraKey = WsLingkunganUdaraColumnMap::lingkunganColumnToUdara($key);
+        if ($udaraKey !== null && $udaraKey !== $key) {
+            return parent::setAttribute($udaraKey, $value);
+        }
+
+        return parent::setAttribute($key, $value);
+    }
 
     public function lingkungan()
     {

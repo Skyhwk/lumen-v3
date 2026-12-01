@@ -334,7 +334,7 @@ class DraftIcpController extends Controller
                                 $data_kalkulasi['no_sampel'] = $request->no_sampel;
 
                                 // dd($data_kalkulasi);
-                                WsValueUdara::create($data_kalkulasi);
+                                WsValueUdara::createFromPayload($data_kalkulasi);
         
                                 DB::commit();
 
@@ -1159,7 +1159,7 @@ class DraftIcpController extends Controller
                     $data_kalkulasi['lingkungan_header_id'] = $data->id;
                     $data_kalkulasi['no_sampel'] = $value->no_sampel;
 
-                    WsValueLingkungan::create($data_kalkulasi);
+                    WsValueUdara::create(\App\Support\WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($data_kalkulasi));
 
                     DB::commit();
 

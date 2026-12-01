@@ -190,83 +190,18 @@ class TqcUdaraLingkunganHidupController extends Controller
                 $item->method = $bakuMutu->method ?? null;
                 $item->nama_header = $bakuMutu->nama_header ?? null;
 
-                $hasil = $item->ws_udara ?? $item->ws_value_linkungan ?? null;
-                if ($hasil != null) {
-                    $hasil = $hasil->toArray();
-                    $index = $getSatuan->udara($item->satuan);
-                    $nilai = null;
+                $index = $getSatuan->udara($item->satuan);
+                $nilai = \App\Support\WsNilaiUjiDisplay::forDatatableRow(
+                    $item,
+                    $getSatuan,
+                    fn ($idx, $parameterId, $raw) => $raw
+                );
 
-                    if ($index == null) {
-                        for ($i = config('column_ws.ws_value_lingkungan.min'); $i <= config('column_ws.ws_value_lingkungan.max'); $i++) {
-                            $key = $i === 0 ? 'f_koreksi_c' : "f_koreksi_c$i";
-                            if (isset($hasil[$key]) && $hasil[$key] !== null) {
-                                $nilai = $hasil[$key];
-                                break;
-                            }
-                        }
-                        if ($nilai == null) {
-                            for ($i = config('column_ws.ws_value_lingkungan.min'); $i <= config('column_ws.ws_value_lingkungan.max'); $i++) {
-                                $key = $i === 0 ? 'C' : "C$i";
-                                if (isset($hasil[$key]) && $hasil[$key] !== null) {
-                                    $nilai = $hasil[$key];
-                                    break;
-                                }
-                            }
-                        }
-
-                        if ($nilai == null) {
-                            for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
-                                $key = "f_koreksi_$i";
-                                if (isset($hasil[$key]) && $hasil[$key] !== null) {
-                                    $nilai = $hasil[$key];
-                                    break;
-                                }
-                            }
-                        }
-
-                        if ($nilai == null) {
-                            for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
-                                $key = "hasil$i";
-                                if (isset($hasil[$key]) && $hasil[$key] !== null) {
-                                    $nilai = $hasil[$key];
-                                    break;
-                                }
-                            }
-                        }
-                        
-                    } else {
-                        $fKoreksiKey = "f_koreksi_c$index";
-                        $hasilKey    = "C$index";
-                        $fKoreksiHasil = "f_koreksi_$index";
-                        $fhasil = "hasil$index";
-                        $nilai = null;
-
-                        if($index == 17) {
-                            $nilai = $hasil[$fKoreksiKey] ?? $hasil[$hasilKey] ??  $hasil[$fKoreksiHasil] ??  $hasil[$fhasil] ?? null;
-                            if($nilai == null) {
-                                $nilai = $hasil['f_koreksi_c2'] ?? $hasil['C2'] ??  $hasil['f_koreksi_2'] ??  $hasil['hasil2'] ?? '-';
-                            }
-                        } else if ($index == 16) {
-                            $nilai = $hasil[$fKoreksiKey] ?? $hasil[$hasilKey] ??  $hasil[$fKoreksiHasil] ??  $hasil[$fhasil] ?? null;
-                            if($nilai == null) {
-                                $nilai = $hasil['f_koreksi_c1'] ?? $hasil['C1'] ??  $hasil['f_koreksi_1'] ??  $hasil['hasil1'] ?? '-';
-                            }
-                        } else if ($index == 15) {
-                            $nilai = $hasil[$fKoreksiKey] ?? $hasil[$hasilKey] ??  $hasil[$fKoreksiHasil] ??  $hasil[$fhasil] ?? null;
-                            if($nilai == null) {
-                                $nilai = $hasil['f_koreksi_c3'] ?? $hasil['C3'] ??  $hasil['f_koreksi_3'] ??  $hasil['hasil3'] ?? '-';
-                            }
-                        } else {
-                            $nilai = $hasil[$fKoreksiKey] ?? $hasil[$hasilKey] ??  $hasil[$fKoreksiHasil] ??  $hasil[$fhasil] ?? null;
-                            if($nilai == null) {
-                                $nilai = $hasil['f_koreksi_c1'] ?? $hasil['C1'] ??  $hasil['f_koreksi_1'] ??  $hasil['hasil1'] ?? '-';
-                            }
-                        }
-                    }
-
-                    $item->nilai_uji = $getHasilUji($index, $item->id_parameter ?: Parameter::where(['id_kategori' => 4, 'nama_lab' => $item->parameter])->first()->id, $nilai);
+                if ($nilai !== 'noWs' && $nilai !== '-') {
+                    $paramId = $item->id_parameter ?: Parameter::where(['id_kategori' => 4, 'nama_lab' => $item->parameter])->first()->id;
+                    $item->nilai_uji = $getHasilUji($index, $paramId, $nilai);
                 } else {
-                    $item->nilai_uji = '-';
+                    $item->nilai_uji = $nilai === 'noWs' ? 'noWs' : '-';
                 }
             }
 

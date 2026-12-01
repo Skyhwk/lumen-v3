@@ -931,14 +931,14 @@ class WsFinalUdaraKebauanController extends Controller
 				$data->created_by = $this->karyawan;
 				$data->save();
 
-				$ws = new WsValueLingkungan();
+				$ws = new WsValueUdara();
 				$ws->no_sampel = $request->no_sampel;
 				$ws->id_subkontrak = $data->id;
 				$ws->flow = $request->flow;
 				$ws->durasi = $request->durasi;
-				$ws->C = $request->C;
-				$ws->C1 = $request->C1;
-				$ws->C2 = $request->C2;
+				$ws->hasil1 = $request->C;
+				$ws->hasil2 = $request->C1;
+				$ws->hasil3 = $request->C2;
 				$ws->is_active = true;
 				$ws->status = 0;
 				$ws->save();

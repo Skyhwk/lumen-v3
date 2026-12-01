@@ -18,7 +18,7 @@ use App\Models\Colorimetri;
 use App\Models\Gravimetri;
 use App\Models\LingkunganHeader;
 use App\Models\DebuPersonalHeader;
-use App\Models\WsValueLingkungan;
+use App\Models\WsValueUdara;
 use App\Models\EmisiCerobongHeader;
 use App\Models\DustFallHeader;
 use App\Models\MicrobioHeader;
@@ -1416,7 +1416,7 @@ class AppAnalystController extends Controller
 									$rumus = new FunctionValue();
 									$result = $rumus->DebuPersonal($average_flow, $average_waktu, $po->tanggal_terima, $request, $this->karyawan, $par->id, $average_tekanan_udara, $average_suhu);
 									
-                                    WsValueLingkungan::create($result);
+                                    WsValueUdara::create(\App\Support\WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($result));
 			
 									DB::commit();
 
@@ -1606,7 +1606,7 @@ class AppAnalystController extends Controller
 										$result = $datas->valLingHidup($nilQs, $datot, $rerataFlow, $durasiFin, $po->tanggal_terima, $tekananFin, $suhuFin, $request, $this->karyawan, $par->id);
 										// dd($nilQs, $datot, $rerataFlow, $durasiFin, $po->id, $po->tgl_terima, $tekananFin, $suhuFin, $request, $this->userid, $par->id, $result);
 										// dd($result);
-										WsValueLingkungan::create($result);
+										WsValueUdara::create(\App\Support\WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($result));
 				
 										DB::commit();
 		
@@ -1850,7 +1850,7 @@ class AppAnalystController extends Controller
 
 									$rumus = new FunctionValue();
 									$result = $rumus->valDustfall($request, $par->id, $po->tanggal_terima, $this->karyawan);
-									DB::table('ws_value_lingkungan')->insert($result);
+									WsValueUdara::create(\App\Support\WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($result));
 
 									DB::commit();
 									$this->resultx = 'Value Parameter berhasil disimpan.!';
@@ -1928,7 +1928,7 @@ class AppAnalystController extends Controller
 									$rumus = new FunctionValue();
 									$result = $rumus->valDustfall($id_po, $request, $par->id, $po->tgl_terima, $this->userid);
 
-									WsValueLingkungan::create($result);
+									WsValueUdara::create(\App\Support\WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($result));
 
 									DB::commit();
 
@@ -2767,7 +2767,7 @@ class AppAnalystController extends Controller
             if($request->kategori == 1 || $request->kategori == 6) {
                 $data = DB::select("SELECT '$request->parameter' as param, COUNT(*) as total_analisa, (SELECT COUNT(*) as belum_analisa FROM order_detail WHERE parameter LIKE '%$request->parameter%' AND tanggal_terima >= '$request->tgl_mulai' AND tanggal_terima <= '$request->tgl_akhir' AND kategori_2 = '$request->kategori' AND is_active = true AND id NOT IN (SELECT a.no_sampel FROM ws_value_air AS a LEFT JOIN colorimetri AS b ON a.id_colorimetri = b.id AND a.no_sampel = b.no_sampel AND b.tanggal_terima >= '$request->tgl_mulai' AND b.tanggal_terima <= '$request->tgl_akhir' AND b.is_active = true AND b.jenis_pengujian = 'sample' LEFT JOIN gravimetri AS c ON a.id_gravimetri = c.id AND a.no_sampel = c.no_sampel AND c.tanggal_terima >= '$request->tgl_mulai' AND c.tanggal_terima <= '$request->tgl_akhir' AND c.is_active = true AND c.jenis_pengujian = 'sample' LEFT JOIN titrimetri AS d ON a.id_titrimetri = d.id AND a.no_sampel = d.no_sampel AND d.tanggal_terima >= '$request->tgl_mulai' AND d.tanggal_terima <= '$request->tgl_akhir' AND d.is_active = true AND d.jenis_pengujian = 'sample' WHERE b.parameter = '$request->parameter' OR c.parameter = '$request->parameter' OR d.parameter = '$request->parameter' AND a.is_active = true)) AS belum_analisa, (SELECT COUNT(*) as sudah_analisa FROM order_detail WHERE param LIKE '%$request->parameter%' AND tanggal_terima >= '$request->tgl_mulai' AND tanggal_terima <= '$request->tgl_akhir' AND kategori_2 = '$request->kategori' AND is_active = true AND id IN (SELECT a.no_sampel FROM ws_value_air AS a LEFT JOIN colorimetri AS b ON a.id_colorimetri = b.id AND a.no_sampel = b.no_sampel AND b.tanggal_terima >= '$request->tgl_mulai' AND b.tanggal_terima <= '$request->tgl_akhir' AND b.is_active = true AND b.jenis_pengujian = 'sample' LEFT JOIN gravimetri AS c ON a.id_gravimetri = c.id AND a.no_sampel = c.no_sampel AND c.tanggal_terima >= '$request->tgl_mulai' AND c.tanggal_terima <= '$request->tgl_akhir' AND c.is_active = true AND c.jenis_pengujian = 'sample' LEFT JOIN titrimetri AS d ON a.id_titrimetri = d.id AND a.no_sampel = d.no_sampel AND d.tanggal_terima >= '$request->tgl_mulai' AND d.tanggal_terima <= '$request->tgl_akhir' AND d.is_active = true AND d.jenis_pengujian = 'sample' WHERE b.parameter = '$request->parameter' OR c.parameter = '$request->parameter' OR d.parameter = '$request->parameter' AND a.is_active = true)) as sudah_analisa FROM order_detail where parameter LIKE '%$request->parameter%' AND tanggal_terima >= '$request->tgl_mulai' AND tanggal_terima <= '$request->tgl_akhir' AND kategori_2 = '$request->kategori' AND is_active = true ");
             }else if($request->kategori == 4) {
-                $data = DB::select("SELECT '$request->parameter' as param, COUNT(*) as total_analisa, (SELECT COUNT(*) as belum_analisa FROM order_detail WHERE parameter LIKE '%$request->parameter%' AND tanggal_terima >= '$request->tgl_mulai' AND tanggal_terima <= '$request->tgl_akhir' AND kategori_2 = '$request->kategori' AND is_active = true AND id NOT IN (SELECT a.no_sampel FROM ws_value_lingkungan AS a LEFT JOIN lingkungan_header AS b ON a.no_sampel = b.no_sampel AND b.is_active = true WHERE b.parameter = '$request->parameter' AND a.is_active = true)) AS belum_analisa, (SELECT COUNT(*) as sudah_analisa FROM order_detail WHERE parameter LIKE '%$request->parameter%' AND tanggal_terima >= '$request->tgl_mulai' AND tanggal_terima <= '$request->tgl_akhir' AND kategori_2 = '$request->kategori' AND is_active = true AND id IN (SELECT a.no_sampel FROM ws_value_lingkungan AS a LEFT JOIN lingkungan_header AS b ON a.no_sampel = b.no_sampel AND b.is_active = true WHERE b.parameter = '$request->parameter' AND a.is_active = true)) as sudah_analisa FROM order_detail where parameter LIKE '%$request->parameter%' AND tanggal_terima >= '$request->tgl_mulai' AND tanggal_terima <= '$request->tgl_akhir' AND kategori_2 = '$request->kategori' AND is_active = true");
+                $data = DB::select("SELECT '$request->parameter' as param, COUNT(*) as total_analisa, (SELECT COUNT(*) as belum_analisa FROM order_detail WHERE parameter LIKE '%$request->parameter%' AND tanggal_terima >= '$request->tgl_mulai' AND tanggal_terima <= '$request->tgl_akhir' AND kategori_2 = '$request->kategori' AND is_active = true AND id NOT IN (SELECT a.no_sampel FROM (SELECT no_sampel FROM ws_value_udara WHERE is_active = 1 UNION SELECT no_sampel FROM ws_value_lingkungan WHERE is_active = 1) AS a LEFT JOIN lingkungan_header AS b ON a.no_sampel = b.no_sampel AND b.is_active = true WHERE b.parameter = '$request->parameter')) AS belum_analisa, (SELECT COUNT(*) as sudah_analisa FROM order_detail WHERE parameter LIKE '%$request->parameter%' AND tanggal_terima >= '$request->tgl_mulai' AND tanggal_terima <= '$request->tgl_akhir' AND kategori_2 = '$request->kategori' AND is_active = true AND id IN (SELECT a.no_sampel FROM (SELECT no_sampel FROM ws_value_udara WHERE is_active = 1 UNION SELECT no_sampel FROM ws_value_lingkungan WHERE is_active = 1) AS a LEFT JOIN lingkungan_header AS b ON a.no_sampel = b.no_sampel AND b.is_active = true WHERE b.parameter = '$request->parameter')) as sudah_analisa FROM order_detail where parameter LIKE '%$request->parameter%' AND tanggal_terima >= '$request->tgl_mulai' AND tanggal_terima <= '$request->tgl_akhir' AND kategori_2 = '$request->kategori' AND is_active = true");
             }else if($request->kategori == 5) {
                 $data = DB::select("SELECT '$request->parameter' as param, COUNT(*) as total_analisa, (SELECT COUNT(*) as belum_analisa FROM order_detail WHERE parameter LIKE '%$request->parameter%' AND tanggal_terima >= '$request->tgl_mulai' AND tanggal_terima <= '$request->tgl_akhir' AND kategori_2 = '$request->kategori' AND is_active = true AND id NOT IN (SELECT a.no_sampel FROM ws_value_emisi_cerobong AS a LEFT JOIN emisi_cerobong_header AS b ON a.no_sampel = b.no_sampel AND b.is_active = true WHERE b.parameter = '$request->parameter' AND a.is_active = true)) AS belum_analisa, (SELECT COUNT(*) as sudah_analisa FROM order_detail WHERE parameter LIKE '%$request->parameter%' AND tanggal_terima >= '$request->tgl_mulai' AND tanggal_terima <= '$request->tgl_akhir' AND kategori_2 = '$request->kategori' AND is_active = true AND id IN (SELECT a.no_sampel FROM ws_value_emisi_cerobong AS a LEFT JOIN emisi_cerobong_header AS b ON a.no_sampel = b.no_sampel AND b.is_active = true WHERE b.parameter = '$request->parameter' AND a.is_active = true)) as sudah_analisa FROM order_detail where parameter LIKE '%$request->parameter%' AND tanggal_terima >= '$request->tgl_mulai' AND tanggal_terima <= '$request->tgl_akhir' AND kategori_2 = '$request->kategori' AND is_active = true");
             }
@@ -2916,7 +2916,7 @@ class AppAnalystController extends Controller
                     $request->parameter,
                 ]);
             }else if($request->kategori == 4) {
-                $cek = DB::select("SELECT order_detail.tanggal_terima, order_detail.no_sampel FROM order_detail WHERE parameter LIKE ? AND tanggal_terima >= ? AND tanggal_terima <= ? AND kategori_2 = ? AND is_active = true AND id NOT IN (SELECT a.no_sampel FROM ws_value_lingkungan AS a
+                $cek = DB::select("SELECT order_detail.tanggal_terima, order_detail.no_sampel FROM order_detail WHERE parameter LIKE ? AND tanggal_terima >= ? AND tanggal_terima <= ? AND kategori_2 = ? AND is_active = true AND id NOT IN (SELECT a.no_sampel FROM (SELECT no_sampel FROM ws_value_udara WHERE is_active = 1 UNION SELECT no_sampel FROM ws_value_lingkungan WHERE is_active = 1) AS a
                 LEFT JOIN lingkungan_header AS b ON a.no_sampel = b.no_sampel AND b.is_active = true)", [
                     '%'.$request->parameter.'%',
                     $request->tgl_mulai,
@@ -2954,7 +2954,7 @@ class AppAnalystController extends Controller
                     $request->parameter,
                 ]);
             }else if($request->kategori == 4) {
-                $cek = DB::select("SELECT order_detail.tanggal_terima, order_detail.no_sampel FROM order_detail WHERE parameter LIKE ? AND tanggal_terima >= ? AND tanggal_terima <= ? AND kategori_2 = ? AND is_active = true AND id IN (SELECT a.no_sampel FROM ws_value_lingkungan AS a
+                $cek = DB::select("SELECT order_detail.tanggal_terima, order_detail.no_sampel FROM order_detail WHERE parameter LIKE ? AND tanggal_terima >= ? AND tanggal_terima <= ? AND kategori_2 = ? AND is_active = true AND id IN (SELECT a.no_sampel FROM (SELECT no_sampel FROM ws_value_udara WHERE is_active = 1 UNION SELECT no_sampel FROM ws_value_lingkungan WHERE is_active = 1) AS a
                 LEFT JOIN lingkungan_header AS b ON a.no_sampel = b.no_sampel AND b.is_active = true)", [
                     '%'.$request->parameter.'%',
                     $request->tgl_mulai,

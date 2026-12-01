@@ -164,116 +164,11 @@ class WsFinalUdaraMikrobiologiUdaraController extends Controller
                 $getSatuan = new HelperSatuan();
                 return Datatables::of($processedData)
                     ->addColumn('nilai_uji', function ($item) use ($getSatuan) {
-                        $satuan = $item->satuan ?? null;
-                        $index = $getSatuan->udara($satuan);
-                        $source = $item->ws_udara ?? ($item->ws_value_linkungan ?? null);
-                        if (!$source) {
-                            return 'noWs';
-                        }
-                        $hasil = is_array($source) ? $source : $source->toArray();
-                        $has = function ($key) use ($hasil) {
-                            return isset($hasil[$key]) && $hasil[$key] !== null && $hasil[$key] !== '';
-                        };
-                        if ($index === null) {
-                            if ($has('f_koreksi_c')) {
-                                return $hasil['f_koreksi_c'];
-                            }
-                            for ($i = config('column_ws.ws_value_lingkungan.min'); $i <= config('column_ws.ws_value_lingkungan.max'); $i++) {
-                                $k = "f_koreksi_c{$i}";
-                                if ($has($k)) {
-                                    return $hasil[$k];
-                                }
-                            }
-                            if ($has('C')) {
-                                return $hasil['C'];
-                            }
-                            for ($i = config('column_ws.ws_value_lingkungan.min'); $i <= config('column_ws.ws_value_lingkungan.max'); $i++) {
-                                $k = "C{$i}";
-                                if ($has($k)) {
-                                    return $hasil[$k];
-                                }
-                            }
-                            for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
-                                $k = "f_koreksi_{$i}";
-                                if ($has($k)) {
-                                    return $hasil[$k];
-                                }
-                            }
-                            for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
-                                $k = "hasil{$i}";
-                                if ($has($k)) {
-                                    return $hasil[$k];
-                                }
-                            }
-                            // kalau semua gagal
-                            return '-';
-                        }
-                        // bila index diketahui, cek urutan preferensi khusus index itu
-                        $keysToTry = ["f_koreksi_{$index}", "hasil{$index}", "f_koreksi_c{$index}", "C{$index}"];
-                        if ($index == 17) {
-                            foreach ($keysToTry as $k) {
-                                if ($has($k)) {
-                                    if ($hasil[$k] != null) {
-                                        return $hasil[$k];
-                                    }
-                                }
-                            }
-                            foreach (['f_koreksi_c2', 'C2', 'f_koreksi_2', 'hasil2'] as $k) {
-                                if ($has($k)) {
-                                    if ($hasil[$k] != null) {
-                                        return $hasil[$k];
-                                    }
-                                }
-                            }
-                        }
-                        if ($index == 15) {
-                            foreach ($keysToTry as $k) {
-                                if ($has($k)) {
-                                    if ($hasil[$k] != null) {
-                                        return $hasil[$k];
-                                    }
-                                }
-                            }
-                            foreach (['f_koreksi_c3', 'C3', 'f_koreksi_3', 'hasil3'] as $k) {
-                                if ($has($k)) {
-                                    if ($hasil[$k] != null) {
-                                        return $hasil[$k];
-                                    }
-                                }
-                            }
-                        }
-                        if ($index == 16) {
-                            foreach ($keysToTry as $k) {
-                                if ($has($k)) {
-                                    if ($hasil[$k] != null) {
-                                        return $hasil[$k];
-                                    }
-                                }
-                            }
-                            foreach (['f_koreksi_c1', 'C1', 'f_koreksi_1', 'hasil1'] as $k) {
-                                if ($has($k)) {
-                                    if ($hasil[$k] != null) {
-                                        return $hasil[$k];
-                                    }
-                                }
-                            }
-                        } else {
-                            foreach ($keysToTry as $k) {
-                                if ($has($k)) {
-                                    if ($hasil[$k] != null) {
-                                        return $hasil[$k];
-                                    }
-                                }
-                            }
-                            foreach (['f_koreksi_c1', 'C1', 'f_koreksi_1', 'hasil1'] as $k) {
-                                if ($has($k)) {
-                                    if ($hasil[$k] != null) {
-                                        return $hasil[$k];
-                                    }
-                                }
-                            }
-                        }
-                        return '-';
+                        return \App\Support\WsNilaiUjiDisplay::forDatatableRow(
+                            $item,
+                            $getSatuan,
+                            fn ($idx, $parameterId, $raw) => $raw
+                        );
                     })
                     ->make(true);
             } else {
@@ -429,14 +324,14 @@ class WsFinalUdaraMikrobiologiUdaraController extends Controller
                 $data->created_at = Carbon::now()->format('Y-m-d H:i:s');
                 $data->created_by = $this->karyawan;
                 $data->save();
-                $ws = new WsValueLingkungan();
+                $ws = new WsValueUdara();
                 $ws->no_sampel = $request->no_sampel;
                 $ws->id_subkontrak = $data->id;
                 $ws->flow = $request->flow;
                 $ws->durasi = $request->durasi;
-                $ws->C = $request->C;
-                $ws->C1 = $request->C1;
-                $ws->C2 = $request->C2;
+                $ws->hasil1 = $request->C;
+                $ws->hasil2 = $request->C1;
+                $ws->hasil3 = $request->C2;
                 $ws->is_active = true;
                 $ws->status = 0;
                 $ws->save();
@@ -800,7 +695,11 @@ class WsFinalUdaraMikrobiologiUdaraController extends Controller
             if ($po) {
                 $lingkungan = LingkunganHeader::where('no_sampel', $no_sampel)->where('parameter', $parameter)->where('is_active', 1)->first();
                 if ($lingkungan) {
-                    $valuews = WsValueLingkungan::where('no_sampel', $no_sampel)->where('lingkungan_header_id', $lingkungan->id)->where('is_active', 1)->first();
+                    $valuews = \App\Support\WsValueLookup::first([
+                        'no_sampel' => $no_sampel,
+                        'id_lingkungan_header' => $lingkungan->id,
+                        'is_active' => true,
+                    ]);
                     if ($lingkungan->tipe_koreksi == null) {
                         $nomor = 1;
                     } else {
@@ -822,9 +721,9 @@ class WsFinalUdaraMikrobiologiUdaraController extends Controller
                         $hasil_c2 = number_format((float) $hasil_c2, 4, '.', '');
                     }
                     if ($valuews) {
-                        $valuews->f_koreksi_c = $hasil_c;
-                        $valuews->f_koreksi_c1 = $hasil_c1;
-                        $valuews->f_koreksi_c2 = $hasil_c2;
+                        $valuews->f_koreksi_1 = $hasil_c;
+                        $valuews->f_koreksi_2 = $hasil_c1;
+                        $valuews->f_koreksi_3 = $hasil_c2;
                         $valuews->input_koreksi = $faktor_koreksi;
                         $valuews->save();
                     } else {

@@ -244,13 +244,13 @@ class FixingAnalystController extends Controller
                     WsValueUdara::where('id_lingkungan_header', $wsUdaraId)->update($wsUdaraData);
                 }
 
-                // Update WsValueLingkungan
                 if (isset($wsLingkunganUpdates[$index])) {
                     $wsLingkunganData = $wsLingkunganUpdates[$index];
                     $lingkunganHeaderId = $wsLingkunganData['lingkungan_header_id'];
                     unset($wsLingkunganData['lingkungan_header_id']);
 
-                    WsValueLingkungan::where('lingkungan_header_id', $lingkunganHeaderId)->update($wsLingkunganData);
+                    $mapped = \App\Support\WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($wsLingkunganData);
+                    WsValueUdara::where('id_lingkungan_header', $lingkunganHeaderId)->update($mapped);
                 }
 
                 $updatedCount++;

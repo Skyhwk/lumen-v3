@@ -2042,7 +2042,7 @@ class WsFinalUdaraKualitasUdaraDalamRuangController extends Controller
 
 
 
-				$ws = new WsValueLingkungan();
+				$ws = new WsValueUdara();
 
 				$ws->no_sampel = $request->no_sampel;
 
@@ -2052,11 +2052,11 @@ class WsFinalUdaraKualitasUdaraDalamRuangController extends Controller
 
 				$ws->durasi = $request->durasi;
 
-				$ws->C = $request->C;
+				$ws->hasil1 = $request->C;
 
-				$ws->C1 = $request->C1;
+				$ws->hasil2 = $request->C1;
 
-				$ws->C2 = $request->C2;
+				$ws->hasil3 = $request->C2;
 
 				$ws->is_active = true;
 
@@ -2870,13 +2870,11 @@ class WsFinalUdaraKualitasUdaraDalamRuangController extends Controller
 
 				if ($lingkungan) {
 
-					$valuews = WsValueLingkungan::where('no_sampel', $no_sampel)
-
-						->where('lingkungan_header_id', $lingkungan->id)
-
-						->where('is_active', 1)
-
-						->first();
+					$valuews = \App\Support\WsValueLookup::first([
+                        'no_sampel' => $no_sampel,
+                        'id_lingkungan_header' => $lingkungan->id,
+                        'is_active' => true,
+                    ]);
 
 
 
@@ -2926,11 +2924,11 @@ class WsFinalUdaraKualitasUdaraDalamRuangController extends Controller
 
 					if ($valuews) {
 
-						$valuews->f_koreksi_c = $hasil_c;
+						$valuews->f_koreksi_1 = $hasil_c;
 
-						$valuews->f_koreksi_c1 = $hasil_c1;
+						$valuews->f_koreksi_2 = $hasil_c1;
 
-						$valuews->f_koreksi_c2 = $hasil_c2;
+						$valuews->f_koreksi_3 = $hasil_c2;
 
 						$valuews->input_koreksi = $faktor_koreksi;
 

@@ -69,7 +69,7 @@ class Subkontrak extends Sector
 
     public function ws_value_linkungan()
     {
-        return $this->belongsTo('App\Models\WsValueLingkungan', 'id', 'id_subkontrak')->where('is_active', true);
+        return $this->ws_udara();
     }
     
     public function ws_udara()

@@ -739,13 +739,18 @@ class HandleFileInstrument extends BaseController
                     // Create WsValueAir entry if we have data for this index
                     if (isset($wsValueUdaraData[$index])) {
                         $val = $wsValueUdaraData[$index];
-                        $val['id_lingkungan_header'] = $header->id;  // Note: using id_colorimetri as in the second code
+                        $val['id_lingkungan_header'] = $header->id;
+                        if (isset($wsValueLingkunganData[$index])) {
+                            $val = \App\Support\WsLingkunganUdaraColumnMap::mergeLingkunganAndUdaraPayload(
+                                $wsValueLingkunganData[$index],
+                                $val
+                            );
+                        }
                         WsValueUdara::create($val);
-                    }
-                    if (isset($wsValueLingkunganData[$index])) {
+                    } elseif (isset($wsValueLingkunganData[$index])) {
                         $val = $wsValueLingkunganData[$index];
-                        $val['lingkungan_header_id'] = $header->id;  // Note: using id_colorimetri as in the second code
-                        WsValueLingkungan::create($val);
+                        $val['lingkungan_header_id'] = $header->id;
+                        WsValueUdara::create(\App\Support\WsLingkunganUdaraColumnMap::mapLingkunganRowToUdara($val));
                     }
                 }
             }

@@ -2124,7 +2124,9 @@ class LhpBackfillService
     }
     private function lingDetailRows(array $details, $headerId)
     {
-        if (!Schema::connection($this->connection)->hasTable('ws_value_lingkungan')) {
+        $hasUdara = Schema::connection($this->connection)->hasTable('ws_value_udara');
+        $hasLingkungan = Schema::connection($this->connection)->hasTable('ws_value_lingkungan');
+        if (!$hasUdara && !$hasLingkungan) {
             return [];
         }
 
@@ -2133,22 +2135,20 @@ class LhpBackfillService
             return [];
         }
 
-        $items = DB::connection($this->connection)->table('ws_value_lingkungan as ws')
-            ->leftJoin('lingkungan_header as lh', 'lh.id', '=', 'ws.lingkungan_header_id')
-            ->leftJoin('debu_personal_header as dh', 'dh.id', '=', 'ws.debu_personal_header_id')
-            ->leftJoin('parameter as param', function ($join) {
-                $join->on('param.id', '=', DB::raw('COALESCE(lh.id_parameter, dh.id_parameter)'));
-            })
-            ->whereIn('ws.no_sampel', $samples)
-            ->where('ws.is_active', 1)
-            ->where(function ($query) {
-                $query->where('lh.is_approved', 1)
-                    ->orWhereNotNull('lh.approved_at')
-                    ->orWhere('dh.is_approved', 1)
-                    ->orWhereNotNull('dh.approved_at');
-            })
-            ->select('ws.*', DB::raw('COALESCE(lh.parameter, dh.parameter, param.nama_lab) as source_parameter'), 'param.nama_lhp', 'param.nama_regulasi', 'param.satuan', 'param.method', 'param.status')
-            ->get();
+        $items = collect();
+        if ($hasUdara) {
+            $items = $items->merge($this->lingDetailFetchWsRows('ws_value_udara', $samples));
+        }
+        if ($hasLingkungan) {
+            $covered = $items->pluck('no_sampel')->filter()->unique()->all();
+            $remaining = array_values(array_diff($samples, $covered));
+            if ($remaining) {
+                $items = $items->merge($this->lingDetailFetchWsRows('ws_value_lingkungan', $remaining));
+            }
+        }
+
+        $hasilColumnsUdara = ['f_koreksi_1', 'hasil1', 'f_koreksi_2', 'hasil2', 'f_koreksi_3', 'hasil3'];
+        $hasilColumnsLingkungan = ['f_koreksi_c', 'C', 'f_koreksi_c1', 'C1', 'f_koreksi_c2', 'C2'];
 
         $rows = [];
         foreach ($items as $item) {
@@ -2156,7 +2156,8 @@ class LhpBackfillService
             $regulasiId = $this->firstRegulationId($order->regulasi ?? null);
             $parameter = $item->source_parameter ?: $item->nama_lab ?: '-';
             $bakumutu = $this->bakuMutu($regulasiId, $parameter);
-            $hasil = $this->firstValue($item, ['f_koreksi_c', 'C', 'f_koreksi_c1', 'C1', 'f_koreksi_c2', 'C2']);
+            $hasilCols = ($item->_ws_table ?? '') === 'ws_value_udara' ? $hasilColumnsUdara : $hasilColumnsLingkungan;
+            $hasil = $this->firstValue($item, $hasilCols);
             $display = $item->nama_lhp ?? $item->nama_regulasi ?? $parameter;
             if (strtoupper(trim((string) $parameter)) === 'CO' && preg_match('/cobalt|kobalt/i', (string) $display)) {
                 $display = 'Karbon Monoksida (CO)';
@@ -2181,6 +2182,40 @@ class LhpBackfillService
         return array_values(array_filter($rows, function ($row) {
             return $row['hasil_uji'] !== null && $row['hasil_uji'] !== '';
         }));
+    }
+
+    /**
+     * @param  string[]  $samples
+     * @return \Illuminate\Support\Collection
+     */
+    private function lingDetailFetchWsRows(string $table, array $samples)
+    {
+        $isUdara = $table === 'ws_value_udara';
+        $lhFk = $isUdara ? 'id_lingkungan_header' : 'lingkungan_header_id';
+        $dhFk = $isUdara ? 'id_debu_personal_header' : 'debu_personal_header_id';
+
+        $rows = DB::connection($this->connection)->table($table . ' as ws')
+            ->leftJoin('lingkungan_header as lh', 'lh.id', '=', 'ws.' . $lhFk)
+            ->leftJoin('debu_personal_header as dh', 'dh.id', '=', 'ws.' . $dhFk)
+            ->leftJoin('parameter as param', function ($join) {
+                $join->on('param.id', '=', DB::raw('COALESCE(lh.id_parameter, dh.id_parameter)'));
+            })
+            ->whereIn('ws.no_sampel', $samples)
+            ->where('ws.is_active', 1)
+            ->where(function ($query) {
+                $query->where('lh.is_approved', 1)
+                    ->orWhereNotNull('lh.approved_at')
+                    ->orWhere('dh.is_approved', 1)
+                    ->orWhereNotNull('dh.approved_at');
+            })
+            ->select('ws.*', DB::raw('COALESCE(lh.parameter, dh.parameter, param.nama_lab) as source_parameter'), 'param.nama_lhp', 'param.nama_regulasi', 'param.satuan', 'param.method', 'param.status')
+            ->get();
+
+        return $rows->map(function ($item) use ($table) {
+            $item->_ws_table = $table;
+
+            return $item;
+        });
     }
 
     private function isokinetikDetailRows(array $details, $headerId)
@@ -3343,8 +3378,8 @@ class LhpBackfillService
             'iklim_kerja' => ['isbb_header', 'ws_value_udara'],
             'medan_magnet' => ['medanlm_header', 'ws_value_udara'],
             'gelombang_mikro' => ['medanlm_header', 'ws_value_udara'],
-            'udara_lingkungan_hidup' => ['lingkungan_header', 'ws_value_lingkungan', 'subkontrak'],
-            'udara_lingkungan_kerja' => ['lingkungan_header', 'ws_value_lingkungan', 'subkontrak'],
+            'udara_lingkungan_hidup' => ['lingkungan_header', 'ws_value_udara', 'ws_value_lingkungan', 'subkontrak'],
+            'udara_lingkungan_kerja' => ['lingkungan_header', 'ws_value_udara', 'ws_value_lingkungan', 'subkontrak'],
             'emisi_sumber_bergerak' => ['emisi_cerobong_header', 'ws_value_emisi_cerobong', 'subkontrak'],
             'emisi_isokinetik' => ['isokinetik_header', 'ws_value_emisi_cerobong', 'subkontrak'],
         ];

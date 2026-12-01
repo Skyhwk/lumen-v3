@@ -941,41 +941,19 @@ class DraftUdaraAmbientController extends Controller
 
         $getSatuan = new HelperSatuan;
 
-        $index    = $getSatuan->udara($bakumutu->satuan ?? null) ?? 1;
-        $ws_udara = (object) ($val->ws_udara ?? []);
-        $ws_value_lingkungan = (object) ($val->ws_lingkungan ?? []);
-
-        $useWsUdara = collect((array) $val->ws_udara)
-            ->contains(fn ($v) => $v !== null && $v !== '');
-
-        if ($useWsUdara) {
-            $fKoreksiKey = "f_koreksi_$index";
-            $hasilKey    = "hasil$index";
-            $ws = $ws_udara;
-        } else {
-            $i           = ($index - 1);
-            $i           = ($i == 0) ? '' : $i;
-            $fKoreksiKey = "f_koreksi_c{$i}";
-            $hasilKey    = "C{$i}";
-            $ws = $ws_value_lingkungan;
-        }
-
-        $entry['hasil_uji'] = $this->pickWsHasilValue($ws, $index, $fKoreksiKey, $hasilKey);
+        $index = $getSatuan->udara($bakumutu->satuan ?? null) ?? 1;
+        $udaraRow = (array) ($val->ws_udara ?? []);
+        $lingRow = (array) ($val->ws_lingkungan ?? []);
+        $entry['hasil_uji'] = \App\Support\WsNilaiUjiDisplay::extractFromUdaraAndLingkungan($udaraRow, $lingRow, $index);
         if ($bakumutu && in_array($bakumutu->satuan, ["mg/m³", "mg/m³", "mg/m3"]) && ($entry['hasil_uji'] === null || $entry['hasil_uji'] === '-')) {
-            $fKoreksi2          = $ws->f_koreksi_2 ?? null;
-            $hasil2             = $ws->hasil2 ?? null;
-            $entry['hasil_uji'] = $fKoreksi2 ?? $hasil2 ?? $entry['hasil_uji'];
+            $entry['hasil_uji'] = \App\Support\WsNilaiUjiDisplay::extractFromUdaraAndLingkungan($udaraRow, $lingRow, 2) ?? $entry['hasil_uji'];
         }
         if ($bakumutu && in_array($bakumutu->satuan, ["BDS", "bds"]) && ($entry['hasil_uji'] === null || $entry['hasil_uji'] === '-')) {
-            $fKoreksi3          = $ws->f_koreksi_3 ?? null;
-            $hasil3             = $ws->hasil3 ?? null;
-            $entry['hasil_uji'] = $fKoreksi3 ?? $hasil3 ?? $entry['hasil_uji'];
+            $entry['hasil_uji'] = \App\Support\WsNilaiUjiDisplay::extractFromUdaraAndLingkungan($udaraRow, $lingRow, 3) ?? $entry['hasil_uji'];
         }
 
         if ($bakumutu && in_array($bakumutu->satuan, ["µg/m³", "µg/m3"]) && ($entry['hasil_uji'] === null || $entry['hasil_uji'] === '-')) {
-            $fKoreksi1          = $ws->f_koreksi_1 ?? null;
-            $hasil1             = $ws->hasil1 ?? null;
-            $entry['hasil_uji'] = $fKoreksi1 ?? $hasil1 ?? $entry['hasil_uji'];
+            $entry['hasil_uji'] = \App\Support\WsNilaiUjiDisplay::extractFromUdaraAndLingkungan($udaraRow, $lingRow, 1) ?? $entry['hasil_uji'];
         }
 
         if($bakumutu && $bakumutu->baku_mutu) {
@@ -1003,44 +981,9 @@ class DraftUdaraAmbientController extends Controller
         return $entry;
     }
 
-    private function pickWsHasilValue($ws, $index, string $fKoreksiKey, string $hasilKey)
+    private function pickWsHasilValue($ws, $index, string $fKoreksiKey = '', string $hasilKey = '')
     {
-        $has = function ($key) use ($ws) {
-            return isset($ws->$key) && $ws->$key !== null && $ws->$key !== '';
-        };
-
-        if ($has($fKoreksiKey)) {
-            return $ws->$fKoreksiKey;
-        }
-        if ($has($hasilKey)) {
-            return $ws->$hasilKey;
-        }
-
-        $CIndex = $index == 1 ? '' : $index - 1;
-        $keysToTry = [
-            "f_koreksi_c{$index}",
-            "C{$CIndex}",
-            "f_koreksi_{$index}",
-            "hasil{$index}",
-        ];
-
-        if ($index == 17) {
-            $keysToTry = array_merge($keysToTry, ['f_koreksi_c2', 'C2', 'f_koreksi_2', 'hasil2']);
-        } elseif ($index == 15) {
-            $keysToTry = array_merge($keysToTry, ['f_koreksi_c3', 'C3', 'f_koreksi_3', 'hasil3']);
-        } elseif ($index == 16) {
-            $keysToTry = array_merge($keysToTry, ['f_koreksi_c1', 'C1', 'f_koreksi_1', 'hasil1']);
-        } else {
-            $keysToTry = array_merge($keysToTry, ['f_koreksi_c1', 'C1', 'f_koreksi_1', 'hasil1']);
-        }
-
-        foreach ($keysToTry as $key) {
-            if ($has($key)) {
-                return $ws->$key;
-            }
-        }
-
-        return null;
+        return \App\Support\WsLingkunganUdaraColumnMap::extractNilaiUji((array) $ws, $index);
     }
 
     public function handleApprove(Request $request, $isManual = true)
