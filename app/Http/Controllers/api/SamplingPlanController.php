@@ -132,6 +132,12 @@ class SamplingPlanController extends Controller
                     return;
                 }
 
+                // Compact month picker: YYYY-MM
+                if (preg_match('/^(\d{4})-(\d{2})$/', $keyword, $ym)) {
+                    $query->where('periode', 'like', $ym[1] . '-' . $ym[2] . '%');
+                    return;
+                }
+
                 $months = [
                     'januari' => '01', 'februari' => '02', 'maret' => '03', 'april' => '04',
                     'mei' => '05', 'juni' => '06', 'juli' => '07', 'agustus' => '08',
@@ -166,6 +172,22 @@ class SamplingPlanController extends Controller
                 $query->where('periode', 'like', '%' . $keyword . '%');
             })
             ->filterColumn('tanggal', function ($query, $keyword) {
+                $keyword = trim((string) $keyword);
+                if ($keyword === '') {
+                    return;
+                }
+
+                // Range: YYYY-MM-DD|YYYY-MM-DD
+                if (preg_match('/^(\d{4}-\d{2}-\d{2})\|(\d{4}-\d{2}-\d{2})$/', $keyword, $range)) {
+                    $query->whereBetween('tanggal', [$range[1], $range[2]]);
+                    return;
+                }
+
+                if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $keyword)) {
+                    $query->whereDate('tanggal', $keyword);
+                    return;
+                }
+
                 $query->where('tanggal', 'like', '%' . $keyword . '%');
             })
             ->filterColumn('jam_mulai', function ($query, $keyword) {
