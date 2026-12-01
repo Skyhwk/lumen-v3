@@ -177,12 +177,14 @@ class SamplingPlanController extends Controller
                     return;
                 }
 
-                // Range: YYYY-MM-DD|YYYY-MM-DD
-                if (preg_match('/^(\d{4}-\d{2}-\d{2})\|(\d{4}-\d{2}-\d{2})$/', $keyword, $range)) {
-                    $query->whereBetween('tanggal', [$range[1], $range[2]]);
+                // DateColumnFilter mode bulanan: YYYY-MM
+                if (preg_match('/^(\d{4})-(\d{2})$/', $keyword, $ym)) {
+                    $query->whereYear('tanggal', (int) $ym[1])
+                        ->whereMonth('tanggal', (int) $ym[2]);
                     return;
                 }
 
+                // DateColumnFilter mode tanggal: YYYY-MM-DD
                 if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $keyword)) {
                     $query->whereDate('tanggal', $keyword);
                     return;
