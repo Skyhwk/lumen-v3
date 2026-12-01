@@ -1309,12 +1309,17 @@ class AppsBasService
                 ->lockForUpdate()->first();
             if (!$persiapanHeader) throw new \InvalidArgumentException('Header attachment tidak sesuai.');
             $documents = json_decode($persiapanHeader->detail_bas_documents, true) ?? [];
-            $documentKeys = array_keys(array_filter($documents, function ($doc) use ($fileName) {
-                return ($doc['filename'] ?? null) === $fileName;
-            }));
-            if (count($documentKeys) !== 1) throw new \InvalidArgumentException('Attachment bukan dokumen unik pada header ini.');
-            $documentKey = $documentKeys[0];
+            if (!is_array($documents) || empty($documents)) {
+                throw new \InvalidArgumentException('Belum ada dokumen BAS pada header ini.');
+            }
+
+            // Attribute email selalu menempel ke dokumen index terakhir.
+            $documents = array_values($documents);
+            $documentKey = count($documents) - 1;
             $document = $documents[$documentKey];
+            if (($document['filename'] ?? null) !== $fileName) {
+                throw new \InvalidArgumentException('Attachment harus dokumen terakhir pada header ini.');
+            }
             // if (!empty($document['email_sent_at'])) {
             //     throw new \InvalidArgumentException(
             //         'Email dokumen ini sudah terkirim pada ' . $document['email_sent_at'] . '.'
@@ -1332,13 +1337,13 @@ class AppsBasService
 
             if (is_array($attachments) && !empty($attachments)) {
                 $validAttachments = [];
-                foreach ($attachments as $fileName) {
-                    array_push($validAttachments, public_path() . '/dokumen/bas/' . $fileName);
-                    // $filePath = base_path('public/dokumen/bas/' . $fileName);
+                foreach ($attachments as $attachmentName) {
+                    array_push($validAttachments, public_path() . '/dokumen/bas/' . $attachmentName);
+                    // $filePath = base_path('public/dokumen/bas/' . $attachmentName);
                     // if (file_exists($filePath)) {
                     //     $validAttachments[] = $filePath;
                     // } else {
-                    //     error_log("Attachment file not found: " . $fileName);
+                    //     error_log("Attachment file not found: " . $attachmentName);
                     // }
                 }
 
@@ -1372,6 +1377,7 @@ class AppsBasService
                     'status' => 'success',
                     'id_persiapan' => $persiapanHeader->id,
                     'filename' => $fileName,
+                    'document_index' => $documentKey,
                     'email_pending' => false,
                     'email_sent_at' => $documents[$documentKey]['email_sent_at'],
                     'message' => 'Email berhasil dikirim',
