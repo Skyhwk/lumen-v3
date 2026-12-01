@@ -9,4 +9,6 @@ return [
         'intval',
         array_map('trim', explode(',', env('PAYROLL_JABATAN_INCLUDE_SATURDAY', '35,36,94')))
     ))),
+
+    'analyst_department_id' => (int) env('PAYROLL_ANALYST_DEPARTMENT_ID', 20),
 ];
