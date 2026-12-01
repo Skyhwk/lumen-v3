@@ -157,13 +157,6 @@ class WSFinalUdaraMedanMagnetController extends Controller
             $parameterArray = is_array($parameters) ? array_map('trim', explode(';', $parameters[0])) : [];
             $idParameter = isset($parameterArray[0]) ? $parameterArray[0] : null;
 
-            // if (
-            //     $parameterArray[1] == 'Medan Magnit Statis' ||
-            //     $parameterArray[1] == 'Medan Listrik' ||
-            //     $parameterArray[1] == 'Power Density' ||
-            //     $parameterArray[1] == 'Gelombang Elektro'
-            // ) {
-
             $data = MedanLmHeader::with('datalapangan')->where('no_sampel', $request->no_sampel)
                 ->where('is_approve', true)
                 ->where('is_active', true)

@@ -222,19 +222,19 @@ class FdlMedanLMController extends Controller
                 $ws->id_medan_lm_header = $headuv->id;
                 $ws->no_sampel = $no_sample;
                 $ws->id_po = $po->id;
+                $ws->hasil1 = json_encode($hasil['hasilWs']);
+                $ws->hasil_asli = json_encode($hasil['hasil_asli']);
                 if($parameter->nama_lab == 'Power Density' || $parameter->nama_lab == 'Gelombang Elektro'){
                     // $ws->hasil1 = $hasil['hasil_mwatt'];
-                    $ws->hasil1 = json_encode($hasil['hasilWs']);
                     $ws->satuan = 'mWatt/Cm²';
                     $ws->nab_medan_listrik = $hasil['nab']['nab_medan_listrik'];
                     $ws->nab_medan_magnet = $hasil['nab']['nab_medan_magnet'];
                     $ws->nab_power_density = $hasil['nab']['nab_power_density'];
                 }else{
                     if($parameter->nama_lab == 'Medan Magnet Statis'){
-                        $ws->hasil24 = json_encode($hasil);
+                        // $ws->hasil24 = json_encode($hasil['hasilWs']);
+                        // $ws->hasil_asli = json_encode($hasil['hasil_asli']);
                         $ws->satuan = 'T';
-                    }else{
-                        $ws->hasil1 = json_encode($hasil);
                     }
                 }
                 $ws->save();
