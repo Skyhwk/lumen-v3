@@ -38,7 +38,7 @@ class DirectHCHO8Jmgm3 {
         // $satuan = 'mg/Nm3';
 
         // HITUNG NILAI MENTAH
-        $c2_raw  = $average * ($suhu / $tekanan_udara) * (298 / 760); // mg/Nm³
+        $c2_raw  = $average * ($tekanan_udara / $suhu) * (298 / 760); // mg/Nm³
         $c1_raw  = $c2_raw * 1000;                                  // ug/Nm³
         $c17_raw = $average;                                        // mg/m³
         $c3_raw  = ($c17_raw / 30.03) * 24.45;                       // mg/m³
@@ -48,7 +48,7 @@ class DirectHCHO8Jmgm3 {
         // POTONG (BUKAN ROUND) 
         $c2  = $this->cutDecimal($c2_raw, 4);
         $c1  = $this->cutDecimal($c1_raw, 4);
-        $c3  = $this->cutDecimal($c3_raw, 4);
+        $c3  = $this->cutDecimal($c3_raw, 6);
         $c4  = $this->cutDecimal($c4_raw, 4);
         $c17 = $this->cutDecimal($c17_raw, 4);
         $c16 = $this->cutDecimal($c16_raw, 4);
