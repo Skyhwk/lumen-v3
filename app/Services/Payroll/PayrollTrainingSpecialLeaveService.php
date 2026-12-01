@@ -3,13 +3,14 @@
 namespace App\Services\Payroll;
 
 use App\Models\Greatday\LeaveRequest;
+use App\Models\Greatday\PermissionRequest;
 use App\Models\Hr\HrRequest;
 use App\Services\Hr\HrTableMode;
 use App\Services\Hr\WorkflowStatus;
 use Carbon\Carbon;
 
 /**
- * Karyawan Training: hari cuti khusus (disetujui HRD) tidak dihitung potongan absen.
+ * Penyesuaian potongan absen Training untuk cuti khusus dan izin kegiatan yang disetujui HRD.
  */
 final class PayrollTrainingSpecialLeaveService
 {
@@ -45,42 +46,80 @@ final class PayrollTrainingSpecialLeaveService
         return $counts;
     }
 
-    /**
-     * Sesuaikan preview payroll (belum submit): kurangi tidak hadir & potongan absen.
-     */
-    public static function applyToPreviewRow(object $row, int $specialLeaveDays): void
+    /** @return array<int, list<string>> Tanggal per pengajuan izin kegiatan yang disetujui HRD. */
+    public static function mapApprovedEventLeaveDates(array $karyawanIds, string $periodeYm): array
     {
-        if ($specialLeaveDays <= 0 || (string) ($row->status_karyawan ?? '') !== 'Training') {
-            return;
+        if ($karyawanIds === [] || !preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $periodeYm)) {
+            return [];
         }
-        if (!empty($row->payroll_id)) {
+
+        $start = $periodeYm . '-01';
+        $end = date('Y-m-t', strtotime($start));
+        if (HrTableMode::usesLegacyHrTables()) {
+            $requests = PermissionRequest::query()
+                ->whereIn('employee_id', $karyawanIds)
+                ->where('type', 'Event Leave')
+                ->where('is_active', true)
+                ->where('status', WorkflowStatus::APPROVED_HRD)
+                ->whereBetween('start_date', [$start, $end])
+                ->get(['employee_id as karyawan_id', 'start_date']);
+        } else {
+            $requests = HrRequest::query()
+                ->join('hr_permission_detail as permission', 'permission.request_id', '=', 'hr_request.id')
+                ->whereIn('hr_request.karyawan_id', $karyawanIds)
+                ->where('hr_request.request_type', HrRequest::TYPE_PERMISSION)
+                ->where('hr_request.is_active', true)
+                ->where('hr_request.status', WorkflowStatus::APPROVED_HRD)
+                ->where('permission.permission_kind', 'event')
+                ->whereBetween('permission.start_date', [$start, $end])
+                ->get(['hr_request.karyawan_id', 'permission.start_date']);
+        }
+
+        $dates = [];
+        foreach ($requests as $request) {
+            $dates[(int) $request->karyawan_id][] = substr((string) $request->start_date, 0, 10);
+        }
+        return $dates;
+    }
+
+    public static function applyToPreviewRow(object $row, int $specialLeaveDays, array $eventDates = [], ?array $presentDates = null): void
+    {
+        if (($row->status_karyawan ?? '') !== 'Training' || !empty($row->payroll_id)) {
             return;
         }
 
         $hariKerja = (float) ($row->hari_kerja ?? 0);
         $tidakHadir = (float) ($row->tidak_hadir ?? 0);
-        if ($hariKerja <= 0 || $tidakHadir <= 0) {
+        if ($hariKerja <= 0) {
             return;
         }
 
-        $excuse = min($specialLeaveDays, $tidakHadir);
-        $newTidakHadir = $tidakHadir - $excuse;
-        if ($newTidakHadir <= 0) {
-            $newPotongan = 0.0;
-        } else {
-            $newPotongan = self::calcPotonganAbsen(
-                (float) ($row->gaji_pokok ?? 0),
-                (float) ($row->tunjangan_kerja ?? 0),
-                $hariKerja,
-                $newTidakHadir
-            );
+        $eventDays = 0.0;
+        if ($eventDates !== [] && $presentDates !== null) {
+            // Ganti satu hari absen penuh jika tanggal izin sudah masuk hitungan tidak hadir.
+            $eventAbsences = count(array_diff(array_unique($eventDates), $presentDates));
+            $tidakHadir = max(0, $tidakHadir - $eventAbsences);
+            $eventDays = count($eventDates) * 0.5;
         }
 
+        $excuse = min($specialLeaveDays, $tidakHadir);
+        if ($excuse <= 0 && $eventDays <= 0) {
+            return;
+        }
+
+        $fullAbsences = $tidakHadir - $excuse;
+        $gajiPokok = (float) ($row->gaji_pokok ?? 0);
+        $tunjangan = (float) ($row->tunjangan_kerja ?? 0);
+        $eventDeduction = round(($gajiPokok + $tunjangan) / $hariKerja * $eventDays, 0);
+        $newPotongan = self::calcPotonganAbsen($gajiPokok, $tunjangan, $hariKerja, $fullAbsences) + $eventDeduction;
         $oldPotongan = (float) ($row->potongan_absen ?? 0);
-        $row->tidak_hadir = $newTidakHadir;
+        $row->tidak_hadir = $fullAbsences;
+        $row->izin_kegiatan = $eventDays;
         $row->potongan_absen = $newPotongan;
         $row->take_home_pay = round((float) ($row->take_home_pay ?? 0) + ($oldPotongan - $newPotongan), 0);
-        $row->cuti_khusus_tidak_dipotong = $excuse;
+        if ($excuse > 0) {
+            $row->cuti_khusus_tidak_dipotong = $excuse;
+        }
     }
 
     public static function calcPotonganAbsen(float $gajiPokok, float $tunjangan, float $hariKerja, float $tidakHadir): float

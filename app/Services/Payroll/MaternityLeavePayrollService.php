@@ -367,7 +367,8 @@ final class MaternityLeavePayrollService
                     }
                 } elseif ($masukKerja > 0) {
                     // Training/Probation/dll dengan rekap: minimal hari cuti sebelum kembali, atau tidak_hadir aktual bila lebih besar
-                    $prorataTidakHadir = max($leaveWorkDaysBeforeReturn, (float) ($row->tidak_hadir ?? 0));
+                    $actualAbsence = (float) ($row->tidak_hadir ?? 0) + (float) ($row->izin_kegiatan ?? 0);
+                    $prorataTidakHadir = max($leaveWorkDaysBeforeReturn, $actualAbsence);
                 } else {
                     $prorataTidakHadir = $leaveWorkDaysBeforeReturn;
                     $row->tidak_hadir = $prorataTidakHadir;
