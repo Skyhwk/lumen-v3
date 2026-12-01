@@ -88,6 +88,15 @@ class PayrollDeductionService
             $payroll->created_by = $actor;
             $payroll->created_at = date('Y-m-d H:i:s');
             $payroll->save();
+
+            $previewAbsences = (float) $payroll->tidak_hadir;
+            if ($previewAbsences !== floor($previewAbsences)) {
+                $storedAbsences = $payroll->newModelQuery()->whereKey($payroll->getKey())->value('tidak_hadir');
+                if ((float) $storedAbsences !== $previewAbsences) {
+                    throw new \DomainException('Nilai Tidak Hadir tidak bisa disimpan sesuai preview. Hubungi tim IT sebelum submit ulang.');
+                }
+            }
+
             return $payroll;
         });
     }
