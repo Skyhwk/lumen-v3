@@ -42,22 +42,38 @@ class MedanMagnetListrik
         // Menghitung rata-rata
         $rata_rata_nilfrekuensi = number_format($total_nilfrekuensi / 3, 4, '.', '');
 
-        $nillistrik_3_ = number_format($nillistrik_3 / $totlistrik_3, 4);
-        $nillistrik_30_ = number_format($nillistrik_30 / $totlistrik_30, 4);
-        $nillistrik_100_ = number_format($nillistrik_100 / $totlistrik_100, 4);
+        $nillistrik_3_ = $nillistrik_3 / $totlistrik_3;
+        $nillistrik_30_ = $nillistrik_30 / $totlistrik_30;
+        $nillistrik_100_ = $nillistrik_100 / $totlistrik_100;
 
-        // Menjumlahkan hasil
         $total_nillistrik = $nillistrik_3_ + $nillistrik_30_ + $nillistrik_100_;
-        // Menghitung rata-rata
-        $rata_rata_nillistrik = $total_nillistrik / 3;
-        // Format rata-rata
-        $rata_rata_nillistrik = number_format($rata_rata_nillistrik, 2);
+        $rata_rata_nillistrik_raw = $total_nillistrik / 3;
+
+        // cek mdl listrik
+        $rata_rata_nillistrik = $this->formatOrMdl($rata_rata_nillistrik_raw, 1, 2);
 
         // $hasil = json_encode(["Listrik_3" => $nillistrik_3_, "Listrik_30" => $nillistrik_30_, "Listrik_100" =>$nillistrik_100_]);
         return [
-            'medan_listrik' => $rata_rata_nillistrik,
-            'rata_frekuensi' => $rata_rata_nilfrekuensi,
+            'hasilWs' => [
+                'medan_listrik' => $rata_rata_nillistrik,
+                'rata_frekuensi' => $rata_rata_nilfrekuensi,
+            ],
+            'hasil_asli' => [
+                'medan_listrik' => number_format($rata_rata_nillistrik_raw, 2, '.', ''),
+                'rata_frekuensi' => number_format($rata_rata_nilfrekuensi, 4, '.', ''),
+            ],
             // 'satuan' => 'V/m'
         ];
+    }
+
+    private function formatOrMdl($value, $mdl, int $decimals = 4)
+    {
+        if ($mdl !== null && $mdl !== '' && is_numeric($value) && is_numeric($mdl)) {
+            if ((float) $value < (float) $mdl) {
+                return '<' . $mdl;
+            }
+        }
+
+        return number_format($value, $decimals, '.', '');
     }
 }

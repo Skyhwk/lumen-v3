@@ -44,36 +44,43 @@ class MedanMagnetStatis
         // Menghitung rata-rata
         $rata_rata_nilfrekuensi = number_format($total_nilfrekuensi / 3, 4, '.', '');
 
-        $nilmagnet_3_ = number_format($nilmagnet_3 / $totmagnet_3, 4);
-        $nilmagnet_30_ = number_format($nilmagnet_30 / $totmagnet_30, 4);
-        $nilmagnet_100_ = number_format($nilmagnet_100 / $totmagnet_100, 4);
+        $nilmagnet_3_ = $nilmagnet_3 / $totmagnet_3;
+        $nilmagnet_30_ = $nilmagnet_30 / $totmagnet_30;
+        $nilmagnet_100_ = $nilmagnet_100 / $totmagnet_100;
 
-        // Menghitung total nilai magnet
-        $totalNilaiMagnet = $nilmagnet_3_ + $nilmagnet_30_ + $nilmagnet_100_;
+        $rataRataMagnet_raw = ($nilmagnet_3_ + $nilmagnet_30_ + $nilmagnet_100_) / 3;
 
-        // Menghitung jumlah elemen
-        $jumlahNilai = 3; // Karena ada 3 nilai
-
-        // Menghitung rata-rata
-        $rataRataMagnet = $totalNilaiMagnet / $jumlahNilai;
-
-        if($data->data_lapangan['parameter'] == 'Medan Magnet Statis'){
-            $rataRataMagnet = $rataRataMagnet / 1000000;
-
-            if($rataRataMagnet < 0.00000001){
-                $rataRataMagnet = '<0.00000001';
-            } else {
-                $rataRataMagnet = rtrim(rtrim(number_format($rataRataMagnet, 8, '.', ''), '0'), '.');
+        // cek mdl magnet
+        if ($data->data_lapangan['parameter'] == 'Medan Magnet Statis') {
+            $rataRataMagnet = $this->formatOrMdl($rataRataMagnet_raw / 1000000, $mdl, 8);
+            if ($rataRataMagnet !== '' && $rataRataMagnet[0] !== '<') {
+                $rataRataMagnet = rtrim(rtrim($rataRataMagnet, '0'), '.');
             }
         } else {
-            $rataRataMagnet = number_format($rataRataMagnet, 4, '.', '');
+            $rataRataMagnet = $this->formatOrMdl($rataRataMagnet_raw, 0.0079, 4);
         }
 
         // $hasil = json_encode(["Magnet_3" => $nilmagnet_3_, "Magnet_30" => $nilmagnet_30_, "Magnet_100" =>$nilmagnet_100_]);
         return [
-            'medan_magnet' => $rataRataMagnet,
-            'rata_frekuensi' => $rata_rata_nilfrekuensi,
-            // 'satuan' => 'V/m'
+            'hasilWs' => [
+                'medan_magnet' => $rataRataMagnet,
+                'rata_frekuensi' => $rata_rata_nilfrekuensi,
+            ],
+            'hasil_asli' => [
+                'medan_magnet' => number_format($rataRataMagnet_raw, 4, '.', ''),
+                'rata_frekuensi' => number_format($rata_rata_nilfrekuensi, 4, '.', ''),
+            ],
         ];
+    }
+
+    private function formatOrMdl($value, $mdl, int $decimals = 4)
+    {
+        if ($mdl !== null && $mdl !== '' && is_numeric($value) && is_numeric($mdl)) {
+            if ((float) $value < (float) $mdl) {
+                return '<' . $mdl;
+            }
+        }
+
+        return number_format($value, $decimals, '.', '');
     }
 }

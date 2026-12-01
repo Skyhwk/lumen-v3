@@ -8,6 +8,7 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Yajra\DataTables\Facades\DataTables;
 
+use App\Helpers\HelperSatuan;
 use App\Models\MdlEmisi;
 use App\Models\Parameter;
 
@@ -27,6 +28,11 @@ class MdlEmisiController extends Controller
         $parameters = Parameter::where(['id_kategori' => 5, 'is_active' => true])->orderBy('nama_lab')->get(['id', 'nama_lab']);
 
         return response()->json($parameters);
+    }
+
+    public function fetchColumns()
+    {
+        return response()->json(HelperSatuan::emisiColumns());
     }
 
     public function save(Request $request)
@@ -52,13 +58,10 @@ class MdlEmisiController extends Controller
         }
 
         $mdlEmisi->parameter_id = $request->parameter_id;
-        for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
-            if (!$i) {
-                $mdlEmisi->C = $request->C;
-            } else {
-                $mdlEmisi->{"C$i"} = $request->{"C$i"};
-            }
-        };
+        foreach (HelperSatuan::emisiColumns() as $column) {
+            $name = $column['name'];
+            $mdlEmisi->{$name} = $request->{$name};
+        }
 
         $mdlEmisi->save();
 
