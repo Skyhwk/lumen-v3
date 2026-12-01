@@ -20,7 +20,6 @@ use App\Services\Payroll\PayrollWorkingDaysService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
@@ -179,9 +178,6 @@ class KalkulasiPayrollController extends Controller
                 . ' AND rekap_masuk_kerja.bulan = ? THEN rekap_masuk_kerja.tanggal END as training_attendance_dates',
                 ['Training', $periodePayroll]
             )
-            ->selectRaw(Schema::hasColumn('payroll', 'izin_kegiatan')
-                ? 'COALESCE(MAX(payroll.izin_kegiatan), 0) as izin_kegiatan'
-                : '0 as izin_kegiatan')
             ->leftJoin('rekap_masuk_kerja', function ($join) use ($periodePayroll) {
                 PayrollRecordSyncService::applyJoinRekapMasukKerjaPayrollPreview($join, $periodePayroll);
             })
@@ -360,7 +356,6 @@ class KalkulasiPayrollController extends Controller
             'id_karyawan' => 'required|integer|min:1',
             'payroll_header_id' => 'required|integer|min:1',
             'periode_payroll' => 'required|date_format:Y-m',
-            'izin_kegiatan' => ['nullable', 'regex:/^\d{1,6}(?:\.[05]0?)?$/'],
             'take_home_pay' => 'required',
         ]);
         try {
@@ -371,13 +366,6 @@ class KalkulasiPayrollController extends Controller
                 $payroll->$field = $request->input($field);
             }
             $payroll->karyawan = $request->nama_lengkap;
-            $eventDays = (float) $request->input('izin_kegiatan', 0);
-            if ($eventDays > 0) {
-                if (!Schema::hasColumn('payroll', 'izin_kegiatan')) {
-                    throw new \DomainException('Kolom Izin Kegiatan belum tersedia di database payroll. Hubungi tim IT sebelum submit.');
-                }
-                $payroll->izin_kegiatan = $eventDays;
-            }
             $moneyFields = [
                 'gaji_pokok' => 'gaji_pokok', 'tunjangan' => 'tunjangan_kerja',
                 'pencadangan_upah' => 'pencadangan_upah', 'bonus' => 'bonus', 'incentive' => 'incentive',

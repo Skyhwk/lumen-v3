@@ -113,8 +113,7 @@ final class PayrollTrainingSpecialLeaveService
         $eventDeduction = round(($gajiPokok + $tunjangan) / $hariKerja * $eventDays, 0);
         $newPotongan = self::calcPotonganAbsen($gajiPokok, $tunjangan, $hariKerja, $fullAbsences) + $eventDeduction;
         $oldPotongan = (float) ($row->potongan_absen ?? 0);
-        $row->tidak_hadir = $fullAbsences;
-        $row->izin_kegiatan = $eventDays;
+        $row->tidak_hadir = $fullAbsences + $eventDays;
         $row->potongan_absen = $newPotongan;
         $row->take_home_pay = round((float) ($row->take_home_pay ?? 0) + ($oldPotongan - $newPotongan), 0);
         if ($excuse > 0) {

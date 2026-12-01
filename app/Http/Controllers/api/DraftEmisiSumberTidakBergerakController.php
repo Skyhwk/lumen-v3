@@ -618,7 +618,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
             'parameter'     => $val->parameter_emisi->nama_lhp ?? $val->parameter_emisi->nama_regulasi,
             'parameter_lab' => $val->parameter,
             'C'             => self::getHasilUji($val, $satuan, $getHasilUji),
-            'terkoreksi'    => self::getKoreksi($val, $satuan),
+            'terkoreksi'    => self::getKoreksi($val, $satuan, $getHasilUji),
             'satuan'        => $satuan,
             'methode'       => ! empty($bakumutu->method) ? $bakumutu->method : (! empty($val->method) ? $val->method : '-'),
             'baku_mutu'     => $val->baku_mutu->baku_mutu ?? '-',
@@ -691,39 +691,28 @@ class DraftEmisiSumberTidakBergerakController extends Controller
         return $getHasilUji($index, Parameter::where(['id_kategori' => 5, 'nama_lab' => $val->parameter, 'is_active' => true])->first()->id, $nilai);
     }
     
-    private function getKoreksi($val, $satuan)
+    private function getKoreksi($val, $satuan, $getHasilUji)
     {
-
-        $cerobong  = $val->ws_value_cerobong;
-        $ws        = $cerobong->toArray();
-        $getSatuan = new HelperSatuan;
-        $index     = $getSatuan->emisi($satuan);
-        $nilai     = null;
-
-        if ($index === null) {
-            // Cari dari f_koreksi_c...f_koreksi_c10
-            for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
-                $key = $i === 0 ? 'f_koreksi_c' : "f_koreksi_c$i";
-                if (! empty($ws[$key])) {
-                    $nilai = $ws[$key];
-                    break;
-                }
-            }
-
-            // Kalau belum ketemu, cari dari C...C1
-
-            $nilai = $nilai ?? '-';
-        } else {
-            $fKoreksiKey = "f_koreksi_c$index";
-
-            $nilai = $ws[$fKoreksiKey] ?? $ws[$fKoreksiKey] ?? '-';
+        $cerobong = $val->ws_value_cerobong;
+        if (! $cerobong) {
+            return '-';
+        }
+        $ws = $cerobong->toArray();
+        if (! isset($ws['nil_koreksi']) || $ws['nil_koreksi'] === null || $ws['nil_koreksi'] === '') {
+            return '-';
         }
 
-        if ($ws['nil_koreksi'] !== null && $ws['nil_koreksi'] !== '') {
-            $nilai = $ws['nil_koreksi'] ?? '-';
+        $nilai       = $ws['nil_koreksi'];
+        $getSatuan   = new HelperSatuan;
+        $index       = $satuan ? $getSatuan->emisi($satuan) : null;
+        $parameter   = Parameter::where(['id_kategori' => 5, 'nama_lab' => $val->parameter, 'is_active' => true])->first();
+        if (! $parameter) {
+            return $nilai;
         }
 
-        return $nilai;
+        $indexForMdl = $index === null ? '' : $index;
+
+        return $getHasilUji($indexForMdl, $parameter->id, $nilai);
     }
 
     public function handleReject(Request $request)
