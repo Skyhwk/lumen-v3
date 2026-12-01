@@ -700,27 +700,25 @@ class DraftEmisiSumberTidakBergerakController extends Controller
         $index     = $getSatuan->emisi($satuan);
         $nilai     = null;
 
-        if ($index === null) {
-            // Cari dari f_koreksi_c...f_koreksi_c10
-            for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
-                $key = $i === 0 ? 'f_koreksi_c' : "f_koreksi_c$i";
-                if (! empty($ws[$key])) {
-                    $nilai = $ws[$key];
-                    break;
-                }
-            }
+        // if ($index === null) {
+        //     for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
+        //         $key = $i === 0 ? 'f_koreksi_c' : "f_koreksi_c$i";
+        //         if (! empty($ws[$key])) {
+        //             $nilai = $ws[$key];
+        //             break;
+        //         }
+        //     }
 
-            // Kalau belum ketemu, cari dari C...C1
+        //     $nilai = $nilai ?? '-';
+        // } else {
+        //     $fKoreksiKey = "f_koreksi_c$index";
+        //     $nilai       = $ws[$fKoreksiKey] ?? '-';
+        // }
 
-            $nilai = $nilai ?? '-';
-        } else {
-            $fKoreksiKey = "f_koreksi_c$index";
-
-            $nilai = $ws[$fKoreksiKey] ?? $ws[$fKoreksiKey] ?? '-';
-        }
-
-        if ($ws['nil_koreksi'] !== null && $ws['nil_koreksi'] !== '') {
-            $nilai = $ws['nil_koreksi'] ?? '-';
+        if (isset($ws['nil_koreksi']) && $ws['nil_koreksi'] !== null && $ws['nil_koreksi'] !== '') {
+            $nilai = $ws['nil_koreksi'];
+        }else{
+            $nilai = '-';
         }
 
         return $nilai;
