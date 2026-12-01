@@ -5,7 +5,6 @@ namespace App\Http\Controllers\api;
 use App\Models\AlasanVoidQt;
 use App\Models\QuotationKontrakH;
 use App\Models\QuotationNonKontrak;
-use App\Models\MasterKaryawan;
 use App\Http\Controllers\Controller;
 use App\Services\DateColumnFilterService;
 use Picqer\Barcode\BarcodeGeneratorPNG as Barcode;
@@ -20,6 +19,7 @@ use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use App\Services\SalesOwnershipScopeService;
 
 class RekapQuotationController extends Controller
 {
@@ -63,18 +63,8 @@ class RekapQuotationController extends Controller
                     ->orderBy($tableName . '.tanggal_penawaran', 'desc');
             }
 
-            $karyawan = optional($request->attributes->get('user'))->karyawan;
-            $jabatan = (int) ($karyawan->id_jabatan ?? 0);
-            if (!$karyawan || in_array($jabatan, [24, 148], true)) {
-                $data->where($tableName . '.sales_id', $this->user_id);
-            } elseif ($jabatan === 21) {
-                $bawahan = MasterKaryawan::whereJsonContains('atasan_langsung', (string) $this->user_id)
-                    ->pluck('id')
-                    ->all();
-                $bawahan[] = $this->user_id;
-
-                $data->whereIn($tableName . '.sales_id', $bawahan);
-            }
+            // SO/CRO sendiri; Manager/SPV = tree atasan_langsung (tim sendiri, tanpa SE luar).
+            app(SalesOwnershipScopeService::class)->applyToQuery($data, $tableName . '.sales_id');
 
             $data->select($tableName . '.*');
 
@@ -103,6 +93,9 @@ class RekapQuotationController extends Controller
                         return;
                     }
                     $query->where($tableName . '.updated_by', 'like', '%' . $keyword . '%');
+                })
+                ->filterColumn('created_at', function ($query, $keyword) use ($tableName) {
+                    DateColumnFilterService::apply($query, $tableName . '.created_at', $keyword);
                 })
                 ->filterColumn('status_quotation', function ($query, $keyword) use ($tableName) {
                     $keyword = trim((string) $keyword);
@@ -205,17 +198,20 @@ class RekapQuotationController extends Controller
             }
 
             $salesIds = $access['sales_ids'];
-            if (empty($salesIds)) {
-                return response()->json(['message' => 'Tidak ada data bawahan yang dapat diekspor.'], 403);
+            if (is_array($salesIds)) {
+                if ($salesIds === []) {
+                    return response()->json(['message' => 'Tidak ada data bawahan yang dapat diekspor.'], 403);
+                }
+                $data->whereIn($tableName . '.sales_id', $salesIds);
             }
-            $data->whereIn($tableName . '.sales_id', $salesIds);
+            // null = tidak dibatasi (Senior Manager / akses penuh).
 
             $rows = $data->select($tableName . '.*')->get();
 
             $spreadsheet = new Spreadsheet();
             $sheet = $spreadsheet->getActiveSheet();
             $sheet->setTitle('Recap QT');
-            $lastCol = 'W';
+            $lastCol = 'X'; // 24 kolom (A-X): index FE tanpa Action/Created By + Keterangan Void
 
             $sheet->setCellValue('A1', 'REPORT RECAP QUOTATION');
             $sheet->mergeCells('A1:' . $lastCol . '1');
@@ -256,6 +252,7 @@ class RekapQuotationController extends Controller
                 'Nilai Tagihan',
                 'Nama Sales',
                 'Nama Administrasi',
+                'Created At',
                 'Keterangan Void',
             ];
 
@@ -309,8 +306,13 @@ class RekapQuotationController extends Controller
                 $sheet->setCellValue('R' . $rowNum, (float) ($row->total_ppn ?? 0));
                 $sheet->setCellValue('S' . $rowNum, (float) ($row->total_pph ?? 0));
                 $sheet->setCellValue('T' . $rowNum, (float) ($row->piutang ?? 0));
+                $createdAt = $row->created_at
+                    ? Carbon::parse($row->created_at)->locale('id')->translatedFormat('d F Y H:i')
+                    : '-';
+
                 $sheet->setCellValue('U' . $rowNum, optional($row->sales)->nama_lengkap ?? '-');
                 $sheet->setCellValue('V' . $rowNum, $row->updated_by ?? '-');
+                $sheet->setCellValue('W' . $rowNum, $createdAt);
                 $sheet->setCellValueExplicit(
                     $lastCol . $rowNum,
                     $this->formatVoidDescription($row->alasanVoidQt),
@@ -417,7 +419,7 @@ class RekapQuotationController extends Controller
             ];
         }
 
-        if (!$this->isSalesDepartmentKaryawan($karyawan)) {
+        if (!app(SalesOwnershipScopeService::class)->isSalesDepartmentKaryawan($karyawan)) {
             return [
                 'allowed' => false,
                 'grade' => $grade,
@@ -426,13 +428,9 @@ class RekapQuotationController extends Controller
             ];
         }
 
-        // Scope export mencakup diri dan seluruh bawahan via atasan_langsung.
-        $salesIds = $this->resolveScopedSalesIdsForCurrentUser();
-        if ($salesIds === null) {
-            $salesIds = $this->collectDescendantSalesIds((int) $karyawan->id);
-        }
-
-        if (empty($salesIds)) {
+        // Samakan daftar: null = semua; int[] = tree tim; [] = tidak ada data.
+        $salesIds = app(SalesOwnershipScopeService::class)->resolveSalesIds((int) $this->user_id);
+        if (is_array($salesIds) && $salesIds === []) {
             return [
                 'allowed' => false,
                 'grade' => $grade,
@@ -445,92 +443,7 @@ class RekapQuotationController extends Controller
             'allowed' => true,
             'grade' => $grade,
             'message' => 'OK',
-            'sales_ids' => $salesIds,
+            'sales_ids' => $salesIds, // null = tidak difilter
         ];
-    }
-
-    /**
-     * Scope sales_id export via master_karyawan.atasan_langsung (BFS).
-     * null = non-sales (admin/IT) lihat semua.
-     * Sales: diri + seluruh descendant — Staff tanpa bawahan = diri sendiri;
-     * SPV = timnya; Manager/SM = SPV + staff di bawah tree-nya.
-     *
-     * @return int[]|null
-     */
-    private function resolveScopedSalesIdsForCurrentUser(): ?array
-    {
-        $user = request()->attributes->get('user');
-        $karyawan = optional($user)->karyawan;
-        if (!$karyawan) {
-            return [(int) $this->user_id];
-        }
-
-        $karyawan->loadMissing('divisi');
-
-        if (!$this->isSalesDepartmentKaryawan($karyawan)) {
-            return null;
-        }
-
-        return $this->collectDescendantSalesIds((int) $karyawan->id);
-    }
-
-    private function isSalesDepartmentKaryawan(MasterKaryawan $karyawan): bool
-    {
-        $divisiName = strtoupper(trim((string) optional($karyawan->divisi)->nama_divisi));
-        if ($divisiName !== '' && $this->containsSalesDeptKeyword($divisiName)) {
-            return true;
-        }
-
-        // Fallback kolom string departemen di master_karyawan (jika terisi).
-        $departemen = strtoupper(trim((string) ($karyawan->departemen ?? '')));
-        if ($departemen !== '' && $this->containsSalesDeptKeyword($departemen)) {
-            return true;
-        }
-
-        return false;
-    }
-
-    private function containsSalesDeptKeyword(string $value): bool
-    {
-        return str_contains($value, 'SALES')
-            || str_contains($value, 'PENJUALAN')
-            || str_contains($value, 'MARKETING SALES');
-    }
-
-    /**
-     * BFS: user + semua descendant aktif via master_karyawan.atasan_langsung.
-     * Manager → SPV → Staff ter-cover selama relasi atasan_langsung benar.
-     *
-     * @return int[]
-     */
-    private function collectDescendantSalesIds(int $rootId): array
-    {
-        $result = [$rootId];
-        $queue = [$rootId];
-        $seen = [$rootId => true];
-
-        while ($queue) {
-            $current = array_shift($queue);
-            // JSON bisa string ("123") atau number (123) — cek keduanya.
-            $children = MasterKaryawan::where('is_active', true)
-                ->where(function ($q) use ($current) {
-                    $q->whereJsonContains('atasan_langsung', (string) $current)
-                        ->orWhereJsonContains('atasan_langsung', $current);
-                })
-                ->pluck('id')
-                ->all();
-
-            foreach ($children as $childId) {
-                $childId = (int) $childId;
-                if (isset($seen[$childId])) {
-                    continue;
-                }
-                $seen[$childId] = true;
-                $result[] = $childId;
-                $queue[] = $childId;
-            }
-        }
-
-        return $result;
     }
 }

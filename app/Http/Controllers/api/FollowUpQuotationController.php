@@ -28,6 +28,7 @@ use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Cell\DataType; // PENTING BUAT NO TELEPON
+use App\Services\SalesOwnershipScopeService;
 
 class FollowUpQuotationController extends Controller
 {
@@ -74,19 +75,7 @@ class FollowUpQuotationController extends Controller
                     ->orderBy('id', 'desc');
             }
          
-            $jabatan = $request->attributes->get('user')->karyawan->id_jabatan;
-            switch ($jabatan) {
-                case 24: // Sales Staff
-                    $data->where('sales_id', $this->user_id);
-                    break;
-                case 21: // Sales Supervisor
-                    $bawahan = MasterKaryawan::whereJsonContains('atasan_langsung', (string) $this->user_id)
-                        ->pluck('id')
-                        ->toArray();
-                    array_push($bawahan, $this->user_id);
-                    $data->whereIn('sales_id', $bawahan);
-                    break;
-            }
+            app(SalesOwnershipScopeService::class)->applyToQuery($data, 'sales_id');
            
           
 
@@ -163,19 +152,7 @@ class FollowUpQuotationController extends Controller
                     ->orderBy('id', 'desc');
             }
             
-            $jabatan = $request->attributes->get('user')->karyawan->id_jabatan;
-            switch ($jabatan) {
-                case 24: // Sales Staff
-                    $data->where('sales_id', $this->user_id);
-                    break;
-                case 21: // Sales Supervisor
-                    $bawahan = MasterKaryawan::whereJsonContains('atasan_langsung', (string) $this->user_id)
-                        ->pluck('id')
-                        ->toArray();
-                    array_push($bawahan, $this->user_id);
-                    $data->whereIn('sales_id', $bawahan);
-                    break;
-            }
+            app(SalesOwnershipScopeService::class)->applyToQuery($data, 'sales_id');
           
 
             $data = $data->get();
@@ -355,14 +332,22 @@ class FollowUpQuotationController extends Controller
         DB::beginTransaction();
         try {
             if (isset($request->id) || $request->id != '') {
+                [$data, $denied] = app(SalesOwnershipScopeService::class)->loadQuotationWithAccess($request->id, $request->mode);
+                if ($denied) {
+                    DB::rollback();
+                    return $denied;
+                }
+                if (!$data) {
+                    DB::rollback();
+                    return response()->json(['message' => 'Data quotation tidak ditemukan.'], 404);
+                }
+
                 if ($request->mode == 'non_kontrak') {
-                    $data = QuotationNonKontrak::where('id', $request->id)->where('is_active', true)->first();
                     $type_doc = 'quotation';
                     if (count(json_decode($data->data_pendukung_sampling)) == 0) {
                         $data->is_ready_order = 1;
                     }
                 } else if ($request->mode == 'kontrak') {
-                    $data = QuotationKontrakH::where('id', $request->id)->where('is_active', true)->first();
                     $type_doc = 'quotation_kontrak';
                 }
 

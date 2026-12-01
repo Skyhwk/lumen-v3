@@ -22,15 +22,12 @@ use App\Models\MasterPelanggan;
 use App\Models\TemplatePaketAnalisa;
 
 use App\Jobs\ForwardNonKontrakJob;
+use App\Services\SalesOwnershipScopeService;
 
 class RequestQrController extends Controller
 {
     public function index(Request $request){
         try{
-            $jabatan = $request->attributes->get('user')->karyawan->id_jabatan;
-            $id_jabatan = [21,24]; // Can't View All
-            $getBawahan = GetBawahan::where('id', $this->user_id)->get()->pluck('nama_lengkap')->toArray();
-
             $data = RequestQR::query()
                 ->leftJoin('promo_pengujian', 'promo_pengujian.id', '=', 'request_qr.promo_id')
                 ->select('request_qr.*', 'promo_pengujian.kode_promo as kode_promo')
@@ -44,11 +41,15 @@ class RequestQrController extends Controller
                     ->where('request_qr.created_at', '<', ($year + 1) . '-01-01 00:00:00');
             }
 
-            if($jabatan == 21){
-                $data->whereIn('request_qr.created_by', $getBawahan);
-            }else if($jabatan == 24){
-                $data->where('request_qr.created_by', $this->karyawan);
-            }else {
+            // Request QR memakai created_by (nama). Sales scope = tree atasan_langsung.
+            $scopedNames = app(SalesOwnershipScopeService::class)->resolveSalesNames((int) $this->user_id);
+            if (is_array($scopedNames)) {
+                if ($scopedNames === []) {
+                    $data->whereRaw('0 = 1');
+                } else {
+                    $data->whereIn('request_qr.created_by', $scopedNames);
+                }
+            } else {
                 $data->where(function ($query) {
                     $query->where('request_qr.is_rejected', false)
                         ->where('request_qr.is_processed', false);
