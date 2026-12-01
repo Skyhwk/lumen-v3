@@ -20,6 +20,7 @@ use App\Services\Payroll\PayrollWorkingDaysService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
@@ -173,6 +174,14 @@ class KalkulasiPayrollController extends Controller
                 ' . $hariKerjaColumnSql . ' as hari_kerja,
                 ' . $tidakHadirColumnSql . ' as tidak_hadir')
             )
+            ->selectRaw(
+                'CASE WHEN payroll.id IS NULL AND master_karyawan.status_karyawan = ?'
+                . ' AND rekap_masuk_kerja.bulan = ? THEN rekap_masuk_kerja.tanggal END as training_attendance_dates',
+                ['Training', $periodePayroll]
+            )
+            ->selectRaw(Schema::hasColumn('payroll', 'izin_kegiatan')
+                ? 'COALESCE(MAX(payroll.izin_kegiatan), 0) as izin_kegiatan'
+                : '0 as izin_kegiatan')
             ->leftJoin('rekap_masuk_kerja', function ($join) use ($periodePayroll) {
                 PayrollRecordSyncService::applyJoinRekapMasukKerjaPayrollPreview($join, $periodePayroll);
             })
@@ -263,6 +272,7 @@ class KalkulasiPayrollController extends Controller
                 $join->on('master_karyawan.id_jabatan', '=', 'master_jabatan.id');
             })
             ->groupBy(DB::raw('master_karyawan.id, master_karyawan.nama_lengkap, master_karyawan.nik_karyawan, master_karyawan.status_karyawan, master_karyawan.is_active, master_karyawan.effective_date, master_divisi.nama_divisi, master_karyawan.id_jabatan, master_jabatan.nama_jabatan, payroll.id_jabatan, payroll.nama_jabatan, payroll.id_karyawan, pph_21.pajak_bulanan, rekening_karyawan.no_rekening, rekening_karyawan.nama_bank, payroll.keterangan, master_sallary.gaji_pokok, master_sallary.tunjangan_kerja, bpjs_tk.nominal_potongan_karyawan, bpjs_tk.nominal_potongan_kantor, bpjs_kesehatan.nominal_potongan_karyawan, bpjs_kesehatan.nominal_potongan_kantor, payroll.id, payroll.status, payroll.payroll_header_id, payroll.hari_kerja, payroll.tidak_hadir, payroll.potongan_absen, payroll.gaji_pokok, payroll.tunjangan, payroll.pajak_pph, payroll.jamsostek, payroll.bpjs_kesehatan, payroll.bonus, payroll.incentive, payroll.potongan_lainnya, payroll.take_home_pay, payroll.no_rekening, payroll.nama_bank, rekap_masuk_kerja.is_active, rekap_masuk_kerja.tanggal, rekap_masuk_kerja.hari_kerja'))
+            ->groupBy('rekap_masuk_kerja.bulan')
             ->orderBy('master_karyawan.nik_karyawan', 'ASC');
             $this->constrainPayrollKaryawanVisibility($query, $periodePayroll);
             // ->where('master_karyawan.nik_karyawan', 'ISP232')
@@ -274,23 +284,41 @@ class KalkulasiPayrollController extends Controller
             }
 
             $response = Datatables::of($query)
+                // Keep dates as valid JSON for the calculation below; the field is removed from the response.
+                ->rawColumns(['training_attendance_dates'], true)
                 ->make(true)
                 ->getData();
 
             $trainingKaryawanIds = [];
+            $trainingWithAttendanceIds = [];
             foreach ($response->data ?? [] as $row) {
                 if (($row->status_karyawan ?? '') === 'Training' && empty($row->payroll_id)) {
-                    $trainingKaryawanIds[] = (int) ($row->karyawan_id ?? $row->id_karyawan ?? 0);
+                    $kid = (int) ($row->karyawan_id ?? $row->id_karyawan ?? 0);
+                    $trainingKaryawanIds[] = $kid;
+                    if ($row->training_attendance_dates !== null) {
+                        $trainingWithAttendanceIds[] = $kid;
+                    }
                 }
             }
             $specialLeaveDaysMap = PayrollTrainingSpecialLeaveService::mapApprovedSpecialLeaveDayCounts(
                 $trainingKaryawanIds,
                 $periodePayroll
             );
+            $eventLeaveDatesMap = PayrollTrainingSpecialLeaveService::mapApprovedEventLeaveDates(
+                $trainingWithAttendanceIds,
+                $periodePayroll
+            );
             foreach ($response->data ?? [] as $row) {
                 $kid = (int) ($row->karyawan_id ?? $row->id_karyawan ?? 0);
-                $excused = $specialLeaveDaysMap[$kid] ?? 0;
-                PayrollTrainingSpecialLeaveService::applyToPreviewRow($row, $excused);
+                $eventDates = $eventLeaveDatesMap[$kid] ?? [];
+                $presentDates = $eventDates !== [] ? json_decode($row->training_attendance_dates ?? '', true) : null;
+                unset($row->training_attendance_dates);
+                PayrollTrainingSpecialLeaveService::applyToPreviewRow(
+                    $row,
+                    $specialLeaveDaysMap[$kid] ?? 0,
+                    $eventDates,
+                    is_array($presentDates) ? $presentDates : null
+                );
             }
 
             MaternityLeavePayrollService::applyToPreviewRows($response->data ?? [], $periodePayroll);
@@ -332,6 +360,7 @@ class KalkulasiPayrollController extends Controller
             'id_karyawan' => 'required|integer|min:1',
             'payroll_header_id' => 'required|integer|min:1',
             'periode_payroll' => 'required|date_format:Y-m',
+            'izin_kegiatan' => ['nullable', 'regex:/^\d{1,6}(?:\.[05]0?)?$/'],
             'take_home_pay' => 'required',
         ]);
         try {
@@ -342,6 +371,13 @@ class KalkulasiPayrollController extends Controller
                 $payroll->$field = $request->input($field);
             }
             $payroll->karyawan = $request->nama_lengkap;
+            $eventDays = (float) $request->input('izin_kegiatan', 0);
+            if ($eventDays > 0) {
+                if (!Schema::hasColumn('payroll', 'izin_kegiatan')) {
+                    throw new \DomainException('Kolom Izin Kegiatan belum tersedia di database payroll. Hubungi tim IT sebelum submit.');
+                }
+                $payroll->izin_kegiatan = $eventDays;
+            }
             $moneyFields = [
                 'gaji_pokok' => 'gaji_pokok', 'tunjangan' => 'tunjangan_kerja',
                 'pencadangan_upah' => 'pencadangan_upah', 'bonus' => 'bonus', 'incentive' => 'incentive',
