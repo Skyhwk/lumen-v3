@@ -126,6 +126,54 @@ class IoPeralatanTimService
     }
 
     /**
+     * Cari IO aktif yang memuat salah satu batch_id (fallback bila petugas_key beda/lebih sempit).
+     * Utamakan row yang sudah punya driver/kendaraan aktual.
+     *
+     * @param  mixed  $batchIds
+     */
+    public static function findActiveByBatches(string $tanggal, $batchIds): ?IoPeralatanTim
+    {
+        if (!Schema::hasTable('io_peralatan_tim') || trim($tanggal) === '') {
+            return null;
+        }
+
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', JadwalMobilisasiService::flattenBatchIds($batchIds)),
+            fn ($id) => $id > 0
+        )));
+        if ($ids === []) {
+            return null;
+        }
+
+        $rows = IoPeralatanTim::query()
+            ->where('is_active', true)
+            ->whereDate('tanggal', Carbon::parse($tanggal)->format('Y-m-d'))
+            ->orderByDesc('id')
+            ->get();
+
+        $fallback = null;
+        foreach ($rows as $row) {
+            $rowIds = array_values(array_unique(array_filter(
+                array_map('intval', JadwalMobilisasiService::flattenBatchIds($row->batch_ids ?? [])),
+                fn ($id) => $id > 0
+            )));
+            if ($rowIds === [] || array_intersect($ids, $rowIds) === []) {
+                continue;
+            }
+            $hasTransport = trim((string) ($row->driver ?? '')) !== ''
+                || trim((string) ($row->kendaraan ?? '')) !== '';
+            if ($hasTransport) {
+                return $row;
+            }
+            if ($fallback === null) {
+                $fallback = $row;
+            }
+        }
+
+        return $fallback;
+    }
+
+    /**
      * Cari row by tanggal+petugas_key (aktif dulu, fallback inactive).
      * Perlu untuk upsert: unique index tidak membedakan is_active.
      */
@@ -585,11 +633,175 @@ class IoPeralatanTimService
     }
 
     /**
+     * Snapshot nilai IO yang bisa diwariskan ke tim baru (alat + driver + kendaraan).
+     *
+     * @return array{
+     *   io_id:int,
+     *   petugas_sampling:string,
+     *   petugas_key:string,
+     *   peralatan:array,
+     *   driver:?string,
+     *   kendaraan:?string,
+     *   id_cabang:?int
+     * }|null
+     */
+    public static function captureInheritPayload(?IoPeralatanTim $source): ?array
+    {
+        if (!$source) {
+            return null;
+        }
+
+        $peralatan = JadwalMobilisasiService::normalizePeralatanList($source->peralatan ?? []);
+        $driver = trim((string) ($source->driver ?? ''));
+        $kendaraan = trim((string) ($source->kendaraan ?? ''));
+        if ($peralatan === [] && $driver === '' && $kendaraan === '') {
+            return null;
+        }
+
+        return [
+            'io_id' => (int) $source->id,
+            'petugas_sampling' => (string) ($source->petugas_sampling ?? ''),
+            'petugas_key' => (string) ($source->petugas_key ?? ''),
+            'peralatan' => $peralatan,
+            'driver' => $driver !== '' ? $driver : null,
+            'kendaraan' => $kendaraan !== '' ? $kendaraan : null,
+            'id_cabang' => $source->id_cabang !== null ? (int) $source->id_cabang : null,
+        ];
+    }
+
+    /**
+     * Apakah row IO sudah punya aktual (alat/driver/kendaraan) yang tidak boleh ditimpa inherit.
+     */
+    public static function rowHasAktual(?IoPeralatanTim $row): bool
+    {
+        if (!$row || !(bool) $row->is_active) {
+            return false;
+        }
+
+        $peralatan = JadwalMobilisasiService::normalizePeralatanList($row->peralatan ?? []);
+        return $peralatan !== []
+            || trim((string) ($row->driver ?? '')) !== ''
+            || trim((string) ($row->kendaraan ?? '')) !== '';
+    }
+
+    /**
+     * Wariskan IO tim lama → tim baru (ganti orang / request alat / kategori di SP).
+     * Tidak menimpa bila tim baru sudah punya aktual sendiri.
+     *
+     * @param  array<int, int>  $batchIds
+     * @param  array{
+     *   io_id:int,
+     *   petugas_sampling:string,
+     *   petugas_key:string,
+     *   peralatan:array,
+     *   driver:?string,
+     *   kendaraan:?string,
+     *   id_cabang:?int
+     * }  $inherit
+     * @return array{inherited:bool, io_id:?int, from_io_id:?int, message:?string}
+     */
+    public static function inheritToNewTeam(
+        string $tanggal,
+        string $newPetugasSampling,
+        array $batchIds,
+        array $inherit,
+        ?string $actor = null
+    ): array {
+        $empty = [
+            'inherited' => false,
+            'io_id' => null,
+            'from_io_id' => $inherit['io_id'] ?? null,
+            'message' => null,
+        ];
+
+        $newKey = self::normalizePetugasKey($newPetugasSampling);
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', $batchIds),
+            fn ($id) => $id > 0
+        )));
+        if ($newKey === '' || $ids === []) {
+            return $empty;
+        }
+
+        // Sumber = target yang sama → tidak perlu inherit.
+        if (($inherit['petugas_key'] ?? '') !== '' && $inherit['petugas_key'] === $newKey) {
+            return $empty;
+        }
+
+        $target = self::findActive($tanggal, $newKey);
+        if (self::rowHasAktual($target)) {
+            // Tim baru sudah set IO — cukup pastikan batch ikut, jangan timpa isi.
+            $merged = array_values(array_unique(array_merge(
+                array_map('intval', JadwalMobilisasiService::flattenBatchIds($target->batch_ids ?? [])),
+                $ids
+            )));
+            self::upsert(
+                $tanggal,
+                $newPetugasSampling,
+                $merged,
+                JadwalMobilisasiService::normalizePeralatanList($target->peralatan ?? []),
+                $target->id_cabang !== null ? (int) $target->id_cabang : ($inherit['id_cabang'] ?? null),
+                $actor,
+                null,
+                null
+            );
+
+            return [
+                'inherited' => false,
+                'io_id' => (int) $target->id,
+                'from_io_id' => $inherit['io_id'] ?? null,
+                'message' => 'Tim baru sudah punya aktual; batch digabung tanpa menimpa isi.',
+            ];
+        }
+
+        $record = self::upsert(
+            $tanggal,
+            $newPetugasSampling,
+            $ids,
+            $inherit['peralatan'] ?? [],
+            $inherit['id_cabang'] ?? null,
+            $actor,
+            array_key_exists('driver', $inherit) ? (string) ($inherit['driver'] ?? '') : null,
+            array_key_exists('kendaraan', $inherit) ? (string) ($inherit['kendaraan'] ?? '') : null
+        );
+
+        if (Schema::hasColumn('io_peralatan_tim', 'snapshots') && $record) {
+            $snapshots = is_array($record->snapshots) ? $record->snapshots : [];
+            $snapshots[] = array_merge(
+                self::buildSnapshotEntry(
+                    [],
+                    $inherit['peralatan'] ?? [],
+                    'inherit_team_transfer',
+                    $actor,
+                    $newPetugasSampling,
+                    Carbon::now()->format('Y-m-d H:i:s')
+                ),
+                [
+                    'from_io_id' => $inherit['io_id'] ?? null,
+                    'from_petugas_sampling' => $inherit['petugas_sampling'] ?? '',
+                    'inherited_driver' => $inherit['driver'] ?? null,
+                    'inherited_kendaraan' => $inherit['kendaraan'] ?? null,
+                ]
+            );
+            $record->snapshots = $snapshots;
+            $record->save();
+        }
+
+        return [
+            'inherited' => true,
+            'io_id' => $record ? (int) $record->id : null,
+            'from_io_id' => $inherit['io_id'] ?? null,
+            'message' => 'IO tim lama diwariskan ke tim baru (alat/driver/kendaraan).',
+        ];
+    }
+
+    /**
      * Hook SP: rekonsiliasi batch lama + baru (dan tanggal lama bila pindah hari).
+     * Jika sampler diganti, IO aktual tim lama diwariskan ke tim baru (selama target belum punya aktual).
      *
      * @param  mixed  $oldBatchIds
      * @param  mixed  $newBatchIds
-     * @return array{tanggal: array, tanggal_lama: array|null}
+     * @return array{tanggal: array, tanggal_lama: array|null, inherit: array|null}
      */
     public static function reconcileAfterSamplerScheduleChange(
         string $tanggal,
@@ -602,12 +814,36 @@ class IoPeralatanTimService
         $out = [
             'tanggal' => ['detached' => [], 'released' => [], 'remapped' => []],
             'tanggal_lama' => null,
+            'inherit' => null,
         ];
 
         $oldIds = JadwalMobilisasiService::normalizeBatchIds($oldBatchIds)['ids'] ?? [];
         $newIds = JadwalMobilisasiService::normalizeBatchIds($newBatchIds)['ids'] ?? [];
         // Batch yang perlu dicek di tanggal baru: lama (masih tercatat di IO) + baru.
         $idsOnNewDate = array_values(array_unique(array_merge($oldIds, $newIds)));
+        $tanggalNorm = Carbon::parse($tanggal)->format('Y-m-d');
+        $tanggalLamaNorm = $tanggalLama ? Carbon::parse($tanggalLama)->format('Y-m-d') : null;
+        $newKey = self::normalizePetugasKey($newPetugasSampling);
+
+        // Ambil payload warisan SEBELUM detach/release mengosongkan row sumber.
+        $source = null;
+        if ($oldIds !== []) {
+            $source = self::findActiveByBatches(
+                ($tanggalLamaNorm && $tanggalLamaNorm !== $tanggalNorm) ? $tanggalLamaNorm : $tanggalNorm,
+                $oldIds
+            );
+        }
+        if (!$source && $idsOnNewDate !== []) {
+            $source = self::findActiveByBatches($tanggalNorm, $idsOnNewDate);
+        }
+        $inheritPayload = self::captureInheritPayload($source);
+        if (
+            $inheritPayload
+            && $newKey !== ''
+            && ($inheritPayload['petugas_key'] ?? '') === $newKey
+        ) {
+            $inheritPayload = null;
+        }
 
         if ($idsOnNewDate !== []) {
             $out['tanggal'] = self::reconcileBatchSamplerChange(
@@ -618,8 +854,6 @@ class IoPeralatanTimService
             );
         }
 
-        $tanggalLamaNorm = $tanggalLama ? Carbon::parse($tanggalLama)->format('Y-m-d') : null;
-        $tanggalNorm = Carbon::parse($tanggal)->format('Y-m-d');
         if ($tanggalLamaNorm && $tanggalLamaNorm !== $tanggalNorm && $oldIds !== []) {
             // Pindah tanggal: lepaskan batch lama dari IO di hari lama (sampler baru bukan pemilik hari lama).
             $out['tanggal_lama'] = self::reconcileBatchSamplerChange(
@@ -628,6 +862,26 @@ class IoPeralatanTimService
                 null, // force detach dari siapa pun yang memegang batch lama
                 $actor
             );
+        }
+
+        $targetBatchIds = $newIds !== [] ? $newIds : $oldIds;
+        if ($inheritPayload && $newKey !== '' && $targetBatchIds !== []) {
+            $out['inherit'] = self::inheritToNewTeam(
+                $tanggalNorm,
+                (string) $newPetugasSampling,
+                $targetBatchIds,
+                $inheritPayload,
+                $actor
+            );
+            if (!empty($out['inherit']['inherited'])) {
+                $out['tanggal']['remapped'][] = [
+                    'from_io_id' => $out['inherit']['from_io_id'],
+                    'to_io_id' => $out['inherit']['io_id'],
+                    'petugas_sampling' => (string) $newPetugasSampling,
+                    'batch_ids' => $targetBatchIds,
+                    'action' => 'inherit_team_transfer',
+                ];
+            }
         }
 
         return $out;
@@ -743,26 +997,60 @@ class IoPeralatanTimService
             }
 
             if ($remaining === []) {
-                $row->batch_ids = [];
-                $row->peralatan = [];
-                $row->is_active = false;
-                $row->updated_by = $actor;
-                $row->updated_at = $now;
-                if (Schema::hasColumn('io_peralatan_tim', 'snapshots')) {
-                    $row->snapshots = $snapshots;
+                // Batch jadwal di-reinsert (id baru) tapi sampler masih anggota tim yang sama:
+                // remap ke batch konteks modal — jangan release agar driver/kendaraan aktual tetap hidup.
+                $contextOwned = $contextIds !== [];
+                foreach ($contextIds as $cid) {
+                    $samplerName = $activeSamplerNameById[$cid] ?? '';
+                    if ($samplerName === '' || ($teamNames !== [] && !isset($teamNames[$samplerName]))) {
+                        $contextOwned = false;
+                        break;
+                    }
                 }
-                $row->save();
-                MonitoringPeralatanService::syncSedangDigunakanFromPeralatan(
-                    $beforePeralatan,
-                    [],
-                    $actor
-                );
-                if ($touchesContext) {
-                    $released[] = [
-                        'io_id' => (int) $row->id,
-                        'petugas_sampling' => (string) ($row->petugas_sampling ?? ''),
-                        'batch_ids_removed' => $stale,
-                    ];
+
+                if ($contextOwned) {
+                    if (Schema::hasColumn('io_peralatan_tim', 'snapshots')) {
+                        $snapshots[count($snapshots) - 1]['reason'] = 'stale_ownership_remap';
+                        $snapshots[count($snapshots) - 1]['batch_ids_remapped_to'] = $contextIds;
+                    }
+                    $row->batch_ids = array_values($contextIds);
+                    $row->updated_by = $actor;
+                    $row->updated_at = $now;
+                    if (Schema::hasColumn('io_peralatan_tim', 'snapshots')) {
+                        $row->snapshots = $snapshots;
+                    }
+                    $row->save();
+                    if ($touchesContext) {
+                        $detached[] = [
+                            'io_id' => (int) $row->id,
+                            'petugas_sampling' => (string) ($row->petugas_sampling ?? ''),
+                            'batch_ids_removed' => $stale,
+                            'batch_ids_remaining' => $contextIds,
+                            'remapped' => true,
+                        ];
+                    }
+                } else {
+                    $row->batch_ids = [];
+                    $row->peralatan = [];
+                    $row->is_active = false;
+                    $row->updated_by = $actor;
+                    $row->updated_at = $now;
+                    if (Schema::hasColumn('io_peralatan_tim', 'snapshots')) {
+                        $row->snapshots = $snapshots;
+                    }
+                    $row->save();
+                    MonitoringPeralatanService::syncSedangDigunakanFromPeralatan(
+                        $beforePeralatan,
+                        [],
+                        $actor
+                    );
+                    if ($touchesContext) {
+                        $released[] = [
+                            'io_id' => (int) $row->id,
+                            'petugas_sampling' => (string) ($row->petugas_sampling ?? ''),
+                            'batch_ids_removed' => $stale,
+                        ];
+                    }
                 }
             } else {
                 $row->batch_ids = $remaining;
