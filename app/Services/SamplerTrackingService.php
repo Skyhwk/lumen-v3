@@ -3722,61 +3722,220 @@ public function buildTrackingRows($sessions)
         }
     }
 
-    public function createMissingReturn($sessionId, $samplerId, $eventAt, $reason, $actorId, $actorName)
+    public function createMissingActivityEvent($sessionId, $samplerId, string $eventType, $eventAt, $reason, $actorId, $actorName, array $picContacts = [])
     {
-        return DB::transaction(function () use ($sessionId, $samplerId, $eventAt, $reason, $actorId, $actorName) {
+        $allowedTypes = ['departure', 'checkin', 'meet_pic', 'start_sampling', 'checkout', 'return'];
+        if (!in_array($eventType, $allowedTypes, true)) {
+            throw ValidationException::withMessages(['event_type' => ['Jenis event fixing tidak didukung.']]);
+        }
+
+        return DB::transaction(function () use ($sessionId, $samplerId, $eventType, $eventAt, $reason, $actorId, $actorName, $picContacts) {
             $member = SamplerTrackingMember::with('session')
                 ->where('sampler_tracking_session_id', $sessionId)
                 ->where('sampler_id', $samplerId)
-                ->where('is_active', true)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            if (!$member->session || !$member->session->is_active) {
-                throw ValidationException::withMessages(['session_id' => ['Session tracking sudah tidak aktif.']]);
+            if (!$member->session) {
+                throw ValidationException::withMessages(['session_id' => ['Session tracking tidak ditemukan.']]);
             }
 
             $events = SamplerTrackingEvent::where('sampler_tracking_member_id', $member->id)
                 ->lockForUpdate()->get();
-            if ($events->contains('event_type', 'return')) {
-                throw ValidationException::withMessages(['session_id' => ['Event Pulang sudah tercatat untuk sampler ini.']]);
+            $member->setRelation('events', $events);
+            $member->setRelation('session', $member->session);
+
+            if ($events->contains('event_type', $eventType)) {
+                throw ValidationException::withMessages(['event_type' => ['Event tersebut sudah tercatat untuk sampler ini.']]);
             }
 
-            $checkout = $events->where('event_type', 'checkout')->sortByDesc('event_at')->first();
-            if (!$checkout) {
-                throw ValidationException::withMessages(['session_id' => ['Check out harus tercatat sebelum memperbaiki event Pulang.']]);
+            // Berangkat journey: jangan catat ulang kalau perjalanan aktif sudah punya berangkat.
+            if ($eventType === 'departure') {
+                $journeyDeparture = $this->departureForMember($member, $member->session->tanggal_sampling);
+                if ($journeyDeparture) {
+                    throw ValidationException::withMessages([
+                        'event_type' => ['Berangkat journey sudah tercatat (' . $journeyDeparture->event_at . ').'],
+                    ]);
+                }
             }
 
-            $returnAt = Carbon::createFromFormat('Y-m-d H:i:s', $eventAt, 'Asia/Jakarta');
-            if (!$returnAt || $returnAt->lt(Carbon::parse($checkout->event_at, 'Asia/Jakarta'))
-                || $returnAt->gt($this->now())) {
-                throw ValidationException::withMessages(['event_at' => ['Waktu Pulang harus setelah check out dan tidak boleh melebihi waktu sekarang.']]);
+            // Fixing: boleh isi event yang belum ada tanpa wajib prerequisite (termasuk tanpa Berangkat).
+            // Kalau event lain sudah ada, waktu tetap harus konsisten dengan urutan milestone.
+            $eventOrder = ['departure' => 0, 'checkin' => 1, 'meet_pic' => 2, 'start_sampling' => 3, 'checkout' => 4, 'return' => 5];
+            $eventTime = Carbon::createFromFormat('Y-m-d H:i:s', $eventAt, 'Asia/Jakarta');
+            if (!$eventTime || $eventTime->gt($this->now())) {
+                throw ValidationException::withMessages(['event_at' => ['Waktu event tidak valid atau melebihi waktu sekarang.']]);
             }
 
-            $created = SamplerTrackingEvent::create($this->onlyExistingColumns((new SamplerTrackingEvent())->getTable(), [
-                'sampler_tracking_session_id' => $member->sampler_tracking_session_id,
-                'sampler_tracking_member_id' => $member->id,
-                'triggered_by_member_id' => null,
-                'event_type' => 'return',
-                'movement_group' => $member->current_movement_group,
-                'latitude' => null,
-                'longitude' => null,
-                'photo' => null,
-                'photos' => null,
-                'note' => 'Tools Fixing oleh ' . $actorName . ' (ID ' . $actorId . '): ' . trim($reason),
-                'is_auto' => true,
-                'sequence_no' => $this->nextSequence($member->id),
-                'event_at' => $returnAt->toDateTimeString(),
-            ]));
-            SamplerTrackingHistory::append((int) $sessionId, 'activity_corrected', [
-                'event_id' => (int) $created->id, 'event_type' => 'return',
-                'event_at' => $created->event_at, 'actor_id' => $actorId,
-                'actor' => $actorName, 'reason' => trim($reason),
-                'affected' => [['member_id' => (int) $member->id, 'sampler_id' => $member->sampler_id,
-                    'name' => $member->sampler_name]],
-            ]);
-            return $created;
+            foreach ($events as $existing) {
+                if (!isset($eventOrder[$existing->event_type]) || !$existing->event_at) {
+                    continue;
+                }
+                $existingRank = $eventOrder[$existing->event_type];
+                $targetRank = $eventOrder[$eventType];
+                if ($existingRank < $targetRank && $eventAt < $existing->event_at) {
+                    throw ValidationException::withMessages([
+                        'event_at' => ['Waktu event harus setelah ' . $existing->event_type . ' yang sudah tercatat (' . $existing->event_at . ').'],
+                    ]);
+                }
+                if ($existingRank > $targetRank && $eventAt > $existing->event_at) {
+                    throw ValidationException::withMessages([
+                        'event_at' => ['Waktu event harus sebelum ' . $existing->event_type . ' yang sudah tercatat (' . $existing->event_at . ').'],
+                    ]);
+                }
+            }
+
+            $encodedPicContacts = null;
+            if ($eventType === 'meet_pic') {
+                $picPayload = SamplerTrackingPicContacts::requireFilled($picContacts);
+                $encodedPicContacts = json_encode($picPayload, JSON_UNESCAPED_UNICODE);
+            }
+
+            $targets = $this->fixingFanoutMembers($member, $eventType);
+            $note = 'Tools Fixing oleh ' . $actorName . ' (ID ' . $actorId . '): ' . trim($reason);
+            $eventModel = new SamplerTrackingEvent();
+            $createdEvents = [];
+            $primaryEvent = null;
+
+            foreach ($targets as $targetMember) {
+                $isPrimary = (string) $targetMember->id === (string) $member->id;
+                $values = [
+                    'sampler_tracking_session_id' => $targetMember->sampler_tracking_session_id,
+                    'sampler_tracking_member_id' => $targetMember->id,
+                    'triggered_by_member_id' => $isPrimary ? null : $member->id,
+                    'event_type' => $eventType,
+                    'movement_group' => $targetMember->current_movement_group ?: $member->current_movement_group,
+                    'latitude' => null,
+                    'longitude' => null,
+                    'photo' => null,
+                    'photos' => null,
+                    'note' => $note,
+                    'is_auto' => !$isPrimary,
+                    'sequence_no' => $this->nextSequence($targetMember->id),
+                    'event_at' => $eventTime->toDateTimeString(),
+                ];
+                if ($encodedPicContacts !== null) {
+                    $values['pic_contacts'] = $encodedPicContacts;
+                }
+
+                $created = SamplerTrackingEvent::create($this->onlyExistingColumns($eventModel->getTable(), $values));
+                $createdEvents[] = $created;
+                if ($isPrimary) {
+                    $primaryEvent = $created;
+                }
+            }
+
+            if (!$primaryEvent) {
+                throw ValidationException::withMessages(['event_type' => ['Event tersebut sudah tercatat untuk sampler ini.']]);
+            }
+
+            foreach (collect($createdEvents)->groupBy('sampler_tracking_session_id') as $historySessionId => $sessionEvents) {
+                SamplerTrackingHistory::append((int) $historySessionId, 'activity_corrected', [
+                    'event_type' => $eventType,
+                    'event_at' => $eventTime->toDateTimeString(),
+                    'actor_id' => $actorId,
+                    'actor' => $actorName,
+                    'reason' => trim($reason),
+                    'triggered_by' => [
+                        'member_id' => (int) $member->id,
+                        'sampler_id' => $member->sampler_id,
+                        'name' => $member->sampler_name,
+                    ],
+                    'affected' => $sessionEvents->map(function ($event) {
+                        $target = SamplerTrackingMember::find($event->sampler_tracking_member_id);
+                        return [
+                            'event_id' => (int) $event->id,
+                            'member_id' => (int) $event->sampler_tracking_member_id,
+                            'sampler_id' => $target ? $target->sampler_id : null,
+                            'name' => $target ? $target->sampler_name : null,
+                            'automatic' => (bool) $event->is_auto,
+                        ];
+                    })->values()->all(),
+                ]);
+            }
+
+            $primaryEvent->setAttribute('synced_teammates', collect($createdEvents)
+                ->filter(function ($event) use ($member) {
+                    return (string) $event->sampler_tracking_member_id !== (string) $member->id;
+                })
+                ->map(function ($event) {
+                    $target = SamplerTrackingMember::find($event->sampler_tracking_member_id);
+                    return [
+                        'event_id' => (int) $event->id,
+                        'member_id' => (int) $event->sampler_tracking_member_id,
+                        'sampler_id' => $target ? $target->sampler_id : null,
+                        'name' => $target ? $target->sampler_name : null,
+                    ];
+                })
+                ->values()
+                ->all());
+
+            return $primaryEvent;
         }, 5);
+    }
+
+    /**
+     * Rekan tim yang ikut menerima event fixing — sama logika fan-out Apps FDL:
+     * semua member aktif dalam activity/session yang sama, minus yang sudah punya event.
+     * Checkout/Pulang hanya ke rekan dengan durasi yang sama.
+     */
+    protected function fixingFanoutMembers(SamplerTrackingMember $member, string $eventType)
+    {
+        $sessionIds = [(int) $member->sampler_tracking_session_id];
+        $activity = null;
+
+        try {
+            $activities = $this->eventActivities($member);
+            $activity = $activities->first(function ($item) use ($member) {
+                return in_array(
+                    (int) $member->sampler_tracking_session_id,
+                    array_map('intval', $item->activity_session_ids ?? [$item->id]),
+                    true
+                );
+            });
+            if ($activity) {
+                $sessionIds = array_values(array_unique(array_map(
+                    'intval',
+                    $activity->activity_session_ids ?? [$member->sampler_tracking_session_id]
+                )));
+            }
+        } catch (\Throwable $exception) {
+            $activity = null;
+        }
+
+        $ownLogical = $activity ? ($this->sessionMemberForSampler($activity, $member) ?: $member) : $member;
+        $ownDuration = SamplerTrackingActivity::duration($ownLogical);
+
+        $targets = SamplerTrackingMember::whereIn('sampler_tracking_session_id', $sessionIds)
+            ->where('is_active', true)
+            ->lockForUpdate()
+            ->get()
+            ->filter(function ($target) use ($eventType, $activity, $ownDuration) {
+                if ($this->memberHasTrackingEvent($target->id, $eventType)) {
+                    return false;
+                }
+
+                if (!in_array($eventType, ['checkout', 'return'], true)) {
+                    return true;
+                }
+
+                $logical = $activity ? ($this->sessionMemberForSampler($activity, $target) ?: $target) : $target;
+                return SamplerTrackingActivity::duration($logical) === $ownDuration;
+            })
+            ->values();
+
+        if (!$targets->contains(function ($target) use ($member) {
+            return (string) $target->id === (string) $member->id;
+        })) {
+            $targets = $targets->prepend($member)->values();
+        }
+
+        return $targets;
+    }
+
+    public function createMissingReturn($sessionId, $samplerId, $eventAt, $reason, $actorId, $actorName)
+    {
+        return $this->createMissingActivityEvent($sessionId, $samplerId, 'return', $eventAt, $reason, $actorId, $actorName);
     }
 
     public function consumeTeamLockNotice()

@@ -195,31 +195,102 @@ class FixingController extends Controller
         ]);
 
         $sampler = MasterKaryawan::where('is_active', 1)->findOrFail($request->sampler_id);
-        $sessions = \App\Models\SamplerTrackingSession::with(['activeMembers.events'])
+        $tracking = new \App\Services\SamplerTrackingService();
+        $sessions = \App\Models\SamplerTrackingSession::with(['members.events'])
             ->whereDate('tanggal_sampling', $request->tanggal)
-            ->whereHas('activeMembers', function ($query) use ($sampler) {
+            ->whereHas('members', function ($query) use ($sampler) {
                 $query->where('sampler_id', $sampler->id);
             })
             ->orderBy('jam_mulai')
             ->get();
 
-        $data = $sessions->map(function ($session) use ($sampler) {
-            $member = $session->activeMembers->first(function ($item) use ($sampler) {
+        $data = $sessions->map(function ($session) use ($sampler, $tracking, $request) {
+            $member = $session->members->first(function ($item) use ($sampler) {
                 return (int) $item->sampler_id === (int) $sampler->id;
             });
             $events = $member ? $member->events : collect();
             $checkout = $events->where('event_type', 'checkout')->sortByDesc('event_at')->first();
+            $teammates = $session->members
+                ->filter(function ($item) use ($sampler) {
+                    return (bool) $item->is_active && (int) $item->sampler_id !== (int) $sampler->id;
+                })
+                ->map(function ($item) {
+                    return [
+                        'member_id' => (int) $item->id,
+                        'sampler_id' => $item->sampler_id ? (int) $item->sampler_id : null,
+                        'name' => $item->sampler_name,
+                    ];
+                })
+                ->values();
+
+            // Samakan Apps FDL: Berangkat = journey (bisa dari session/hari lain),
+            // Ketemu PIC & Start Sampling = level session (boleh milik rekan).
+            $eventMap = collect(['departure', 'checkin', 'meet_pic', 'start_sampling', 'checkout', 'return'])
+                ->mapWithKeys(function ($type) use ($events) {
+                    $event = $events->where('event_type', $type)->sortBy('event_at')->first();
+                    return [$type => $event ? [
+                        'event_id' => (int) $event->id,
+                        'event_at' => $event->event_at,
+                        'source' => 'member',
+                    ] : null];
+                });
+
+            if ($member && empty($eventMap['departure'])) {
+                $journeyDeparture = $tracking->departureForMember($member, $request->tanggal);
+                if ($journeyDeparture) {
+                    $eventMap['departure'] = [
+                        'event_id' => (int) $journeyDeparture->id,
+                        'event_at' => $journeyDeparture->event_at,
+                        'source' => 'journey',
+                        'session_id' => (int) $journeyDeparture->sampler_tracking_session_id,
+                    ];
+                }
+            }
+
+            if (empty($eventMap['meet_pic'])) {
+                $sessionPic = \App\Models\SamplerTrackingEvent::where('sampler_tracking_session_id', $session->id)
+                    ->where('event_type', 'meet_pic')
+                    ->orderByDesc('id')
+                    ->first();
+                if ($sessionPic) {
+                    $eventMap['meet_pic'] = [
+                        'event_id' => (int) $sessionPic->id,
+                        'event_at' => $sessionPic->event_at,
+                        'source' => 'session',
+                    ];
+                }
+            }
+
+            if (empty($eventMap['start_sampling'])) {
+                $sessionStart = \App\Models\SamplerTrackingEvent::where('sampler_tracking_session_id', $session->id)
+                    ->where('event_type', 'start_sampling')
+                    ->orderByDesc('event_at')
+                    ->orderByDesc('id')
+                    ->first();
+                if ($sessionStart) {
+                    $eventMap['start_sampling'] = [
+                        'event_id' => (int) $sessionStart->id,
+                        'event_at' => $sessionStart->event_at,
+                        'source' => 'session',
+                    ];
+                }
+            }
 
             return [
                 'session_id' => $session->id,
                 'member_id' => $member ? $member->id : null,
+                'sampler_id' => (int) $sampler->id,
+                'sampler_name' => $sampler->nama_lengkap,
                 'nama_perusahaan' => $session->nama_perusahaan,
                 'no_order' => $session->no_order,
                 'tanggal_sampling' => $session->tanggal_sampling,
+                'session_active' => (bool) $session->is_active,
+                'member_active' => (bool) ($member->is_active ?? false),
                 'checkout_at' => $checkout ? $checkout->event_at : null,
                 'return_at' => $events->firstWhere('event_type', 'return')->event_at ?? null,
-                'can_fix' => (bool) ($session->is_active && $member && $checkout
-                    && !$events->contains('event_type', 'return')),
+                'teammates' => $teammates,
+                'events' => $eventMap,
+                'can_fix' => (bool) ($session->is_active && $member),
             ];
         })->values();
 
@@ -249,6 +320,53 @@ class FixingController extends Controller
             'success' => true,
             'message' => 'Event Pulang tanpa foto berhasil dicatat.',
             'data' => ['event_id' => $event->id, 'event_at' => $event->event_at, 'note' => $event->note],
+        ]);
+    }
+
+    public function createMissingTrackingSamplerEvent(Request $request)
+    {
+        if (!$this->user_id) abort(403, 'Akses tidak diizinkan.');
+        $this->validate($request, [
+            'session_id' => 'required|integer|min:1',
+            'sampler_id' => 'required|integer|min:1',
+            'event_type' => 'required|in:departure,checkin,meet_pic,start_sampling,checkout,return',
+            'event_at' => 'required|date_format:Y-m-d H:i:s',
+            'note' => 'required|string|max:1000',
+            'pic_contacts' => 'required_if:event_type,meet_pic|array',
+            'pic_contacts.*.nama' => 'required_if:event_type,meet_pic|string|max:150',
+            'pic_contacts.*.jabatan' => 'required_if:event_type,meet_pic|string|max:150',
+            'pic_contacts.*.telepon' => 'nullable|string|max:30',
+        ]);
+
+        $event = (new \App\Services\SamplerTrackingService())->createMissingActivityEvent(
+            $request->session_id,
+            $request->sampler_id,
+            $request->event_type,
+            $request->event_at,
+            $request->note,
+            $this->user_id,
+            $this->karyawan ?: 'Programmer',
+            $request->input('pic_contacts', [])
+        );
+
+        $synced = $event->synced_teammates ?? [];
+        $syncedCount = count($synced);
+        $message = 'Event activity berhasil dicatat melalui fixing.';
+        if ($syncedCount > 0) {
+            $names = collect($synced)->pluck('name')->filter()->implode(', ');
+            $message .= ' Juga tercatat otomatis untuk rekan tim: ' . $names . '.';
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => $message,
+            'data' => [
+                'event_id' => $event->id,
+                'event_type' => $event->event_type,
+                'event_at' => $event->event_at,
+                'note' => $event->note,
+                'synced_teammates' => $synced,
+            ],
         ]);
     }
 
