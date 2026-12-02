@@ -34,24 +34,28 @@ class VerifikasiBotolController extends Controller
         $filterDate = Carbon::parse($request->input('date', Carbon::today()->format('Y-m-d')))
             ->format('Y-m-d');
 
-        // Subquery: tanggal sampling paling awal + durasi jadwal di tanggal tersebut.
-        // Durasi Mapping (SamplingPlan): 0=Sesaat, 1=8 Jam, 2=1x24, 3=2x24, ...
-        // Rentang tampil: start .. start + GREATEST(0, durasi - 1) hari.
+        $this->ensureLabelLogTable();
+
+        // Day-scoped: hanya sampel yang waktu_sampling (MIN tanggal_sampling + jam_mulai) jatuh di tanggal filter.
+        // Hindari scan full order_detail + correlated MIN di setiap baris.
         $samplingMeta = DB::table('order_detail as od')
-            ->leftJoin('jadwal as j', function ($join) {
+            ->leftJoin('jadwal as j', function ($join) use ($filterDate) {
                 $join->on('j.no_quotation', '=', 'od.no_quotation')
                     ->where('j.is_active', true)
-                    ->whereRaw('DATE(j.tanggal) = DATE(od.tanggal_sampling)');
+                    ->whereRaw('DATE(j.tanggal) = ?', [$filterDate]);
             })
             ->where('od.is_active', true)
             ->whereNotNull('od.tanggal_sampling')
-            ->whereRaw('DATE(od.tanggal_sampling) = (
-                SELECT MIN(DATE(od2.tanggal_sampling))
-                FROM order_detail od2
-                WHERE od2.no_sampel = od.no_sampel
-                  AND od2.is_active = 1
-                  AND od2.tanggal_sampling IS NOT NULL
-            )')
+            ->whereRaw('DATE(od.tanggal_sampling) = ?', [$filterDate])
+            // pastikan tanggal ini = tanggal sampling paling awal (sumber waktu_sampling)
+            ->whereNotExists(function ($q) use ($filterDate) {
+                $q->select(DB::raw(1))
+                    ->from('order_detail as od2')
+                    ->whereColumn('od2.no_sampel', 'od.no_sampel')
+                    ->where('od2.is_active', true)
+                    ->whereNotNull('od2.tanggal_sampling')
+                    ->whereRaw('DATE(od2.tanggal_sampling) < ?', [$filterDate]);
+            })
             ->groupBy('od.no_sampel')
             ->select([
                 'od.no_sampel',
@@ -60,49 +64,37 @@ class VerifikasiBotolController extends Controller
                 DB::raw('MIN(j.jam_mulai) as jam_mulai'),
             ]);
 
+        // Aggregate label stats sekali (bukan N correlated subquery / JSON_CONTAINS)
+        $labelStats = DB::table('log_label_botol_tc')
+            ->select([
+                'no_sampel',
+                DB::raw("SUM(CASE WHEN aksi = 'generate' THEN 1 ELSE 0 END) as count_generate"),
+                DB::raw("SUM(CASE WHEN aksi = 'print' THEN 1 ELSE 0 END) as count_print"),
+                DB::raw("SUM(CASE WHEN aksi = 'download' THEN 1 ELSE 0 END) as count_download"),
+                DB::raw("MAX(CASE WHEN aksi = 'generate' AND filename IS NOT NULL AND filename != '' THEN 1 ELSE 0 END) as has_label_generated"),
+                DB::raw("MAX(CASE WHEN aksi IN ('generate', 'print') THEN 1 ELSE 0 END) as label_tercetak"),
+            ])
+            ->groupBy('no_sampel');
+
         $waktuSamplingSql = "CONCAT(sm.tanggal_sampling, ' ', TIME_FORMAT(COALESCE(sm.jam_mulai, '00:00:00'), '%H:%i:%s'))";
         $durasiMenitSql = "TIMESTAMPDIFF(MINUTE, {$waktuSamplingSql}, scan_sampel_tc.created_at)";
-        $this->ensureLabelLogTable();
-        $labelGeneratedSql = "(
-            SELECT CASE WHEN EXISTS (
-                SELECT 1 FROM log_label_botol_tc l
-                WHERE l.no_sampel = scan_sampel_tc.no_sampel
-                  AND l.aksi = 'generate'
-                  AND l.filename IS NOT NULL
-                  AND l.filename != ''
-            ) THEN 1 ELSE 0 END
-        )";
-        $countGenerateSql = "(
-            SELECT COUNT(*) FROM log_label_botol_tc l
-            WHERE l.no_sampel = scan_sampel_tc.no_sampel AND l.aksi = 'generate'
-        )";
-        $countPrintSql = "(
-            SELECT COUNT(*) FROM log_label_botol_tc l
-            WHERE l.no_sampel = scan_sampel_tc.no_sampel AND l.aksi = 'print'
-        )";
-        $countDownloadSql = "(
-            SELECT COUNT(*) FROM log_label_botol_tc l
-            WHERE l.no_sampel = scan_sampel_tc.no_sampel AND l.aksi = 'download'
-        )";
-        $labelTercetakSql = "(
-            SELECT CASE
-                WHEN EXISTS (
-                    SELECT 1 FROM log_label_botol_tc l
-                    WHERE l.no_sampel = scan_sampel_tc.no_sampel
-                      AND l.aksi IN ('generate', 'print')
-                ) THEN 1
-                ELSE COALESCE((
-                    SELECT MAX(p.is_printed_label)
-                    FROM persiapan_sampel_header p
-                    WHERE p.is_active = 1
-                      AND JSON_CONTAINS(p.no_sampel, JSON_QUOTE(scan_sampel_tc.no_sampel))
-                ), 0)
-            END
-        )";
+        $labelTercetakSql = 'COALESCE(ls.label_tercetak, 0)';
+        $labelGeneratedSql = 'COALESCE(ls.has_label_generated, 0)';
+        $countGenerateSql = 'COALESCE(ls.count_generate, 0)';
+        $countPrintSql = 'COALESCE(ls.count_print, 0)';
+        $countDownloadSql = 'COALESCE(ls.count_download, 0)';
 
         $data = ScanSampelTc::query()
             ->select([
-                'scan_sampel_tc.*',
+                'scan_sampel_tc.id',
+                'scan_sampel_tc.no_sampel',
+                'scan_sampel_tc.kategori',
+                'scan_sampel_tc.status',
+                'scan_sampel_tc.keterangan',
+                'scan_sampel_tc.filename',
+                'scan_sampel_tc.data_detail',
+                'scan_sampel_tc.created_by',
+                'scan_sampel_tc.created_at',
                 'sm.tanggal_sampling',
                 'sm.durasi',
                 'sm.jam_mulai',
@@ -114,14 +106,12 @@ class VerifikasiBotolController extends Controller
                 DB::raw("{$countPrintSql} as count_print"),
                 DB::raw("{$countDownloadSql} as count_download"),
             ])
-            ->leftJoinSub($samplingMeta, 'sm', function ($join) {
+            ->joinSub($samplingMeta, 'sm', function ($join) {
                 $join->on('sm.no_sampel', '=', 'scan_sampel_tc.no_sampel');
             })
-            ->whereNotNull('sm.tanggal_sampling')
-            ->whereRaw(
-                "DATE(?) BETWEEN sm.tanggal_sampling AND DATE_ADD(sm.tanggal_sampling, INTERVAL GREATEST(0, CAST(sm.durasi AS SIGNED) - 1) DAY)",
-                [$filterDate]
-            );
+            ->leftJoinSub($labelStats, 'ls', function ($join) {
+                $join->on('ls.no_sampel', '=', 'scan_sampel_tc.no_sampel');
+            });
 
         return Datatables::of($data)
             ->orderColumn('id', 'scan_sampel_tc.id $1')
@@ -182,9 +172,7 @@ class VerifikasiBotolController extends Controller
                 }
                 if (is_numeric($keyword)) {
                     $query->whereRaw("{$durasiMenitSql} = ?", [(int) $keyword]);
-                    return;
                 }
-                // allow searching formatted text fragments via cast minutes (skip non-numeric text)
             })
             ->filterColumn('label_tercetak', function ($query, $keyword) use ($labelTercetakSql) {
                 $keyword = strtolower(trim((string) $keyword));
@@ -194,7 +182,7 @@ class VerifikasiBotolController extends Controller
                 if (in_array($keyword, ['1', 'ya', 'yes', 'sudah', 'printed', 'tercetak'], true)) {
                     $query->whereRaw("{$labelTercetakSql} = 1");
                 } elseif (in_array($keyword, ['0', 'tidak', 'no', 'belum'], true)) {
-                    $query->whereRaw("COALESCE({$labelTercetakSql}, 0) = 0");
+                    $query->whereRaw("{$labelTercetakSql} = 0");
                 }
             })
             ->make(true);
