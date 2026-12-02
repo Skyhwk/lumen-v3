@@ -323,6 +323,7 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 				], 404);
 			}
 
+			$keterangan = $request->jenis_koreksi ?? [];
 			// logic koreksi o2
             if($faktor_koreksi > 0) {
                 $satuan = $request->filled('satuan')
@@ -359,7 +360,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
                         ->where('id_kategori', 5)
                         ->where('is_active', true)
                         ->value('id');
-                $keterangan = $request->jenis_koreksi ?? [];
                 $keterangan[] = 'Angka koreksi ' . $faktor_koreksi . '%';
                 $wsValue->input_koreksi = $faktor_koreksi;
                 $wsValue->nil_koreksi = $this->formatHasilKoreksiO2WithMdl(
