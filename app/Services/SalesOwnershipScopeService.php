@@ -187,8 +187,7 @@ class SalesOwnershipScopeService
 
         while ($queue) {
             $current = array_shift($queue);
-            $children = MasterKaryawan::where('is_active', true)
-                ->where(function ($q) use ($current) {
+            $children = MasterKaryawan::where(function ($q) use ($current) {
                     $q->whereJsonContains('atasan_langsung', (string) $current)
                         ->orWhereJsonContains('atasan_langsung', $current);
                 })

@@ -108,4 +108,82 @@ class HelperSatuan
 
         // return $satuanIndexMap[$satuan] ?? null;
     }
+
+    public static function udaraColumns()
+    {
+        $rows = TemplateSatuan::where('kategori', 'udara')
+            ->where('is_active', true)
+            ->orderBy('column_number')
+            ->orderBy('id')
+            ->get(['column_number', 'satuan']);
+
+        $grouped = [];
+        foreach ($rows as $row) {
+            $grouped[(int) $row->column_number][] = $row->satuan;
+        }
+
+        ksort($grouped);
+
+        $columns = [];
+        foreach ($grouped as $i => $units) {
+            if ($i === 0) {
+                continue;
+            }
+
+            $columns[] = [
+                'name' => 'hasil' . $i,
+                'unit' => self::displayUnit($units),
+            ];
+        }
+
+        return $columns;
+    }
+
+    public static function emisiColumns()
+    {
+        $rows = TemplateSatuan::where('kategori', 'emisi')
+            ->where('is_active', true)
+            ->orderBy('column_number')
+            ->orderBy('id')
+            ->get(['column_number', 'satuan']);
+
+        $grouped = [];
+        foreach ($rows as $row) {
+            $grouped[(int) $row->column_number][] = $row->satuan;
+        }
+
+        ksort($grouped);
+
+        $columns = [];
+        foreach ($grouped as $i => $units) {
+            $columns[] = [
+                'name' => $i === 0 ? 'C' : 'C' . $i,
+                'unit' => self::displayUnit($units),
+            ];
+        }
+
+        return $columns;
+    }
+
+    private static function displayUnit(array $units)
+    {
+        $selected = $units[0];
+        $best = -1;
+
+        foreach ($units as $unit) {
+            $score = 0;
+            if (preg_match('/[³μµ°]/u', $unit)) {
+                $score += 2;
+            }
+            if (str_contains($unit, 'Nm')) {
+                $score += 1;
+            }
+            if ($score > $best) {
+                $best = $score;
+                $selected = $unit;
+            }
+        }
+
+        return $selected;
+    }
 }

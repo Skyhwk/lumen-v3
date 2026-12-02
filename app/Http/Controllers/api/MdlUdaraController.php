@@ -8,6 +8,7 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Yajra\DataTables\Facades\DataTables;
 
+use App\Helpers\HelperSatuan;
 use App\Models\MdlUdara;
 use App\Models\Parameter;
 
@@ -27,6 +28,11 @@ class MdlUdaraController extends Controller
         $parameters = Parameter::where(['id_kategori' => 4, 'is_active' => true])->orderBy('nama_lab')->get(['id', 'nama_lab']);
 
         return response()->json($parameters);
+    }
+
+    public function fetchColumns()
+    {
+        return response()->json(HelperSatuan::udaraColumns());
     }
 
     public function save(Request $request)
@@ -52,7 +58,10 @@ class MdlUdaraController extends Controller
         }
 
         $mdlUdara->parameter_id = $request->parameter_id;
-        for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) $mdlUdara->{'hasil' . $i} = $request->{'hasil' . $i};
+        foreach (HelperSatuan::udaraColumns() as $column) {
+            $name = $column['name'];
+            $mdlUdara->{$name} = $request->{$name};
+        }
 
         $mdlUdara->save();
 

@@ -48,7 +48,7 @@ class DirectHCHO8Jmgm3 {
         // POTONG (BUKAN ROUND) 
         $c2  = $this->cutDecimal($c2_raw, 4);
         $c1  = $this->cutDecimal($c1_raw, 4);
-        $c3  = $this->cutDecimal($c3_raw, 6);
+        $c3  = $this->cutDecimal($c3_raw, 3);
         $c4  = $this->cutDecimal($c4_raw, 4);
         $c17 = $this->cutDecimal($c17_raw, 4);
         $c16 = $this->cutDecimal($c16_raw, 4);

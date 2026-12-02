@@ -89,8 +89,8 @@ class MedanMagnetPowerDensity
         // Menjumlahkan hasil
         $total_nillistrik = $nillistrik_3_ + $nillistrik_30_ + $nillistrik_100_;
 
-        // Menghitung rata-rata
-        $rata_rata_nillistrik = number_format($total_nillistrik / 3, 4, '.', '');
+        // Rata-rata medan listrik (numeric dulu untuk hitungan Watt)
+        $rata_rata_nillistrik_raw = $total_nillistrik / 3;
 
         // RATA_RATA FREKUENSI
 
@@ -106,14 +106,15 @@ class MedanMagnetPowerDensity
         // Menampilkan hasil
 
         // Menghitung Hasil Watt
-        $HasilWatt = $rata_rata_nillistrik * $medanMagnitAm;
+        $HasilWatt = $rata_rata_nillistrik_raw * $medanMagnitAm;
 
         // Pastikan hasil akhir tidak dibulatkan
         $hasilmWat = $HasilWatt / 10;
 
-        $formattedHasilmWat = number_format($hasilmWat, 4 , '.', '');
-        $formattedHasilWat = number_format($HasilWatt, 4 , '.', '');
-        $formattedHasilmagnet = number_format($medanMagnitAm, 4 , '.', '');
+        $formattedHasilmWat = $this->formatOrMdl($hasilmWat, 0.0008);
+        $formattedHasilWat = $this->formatOrMdl($HasilWatt, ''); // null
+        $formattedHasilmagnet = $this->formatOrMdl($medanMagnitAm, 0.0079);
+        $rata_rata_nillistrik = $this->formatOrMdl($rata_rata_nillistrik_raw, 1, 2);
 
         $Hasilnab = [];
         if($waktu_pemaparan <= 6){
@@ -130,12 +131,31 @@ class MedanMagnetPowerDensity
                 "rata_listrik" => $rata_rata_nillistrik,
                 "rata_frekuensi" => $rata_rata_nilfrekuensi,
             ],
+            'hasil_asli' =>[
+                "medan_magnet_am" => number_format($medanMagnitAm, 4, '.', ''), 
+                "hasil_watt" => number_format($HasilWatt, 4, '.', ''), 
+                "hasil_mwatt" => number_format($hasilmWat, 4, '.', ''),
+                "rata_magnet" => number_format($rataRataMagnet, 4, '.', ''),
+                "rata_listrik" => number_format($rata_rata_nillistrik_raw, 2, '.', ''),
+                "rata_frekuensi" => number_format($rata_rata_nilfrekuensi, 4, '.', ''),
+            ],
             'nab' => [
                 "nab_power_density" => $Hasilnab["nab_power_density"] ?? null,
                 "nab_medan_magnet"  => $Hasilnab["nab_medan_magnet"] ?? null,
                 "nab_medan_listrik" => $Hasilnab["nab_medan_listrik"] ?? null,
             ]
         ];
+    }
+
+    private function formatOrMdl($value, $mdl, int $decimals = 4)
+    {
+        if ($mdl !== null && $mdl !== '' && is_numeric($value) && is_numeric($mdl)) {
+            if ((float) $value < (float) $mdl) {
+                return '<' . $mdl;
+            }
+        }
+
+        return number_format($value, $decimals, '.', '');
     }
 
     private function hitungNAB($hz)
