@@ -24,7 +24,7 @@ class WsFinalEmisiEmisiSumberTidakBergerakController extends Controller
 
     public function index(Request $request)
     {
-        $data = OrderDetail::with(['dataLapanganEmisiKendaraan', 'dataLapanganEmisiCerobong'])->where('is_active', $request->is_active)
+        $data = OrderDetail::with(['dataLapanganEmisiCerobong'])->where('is_active', $request->is_active)
             ->where('kategori_2', '5-Emisi')
             ->where('kategori_3', '34-Emisi Sumber Tidak Bergerak')
         	->where('parameter', 'not like', '%Iso-%')
