@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
 use App\Services\ApproveAnalystService;
+use App\Services\WorksheetKodeAnalisaService;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 
@@ -15,20 +16,11 @@ class MikrobiologiController extends Controller
 
     public function index(Request $request)
     {
-        $data = Colorimetri::with('ws_value', 'order_detail')
-            ->where('colorimetri.is_approved', $request->approve)
-            ->where('colorimetri.is_active', true)
-            ->where('colorimetri.is_total', false)
-            ->where('colorimetri.template_stp', $request->template_stp)
-            ->select('colorimetri.*')
-             ->orderByRaw("
-                CASE 
-                    WHEN colorimetri.tanggal_terima IS NULL THEN 1
-                    ELSE 0
-                END,
-                colorimetri.tanggal_terima DESC
-            ");
-        return Datatables::of($data)
+        $data = WorksheetKodeAnalisaService::listingQuery($request);
+        return WorksheetKodeAnalisaService::enrichJsonResponse(Datatables::of($data)
+            ->order(function ($query) use ($request) {
+                WorksheetKodeAnalisaService::applyListingOrder($query, $request);
+            })
             ->addColumn('hasil', function ($row) {
                 $hasil = optional($row->ws_value)->hasil ?? null;
 
@@ -86,6 +78,11 @@ class MikrobiologiController extends Controller
                             $columnName = $column['name'] ?: $column['data'];
                             $searchValue = $column['search']['value'];
 
+                            if ($columnName === 'kode_analisa') {
+                                WorksheetKodeAnalisaService::filter($query, $searchValue);
+                                continue;
+                            }
+
                             // HANYA BOLEH FILTER KOLOM colorimetri
                             if (in_array($columnName, [
                                 'no_sampel',
@@ -105,7 +102,11 @@ class MikrobiologiController extends Controller
                     }
                 }
             })
-            ->make(true);
+            ->filterColumn('kode_analisa', function ($query, $keyword) {
+                WorksheetKodeAnalisaService::filter($query, $keyword);
+            })
+            ->with('not_approved_count', WorksheetKodeAnalisaService::notApprovedCount($request->template_stp))
+            ->make(true));
     }
 
     public function approveData(Request $request)
@@ -129,6 +130,7 @@ class MikrobiologiController extends Controller
                 ->menu('Analysis');
 
             DB::commit();
+            WorksheetKodeAnalisaService::forgetNotApprovedCount($data->template_stp);
 
             return response()->json([
                 'status' => true,
@@ -162,6 +164,7 @@ class MikrobiologiController extends Controller
             }
 
             DB::commit();
+            WorksheetKodeAnalisaService::forgetNotApprovedCount($data->template_stp);
 
             return response()->json([
                 'status' => true,
