@@ -53,6 +53,7 @@ use App\Models\LhpsSwabTesHeader;
 use App\Models\LhpUdaraPsikologiHeader;
 use App\Models\NewRecruitment;
 use App\Models\SalaryAdjustmentRequest;
+use App\Models\SuratTeguranDisipliner;
 use App\Services\SalaryAdjustmentEmailService;
 use App\Services\SalaryAdjustmentWorkflowService;
 use App\Services\SalaryAdjustmentLogService;
@@ -70,6 +71,9 @@ use App\Services\SendEmail;
 use App\Services\GenerateFeeSampling;
 use App\Services\DisiplinerPdfFixingService;
 use App\Services\FdlBasTimingExportService;
+use App\Services\GenerateQrDocumentSuratTeguran;
+use App\Services\SuratTeguranDocumentService;
+use App\Support\QrDocumentsStorage;
 use App\Services\RenderInvoice;
 use App\Services\RenderInvoiceTitik;
 use App\Services\RenderJadwalKontrakCopy;
@@ -84,7 +88,10 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
+use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
@@ -4760,5 +4767,445 @@ class FixingController extends Controller
                 'message' => $ex->getMessage(),
             ], 422);
         }
+    }
+
+    /**
+     * Import historis Surat Teguran dari Excel (fixing tools).
+     * Kolom: NIK, Nama, Nomor Surat, Tanggal Surat, Tanggal Pemberian, Kategori, Penjelasan, Keterangan ST, Status Dokumen.
+     * dry_run=1 → preview saja; dry_run=0 → insert.
+     */
+    public function importSuratTeguranExcel(Request $request)
+    {
+        $dryRun = filter_var($request->input('dry_run', true), FILTER_VALIDATE_BOOLEAN);
+
+        $file = $request->file('file_input');
+        if (!$file) {
+            return response()->json([
+                'success' => false,
+                'message' => 'File Excel wajib diupload.',
+            ], 422);
+        }
+
+        $ext = strtolower($file->getClientOriginalExtension());
+        if (!in_array($ext, ['xlsx', 'xls'], true)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Format file harus .xlsx atau .xls.',
+            ], 422);
+        }
+
+        try {
+            $spreadsheet = IOFactory::load($file->getRealPath());
+            $sheet = $spreadsheet->getActiveSheet();
+            $rows = $sheet->toArray(null, true, true, true);
+
+            if (count($rows) < 2) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Excel kosong / tidak ada data.',
+                ], 422);
+            }
+
+            $headerMap = $this->mapSuratTeguranExcelHeaders(array_shift($rows));
+            $requiredHeaders = ['nik', 'nomor_surat', 'uraian'];
+            foreach ($requiredHeaders as $key) {
+                if (!isset($headerMap[$key])) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Header Excel tidak lengkap. Wajib ada kolom NIK, Nomor Surat, dan Keterangan ST.',
+                        'detected_headers' => $headerMap,
+                    ], 422);
+                }
+            }
+
+            $summary = [
+                'dry_run' => $dryRun,
+                'total_rows' => 0,
+                'ready' => 0,
+                'inserted' => 0,
+                'documents_generated' => 0,
+                'document_failed' => 0,
+                'skipped_not_rilis' => 0,
+                'skipped_duplicate' => 0,
+                'skipped_invalid' => 0,
+                'errors' => [],
+                'preview' => [],
+            ];
+
+            $seenNomor = [];
+            $actor = (string) ($this->karyawan ?: 'Fixing Import');
+            $now = Carbon::now('Asia/Jakarta');
+            $signer = $this->resolveImportSuratTeguranSigner();
+            $qrService = app(GenerateQrDocumentSuratTeguran::class);
+            $documentService = app(SuratTeguranDocumentService::class);
+
+            if (!$dryRun) {
+                DB::beginTransaction();
+            }
+
+            foreach ($rows as $index => $row) {
+                $excelRow = $index + 2; // header di baris 1
+                $nik = $this->excelCell($row, $headerMap['nik'] ?? null);
+                $nama = $this->excelCell($row, $headerMap['nama'] ?? null);
+                $nomor = $this->excelCell($row, $headerMap['nomor_surat'] ?? null);
+                $statusDok = $this->excelCell($row, $headerMap['status'] ?? null);
+                $kategori = $this->excelCell($row, $headerMap['kategori'] ?? null);
+                $penjelasan = $this->excelCell($row, $headerMap['penjelasan'] ?? null);
+                $uraian = $this->excelCell($row, $headerMap['uraian'] ?? null);
+                $tglSuratRaw = $row[$headerMap['tanggal_surat'] ?? ''] ?? null;
+                $tglBeriRaw = $row[$headerMap['tanggal_pemberian'] ?? ''] ?? null;
+
+                // skip baris kosong total
+                if ($nik === '' && $nama === '' && $nomor === '' && $uraian === '') {
+                    continue;
+                }
+
+                $summary['total_rows']++;
+
+                // Hanya ambil baris yang status dokumennya RILIS.
+                if (!$this->isSuratTeguranStatusRilis($statusDok)) {
+                    $summary['skipped_not_rilis']++;
+                    continue;
+                }
+
+                $perihal = $penjelasan !== '' ? $penjelasan : $kategori;
+                $perihal = mb_substr($perihal, 0, 255);
+                $tanggalTerbit = $this->parseExcelDateFlexible($tglSuratRaw);
+                $tanggalKejadian = $this->parseExcelDateFlexible($tglBeriRaw) ?: $tanggalTerbit;
+                $status = SuratTeguranDisipliner::STATUS_ISSUED;
+
+                $rowError = null;
+                if ($nomor === '') {
+                    $rowError = 'Nomor surat kosong';
+                } elseif ($nik === '') {
+                    $rowError = 'NIK kosong';
+                } elseif ($perihal === '') {
+                    $rowError = 'Perihal kosong (Kategori/Penjelasan)';
+                } elseif ($uraian === '') {
+                    $rowError = 'Uraian pelanggaran kosong (Keterangan ST)';
+                } elseif (!$tanggalTerbit) {
+                    $rowError = 'Tanggal surat tidak valid';
+                }
+
+                $karyawan = null;
+                if ($rowError === null) {
+                    $karyawan = MasterKaryawan::query()
+                        ->where('nik_karyawan', $nik)
+                        ->first(['id', 'nik_karyawan', 'nama_lengkap']);
+
+                    if (!$karyawan && $nama !== '') {
+                        $karyawan = MasterKaryawan::query()
+                            ->whereRaw('LOWER(nama_lengkap) = ?', [mb_strtolower($nama)])
+                            ->first(['id', 'nik_karyawan', 'nama_lengkap']);
+                    }
+
+                    if (!$karyawan) {
+                        $rowError = "Karyawan tidak ditemukan (NIK: {$nik}" . ($nama !== '' ? ", Nama: {$nama}" : '') . ')';
+                    }
+                }
+
+                if ($rowError === null) {
+                    if (isset($seenNomor[$nomor])) {
+                        $rowError = "Nomor surat duplikat di Excel (baris {$seenNomor[$nomor]})";
+                    } else {
+                        $seenNomor[$nomor] = $excelRow;
+                    }
+                }
+
+                if ($rowError === null) {
+                    $exists = SuratTeguranDisipliner::query()
+                        ->where('is_active', true)
+                        ->where('nomor_surat', $nomor)
+                        ->exists();
+                    if ($exists) {
+                        $summary['skipped_duplicate']++;
+                        $summary['errors'][] = [
+                            'row' => $excelRow,
+                            'nomor_surat' => $nomor,
+                            'nik' => $nik,
+                            'reason' => 'Nomor surat sudah ada di database',
+                            'action' => 'skip_duplicate',
+                        ];
+                        continue;
+                    }
+                }
+
+                if ($rowError !== null) {
+                    $summary['skipped_invalid']++;
+                    $summary['errors'][] = [
+                        'row' => $excelRow,
+                        'nomor_surat' => $nomor,
+                        'nik' => $nik,
+                        'nama' => $nama,
+                        'reason' => $rowError,
+                        'action' => 'skip_invalid',
+                    ];
+                    continue;
+                }
+
+                $urutan = 0;
+                if (preg_match('/(\d{1,6})$/', $nomor, $m)) {
+                    $urutan = (int) $m[1];
+                }
+                $tahunNomor = (int) substr($tanggalTerbit, 0, 4);
+
+                $payload = [
+                    'karyawan_id' => (int) $karyawan->id,
+                    'nik' => $karyawan->nik_karyawan,
+                    'nama_karyawan' => $karyawan->nama_lengkap,
+                    'nomor_surat' => $nomor,
+                    'tahun_nomor' => $tahunNomor,
+                    'urutan_nomor' => $urutan,
+                    'perihal' => $perihal,
+                    'tanggal_terbit' => $tanggalTerbit,
+                    'tanggal_kejadian' => $tanggalKejadian,
+                    'uraian_pelanggaran' => $uraian,
+                    'status' => $status,
+                ];
+
+                if (count($summary['preview']) < 20) {
+                    $summary['preview'][] = array_merge($payload, ['row' => $excelRow]);
+                }
+
+                $summary['ready']++;
+
+                if (!$dryRun) {
+                    $isIssued = $payload['status'] === SuratTeguranDisipliner::STATUS_ISSUED;
+
+                    $letter = new SuratTeguranDisipliner();
+                    $letter->timestamps = false;
+                    $letter->fill([
+                        'karyawan_id' => $payload['karyawan_id'],
+                        'nomor_surat' => $payload['nomor_surat'],
+                        'tahun_nomor' => $payload['tahun_nomor'],
+                        'urutan_nomor' => $payload['urutan_nomor'],
+                        'perihal' => $payload['perihal'],
+                        'tanggal_terbit' => $payload['tanggal_terbit'],
+                        'tanggal_kejadian' => $payload['tanggal_kejadian'],
+                        'uraian_pelanggaran' => $payload['uraian_pelanggaran'],
+                        'status' => $payload['status'],
+                        'created_by' => $actor,
+                        'published_by' => $isIssued ? $actor : null,
+                        'nama_penandatangan' => $isIssued ? ($signer['nama'] ?: null) : null,
+                        'jabatan_penandatangan' => $isIssued ? ($signer['jabatan'] ?: null) : null,
+                        'is_active' => true,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                    $letter->save();
+                    $letter->timestamps = true;
+                    $summary['inserted']++;
+
+                    try {
+                        $detail = $this->findSuratTeguranDetailRow((int) $letter->id);
+                        if ($detail === null) {
+                            throw new \RuntimeException('Detail surat teguran tidak ditemukan setelah insert.');
+                        }
+
+                        // QR wajib untuk dokumen terbit; draft tetap boleh tanpa QR.
+                        if ($isIssued) {
+                            $qrFile = $qrService->sync($letter, $detail, $actor);
+                            if (!is_file(QrDocumentsStorage::svgPath($qrFile))) {
+                                throw new \RuntimeException('QR tidak tersimpan: ' . $qrFile);
+                            }
+                            $letter->file_qr = $qrFile;
+                            $letter->timestamps = false;
+                            $letter->save();
+                            $letter->timestamps = true;
+                            $letter->refresh();
+                            $detail = $this->findSuratTeguranDetailRow((int) $letter->id) ?: $detail;
+                        }
+
+                        $documentService->generateAndStorePdf($letter, $detail);
+                        $summary['documents_generated']++;
+                    } catch (\Throwable $docEx) {
+                        $summary['document_failed']++;
+                        $summary['errors'][] = [
+                            'row' => $excelRow,
+                            'nomor_surat' => $nomor,
+                            'nik' => $nik,
+                            'reason' => 'Data tersimpan, dokumen gagal digenerate: ' . $docEx->getMessage(),
+                            'action' => 'document_failed',
+                        ];
+                    }
+                }
+            }
+
+            if (!$dryRun) {
+                DB::commit();
+            }
+
+            Log::info('Fixing: import surat teguran excel', [
+                'dry_run' => $dryRun,
+                'actor' => $actor,
+                'actor_id' => (int) $this->user_id,
+                'ready' => $summary['ready'],
+                'inserted' => $summary['inserted'],
+                'documents_generated' => $summary['documents_generated'],
+                'document_failed' => $summary['document_failed'],
+                'skipped_not_rilis' => $summary['skipped_not_rilis'],
+                'skipped_duplicate' => $summary['skipped_duplicate'],
+                'skipped_invalid' => $summary['skipped_invalid'],
+            ]);
+
+            return response()->json([
+                'success' => true,
+                'message' => $dryRun
+                    ? 'Preview import Surat Teguran siap. Cek ringkasan sebelum eksekusi.'
+                    : 'Import Surat Teguran selesai. Dokumen digenerate: ' . $summary['documents_generated']
+                        . ($summary['document_failed'] > 0 ? ', gagal: ' . $summary['document_failed'] : ''),
+                'data' => $summary,
+            ], 200);
+        } catch (\Throwable $ex) {
+            if (!$dryRun && DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
+
+            return response()->json([
+                'success' => false,
+                'message' => $ex->getMessage(),
+            ], 422);
+        }
+    }
+
+    private function mapSuratTeguranExcelHeaders(array $headerRow): array
+    {
+        $aliases = [
+            'nik' => ['nik'],
+            'nama' => ['nama karyawan', 'nama', 'karyawan'],
+            'nomor_surat' => ['nomor surat', 'no surat', 'no. surat'],
+            'tanggal_surat' => ['tanggal surat', 'tgl surat'],
+            'tanggal_pemberian' => ['tanggal pemberian', 'tgl pemberian'],
+            'kategori' => ['kategori'],
+            'penjelasan' => ['penjelasan'],
+            'uraian' => ['keterangan st', 'keterangan', 'uraian', 'uraian pelanggaran'],
+            'status' => ['status dokumen', 'status'],
+        ];
+
+        $map = [];
+        foreach ($headerRow as $col => $label) {
+            $normalized = $this->normalizeExcelHeader((string) $label);
+            if ($normalized === '') {
+                continue;
+            }
+            foreach ($aliases as $key => $names) {
+                if (isset($map[$key])) {
+                    continue;
+                }
+                if (in_array($normalized, $names, true)) {
+                    $map[$key] = $col;
+                }
+            }
+        }
+
+        return $map;
+    }
+
+    private function normalizeExcelHeader(string $value): string
+    {
+        $value = mb_strtolower(trim($value));
+        $value = preg_replace('/\s+/', ' ', $value);
+
+        return rtrim($value, " \t\n\r\0\x0B:");
+    }
+
+    private function excelCell(array $row, $col): string
+    {
+        if ($col === null || $col === '') {
+            return '';
+        }
+
+        $value = $row[$col] ?? '';
+        if ($value === null) {
+            return '';
+        }
+
+        $text = trim((string) $value);
+        if ($text === '-' || strcasecmp($text, 'null') === 0) {
+            return '';
+        }
+
+        return $text;
+    }
+
+    private function parseExcelDateFlexible($value): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        if (is_numeric($value)) {
+            try {
+                return Carbon::instance(ExcelDate::excelToDateTimeObject((float) $value))
+                    ->timezone('Asia/Jakarta')
+                    ->format('Y-m-d');
+            } catch (\Throwable $e) {
+                // fallthrough
+            }
+        }
+
+        $text = trim((string) $value);
+        if ($text === '' || $text === '-') {
+            return null;
+        }
+
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $text, $m)) {
+            return "{$m[1]}-{$m[2]}-{$m[3]}";
+        }
+
+        try {
+            return Carbon::parse($text)->timezone('Asia/Jakarta')->format('Y-m-d');
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    private function isSuratTeguranStatusRilis(?string $statusDokumen): bool
+    {
+        $normalized = mb_strtolower(trim((string) $statusDokumen));
+
+        return in_array($normalized, ['rilis', 'terbit', 'issued', 'publish', 'published'], true);
+    }
+
+    private function findSuratTeguranDetailRow(int $id): ?object
+    {
+        return DB::table('surat_teguran_disipliner as std')
+            ->leftJoin('master_karyawan as mk', 'std.karyawan_id', '=', 'mk.id')
+            ->leftJoin('master_divisi as md', 'mk.id_department', '=', 'md.id')
+            ->where('std.id', $id)
+            ->where('std.is_active', true)
+            ->select(
+                'std.*',
+                'mk.nik_karyawan',
+                'mk.nama_lengkap',
+                'mk.department',
+                'mk.jabatan',
+                'md.nama_divisi'
+            )
+            ->first();
+    }
+
+    private function resolveImportSuratTeguranSigner(): array
+    {
+        if (!$this->user_id) {
+            return ['nama' => '', 'jabatan' => ''];
+        }
+
+        $signer = MasterKaryawan::query()
+            ->where('id', (int) $this->user_id)
+            ->first(['nama_lengkap', 'jabatan']);
+
+        if ($signer === null) {
+            return ['nama' => '', 'jabatan' => ''];
+        }
+
+        $namaRaw = trim((string) ($signer->nama_lengkap ?? ''));
+
+        return [
+            'nama' => $namaRaw !== ''
+                ? Str::title(mb_strtolower($namaRaw, 'UTF-8'))
+                : '',
+            'jabatan' => trim((string) ($signer->jabatan ?? '')),
+        ];
     }
 }
