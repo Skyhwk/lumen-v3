@@ -58,6 +58,11 @@ class ServiceMobilAvailabilityService
             ->all();
     }
 
+    public function activeServicesOverlapping(string $rangeStart, string $rangeEnd): Collection
+    {
+        return $this->overlappingActiveServices($rangeStart, $rangeEnd)->get();
+    }
+
     private function overlappingActiveServices(string $rangeStart, string $rangeEnd): Builder
     {
         $start = Carbon::parse($rangeStart)->toDateString();

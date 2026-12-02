@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
+use App\Services\JadwalServices;
 use App\Services\ServiceMobilAvailabilityService;
 use App\Models\DaftarMobil;
 use App\Models\MasterDriver;
@@ -56,10 +57,28 @@ class PenggunaanMobilController extends Controller
         $query->whereExists(function ($sub) use ($keyword) {
           $sub->select(DB::raw(1))
             ->from('penggunaan_mobil_driver as pmd')
-            ->join('master_driver as md', 'md.user_id', '=', 'pmd.driver_id')
             ->whereColumn('pmd.header_id', 'h.id')
             ->where('pmd.is_active', true)
-            ->where('md.nama_driver', 'like', "%{$keyword}%");
+            ->where(function ($match) use ($keyword) {
+              $match->where(function ($sampler) use ($keyword) {
+                $sampler->where(function ($source) {
+                  $source->whereNull('pmd.driver_source')->orWhere('pmd.driver_source', 'sampler');
+                })->whereExists(function ($name) use ($keyword) {
+                  $name->select(DB::raw(1))
+                    ->from('master_driver as md')
+                    ->whereColumn('md.user_id', 'pmd.driver_id')
+                    ->where('md.nama_driver', 'like', "%{$keyword}%");
+                });
+              })->orWhere(function ($driverGa) use ($keyword) {
+                $driverGa->where('pmd.driver_source', 'driver_ga')
+                  ->whereExists(function ($name) use ($keyword) {
+                    $name->select(DB::raw(1))
+                      ->from('master_karyawan as mk')
+                      ->whereColumn('mk.id', 'pmd.driver_id')
+                      ->where('mk.nama_lengkap', 'like', "%{$keyword}%");
+                  });
+              });
+            });
         });
       })
       ->filterColumn('requester.nama_lengkap', function ($query, $keyword) {
@@ -97,7 +116,15 @@ class PenggunaanMobilController extends Controller
       return response()->json(['message' => 'Data penggunaan mobil tidak ditemukan.'], 404);
     }
 
+    $mobilId = $this->mobilIdFromRow($header);
     $periodRows = $this->mobilPeriodeFromRow($header);
+    $activePeriod = null;
+    foreach ($periodRows as $periodRow) {
+      if ((int) $periodRow['mobil_id'] === (int) $mobilId) {
+        $activePeriod = $periodRow;
+        break;
+      }
+    }
 
     return response()->json([
       'message' => 'Data penggunaan mobil berhasil dimuat.',
@@ -108,12 +135,12 @@ class PenggunaanMobilController extends Controller
         'created_at' => $header->created_at,
         'created_by' => $header->created_by,
         'requester' => $header->requester,
-        'mobil_ids' => $this->mobilIdsFromRow($header),
-        'driver_ids' => $this->driverIdsFromRow($header),
-        'mobil_periode' => $periodRows,
-        'date_mode' => $this->resolveDateModeFromRow($header),
-        'tanggal_mulai' => optional($header->details->first())->tanggal_penggunaan,
-        'tanggal_selesai' => optional($header->details->last())->tanggal_penggunaan,
+        'mobil_id' => $mobilId,
+        'driver' => $this->driverFromRow($header),
+        'mobil_periode' => $activePeriod ? [$activePeriod] : [],
+        'date_mode' => 'sama',
+        'tanggal_mulai' => $activePeriod['tanggal_mulai'] ?? null,
+        'tanggal_selesai' => $activePeriod['tanggal_selesai'] ?? null,
       ],
     ], 200);
   }
@@ -152,25 +179,14 @@ class PenggunaanMobilController extends Controller
     }
     $collection = $mobilQuery->orderBy('plat_mobil')->get();
 
-    $rangeStart = $request->input('tanggal_mulai');
-    $rangeEnd = $request->input('tanggal_selesai');
-    if ($rangeStart && $rangeEnd) {
-      $availability = app(ServiceMobilAvailabilityService::class);
-      $collection = $collection->filter(function ($item) use ($availability, $rangeStart, $rangeEnd) {
-        return $availability
-          ->findOverlappingActiveServices((int) $item->id, $rangeStart, $rangeEnd)
-          ->isEmpty();
-      })->values();
-    }
-
     $mobil = $collection->map(function ($item) {
-        return [
-          'id' => $item->id,
-          'text' => trim($item->plat_mobil . ' - ' . $item->merk_mobil . ' ' . $item->tipe_mobil),
-        ];
-      });
+      return [
+        'id' => $item->id,
+        'text' => trim($item->plat_mobil . ' - ' . $item->merk_mobil . ' ' . $item->tipe_mobil),
+      ];
+    });
 
-    $driver = MasterDriver::where('is_active', true)
+    $driverSampler = MasterDriver::where('is_active', true)
       ->whereNotNull('user_id')
       ->orderBy('nama_driver')
       ->get()
@@ -178,10 +194,27 @@ class PenggunaanMobilController extends Controller
       ->values()
       ->map(function ($item) {
         return [
-          'id' => (int) $item->user_id,
+          'id' => 'sampler:' . (int) $item->user_id,
+          'source' => 'sampler',
+          'source_id' => (int) $item->user_id,
           'text' => $item->nama_driver,
         ];
       });
+
+    $driverGA = MasterKaryawan::where('is_active', true)
+      ->where('jabatan', 'Driver')
+      ->orderBy('nama_lengkap')
+      ->get(['id', 'nik_karyawan', 'nama_lengkap'])
+      ->map(function ($item) {
+        return [
+          'id' => 'driver_ga:' . $item->id,
+          'source' => 'driver_ga',
+          'source_id' => $item->id,
+          'text' => $item->nama_lengkap,
+        ];
+      });
+
+    $driver = $driverSampler->merge($driverGA);
 
     $karyawan = MasterKaryawan::where('is_active', true)
       ->orderBy('nama_lengkap')
@@ -199,6 +232,49 @@ class PenggunaanMobilController extends Controller
         'mobil' => $mobil,
         'driver' => $driver,
         'karyawan' => $karyawan,
+      ],
+    ], 200);
+  }
+
+  public function mobilAvailability(Request $request)
+  {
+    $validator = Validator::make($request->all(), [
+      'tanggal_mulai' => ['required', 'date'],
+      'tanggal_selesai' => ['required', 'date', 'after_or_equal:tanggal_mulai'],
+      'id' => ['nullable', 'integer'],
+    ], [
+      'tanggal_mulai.required' => 'Isi tanggal mulai pemakaian.',
+      'tanggal_selesai.required' => 'Isi tanggal selesai pemakaian.',
+      'tanggal_selesai.after_or_equal' => 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.',
+    ]);
+
+    if ($validator->fails()) {
+      return response()->json([
+        'message' => $validator->errors()->first(),
+        'errors' => $validator->errors(),
+      ], 422);
+    }
+
+    $start = Carbon::parse($request->tanggal_mulai)->toDateString();
+    $end = Carbon::parse($request->tanggal_selesai)->toDateString();
+    $maps = $this->availabilityMaps($start, $end, $request->id);
+
+    $mobil = $this->internalActiveMobils()->map(function ($item) use ($maps) {
+      $label = $this->mobilLabel($item);
+      $reason = $this->reasonFromMaps($item, $maps);
+
+      return [
+        'id' => $item->id,
+        'text' => $reason ? $label . ' — ' . $reason : $label,
+        'disabled' => $reason !== null,
+        'reason' => $reason,
+      ];
+    })->values();
+
+    return response()->json([
+      'message' => 'Ketersediaan mobil berhasil dicek.',
+      'data' => [
+        'mobil' => $mobil,
       ],
     ], 200);
   }
@@ -252,14 +328,31 @@ class PenggunaanMobilController extends Controller
           'conflicts' => $serviceConflicts,
         ];
       }
+
+      $samplingConflicts = $mobil
+        ? $this->samplingConflictsForMobil($mobil, $item['tanggal_mulai'], $item['tanggal_selesai'])
+        : [];
+
+      if ($samplingConflicts !== []) {
+        $allConflicts[] = [
+          'jenis' => 'sampling',
+          'mobil_id' => $item['mobil_id'],
+          'mobil_label' => $mobilLabel,
+          'tanggal_mulai' => $item['tanggal_mulai'],
+          'tanggal_selesai' => $item['tanggal_selesai'],
+          'periode_label' => $this->formatIndoDateRange($item['tanggal_mulai'], $item['tanggal_selesai']),
+          'message' => "Mobil {$mobilLabel} bentrok dengan jadwal sampling.",
+          'conflicts' => $samplingConflicts,
+        ];
+      }
     }
 
     $available = empty($allConflicts);
 
     return response()->json([
       'message' => $available
-        ? 'Semua mobil yang dipilih masih tersedia pada tanggal tersebut.'
-        : 'Ada mobil yang sudah dipakai pada tanggal yang sama. Silakan pilih tanggal atau mobil lain.',
+        ? 'Mobil yang dipilih masih tersedia pada tanggal tersebut.'
+        : 'Mobil sudah dipakai pada tanggal yang sama. Silakan pilih tanggal atau mobil lain.',
       'available' => $available,
       'data' => $allConflicts,
     ], 200);
@@ -293,10 +386,16 @@ class PenggunaanMobilController extends Controller
     }
 
     if (empty($schedule['items'])) {
-      return response()->json(['message' => 'Pilih minimal satu mobil terlebih dahulu.'], 422);
+      return response()->json(['message' => 'Pilih mobil terlebih dahulu.'], 422);
     }
 
-    $driverIds = $this->normalizeIdList($request->driver_ids, $request->driver_id);
+    $driverInput = $request->input('driver');
+    $driverSource = is_array($driverInput) ? trim((string) ($driverInput['source'] ?? '')) : '';
+    $driverSourceId = is_array($driverInput) ? (int) ($driverInput['source_id'] ?? 0) : 0;
+
+    if (($driverSource !== '' || $driverSourceId > 0) && (!in_array($driverSource, ['sampler', 'driver_ga'], true) || $driverSourceId <= 0)) {
+      return response()->json(['message' => 'Driver yang dipilih tidak valid.'], 422);
+    }
 
     foreach ($schedule['items'] as $item) {
       if (!$this->isInternalActiveMobil((int) $item['mobil_id'])) {
@@ -305,6 +404,7 @@ class PenggunaanMobilController extends Controller
 
       $dates = $this->buildDateRange($item['tanggal_mulai'], $item['tanggal_selesai']);
       $conflicts = $this->getConflicts($item['mobil_id'], $dates, $request->id);
+      $mobil = null;
 
       if ($conflicts->isNotEmpty()) {
         $mobil = DaftarMobil::find($item['mobil_id']);
@@ -331,6 +431,22 @@ class PenggunaanMobilController extends Controller
           'message' => app(ServiceMobilAvailabilityService::class)
             ->buildServiceConflictMessage($label, $serviceConflicts),
           'data' => $serviceConflicts,
+        ], 422);
+      }
+
+      $mobil = $mobil ?? DaftarMobil::find($item['mobil_id']);
+      $samplingConflicts = $mobil
+        ? $this->samplingConflictsForMobil($mobil, $item['tanggal_mulai'], $item['tanggal_selesai'])
+        : [];
+
+      if ($samplingConflicts !== []) {
+        $label = $mobil
+          ? trim($mobil->plat_mobil . ' - ' . $mobil->merk_mobil . ' ' . $mobil->tipe_mobil)
+          : (string) $item['mobil_id'];
+
+        return response()->json([
+          'message' => "Mobil {$label} bentrok dengan jadwal sampling pada " . $this->joinDateList(array_column($samplingConflicts, 'tanggal_penggunaan')) . '.',
+          'data' => $samplingConflicts,
         ], 422);
       }
     }
@@ -387,15 +503,17 @@ class PenggunaanMobilController extends Controller
         }
       }
 
-      foreach ($driverIds as $driverId) {
+      if ($driverSourceId > 0) {
         PenggunaanMobilDriver::create([
           'header_id' => $header->id,
-          'driver_id' => (int) $driverId,
+          'driver_id' => $driverSourceId,
+          'driver_source' => $driverSource,
           'created_at' => date('Y-m-d H:i:s'),
           'created_by' => $this->karyawan,
           'is_active' => true,
         ]);
       }
+
 
       DB::commit();
 
@@ -525,17 +643,29 @@ class PenggunaanMobilController extends Controller
       return $cache[$headerId];
     }
 
-    $names = PenggunaanMobilDriver::with('driver')
-      ->where('header_id', $headerId)
+    $names = PenggunaanMobilDriver::where('header_id', $headerId)
       ->where('is_active', true)
       ->get()
-      ->map(fn ($pivot) => optional($pivot->driver)->nama_driver)
+      ->map(fn ($pivot) => $this->driverName($pivot->driver_source, $pivot->driver_id))
       ->filter()
       ->values();
 
     $cache[$headerId] = $names->isEmpty() ? '-' : $names->implode(', ');
 
     return $cache[$headerId];
+  }
+
+  protected function driverName(?string $source, $driverId): ?string
+  {
+    if (!$driverId) {
+      return null;
+    }
+
+    if ($source === 'driver_ga') {
+      return MasterKaryawan::where('id', $driverId)->value('nama_lengkap');
+    }
+
+    return MasterDriver::where('user_id', $driverId)->value('nama_driver');
   }
 
   protected function normalizeIdList($ids, $single = null): array
@@ -564,83 +694,179 @@ class PenggunaanMobilController extends Controller
 
   protected function resolveMobilSchedules(Request $request): array
   {
-    $mobilIds = $this->normalizeIdList($request->mobil_ids, $request->mobil_id);
+    $rawMobilId = $request->mobil_id;
+    $mobilIds = is_array($rawMobilId)
+      ? $this->normalizeIdList($rawMobilId)
+      : $this->normalizeIdList(null, $rawMobilId);
+
+    if (count($mobilIds) > 1) {
+      return ['error' => 'Satu transaksi hanya dapat mencatat satu mobil.'];
+    }
 
     if (empty($mobilIds)) {
-      return ['error' => 'Pilih minimal satu mobil terlebih dahulu.'];
+      return ['error' => 'Pilih mobil terlebih dahulu.'];
     }
 
-    $dateMode = $request->date_mode ?: (count($mobilIds) > 1 ? 'sama' : 'sama');
+    $validator = Validator::make($request->all(), [
+      'tanggal_mulai' => ['required', 'date'],
+      'tanggal_selesai' => ['required', 'date', 'after_or_equal:tanggal_mulai'],
+    ], [
+      'tanggal_mulai.required' => 'Isi tanggal mulai pemakaian.',
+      'tanggal_selesai.required' => 'Isi tanggal selesai pemakaian.',
+      'tanggal_selesai.after_or_equal' => 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.',
+    ]);
 
-    if (!in_array($dateMode, ['sama', 'berbeda'], true)) {
-      return ['error' => 'Pilihan tanggal tidak valid. Pilih tanggal sama atau berbeda per mobil.'];
-    }
-
-    $items = [];
-
-    if (count($mobilIds) === 1 || $dateMode === 'sama') {
-      $validator = Validator::make($request->all(), [
-        'tanggal_mulai' => ['required', 'date'],
-        'tanggal_selesai' => ['required', 'date', 'after_or_equal:tanggal_mulai'],
-      ], [
-        'tanggal_mulai.required' => 'Isi tanggal mulai pemakaian.',
-        'tanggal_selesai.required' => 'Isi tanggal selesai pemakaian.',
-        'tanggal_selesai.after_or_equal' => 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.',
-      ]);
-
-      if ($validator->fails()) {
-        return ['error' => $validator->errors()->first()];
-      }
-
-      foreach ($mobilIds as $mobilId) {
-        $items[] = [
-          'mobil_id' => (int) $mobilId,
-          'tanggal_mulai' => $request->tanggal_mulai,
-          'tanggal_selesai' => $request->tanggal_selesai,
-        ];
-      }
-    } else {
-      $periodeInput = $request->mobil_periode;
-      if (!is_array($periodeInput) || empty($periodeInput)) {
-        return ['error' => 'Isi tanggal mulai dan selesai untuk setiap mobil.'];
-      }
-
-      $periodeMap = [];
-      foreach ($periodeInput as $row) {
-        if (!is_array($row) || empty($row['mobil_id'])) {
-          continue;
-        }
-
-        $mid = (int) $row['mobil_id'];
-        $mulai = $row['tanggal_mulai'] ?? null;
-        $selesai = $row['tanggal_selesai'] ?? null;
-
-        if (!$mulai || !$selesai) {
-          return ['error' => 'Isi tanggal mulai dan selesai untuk setiap mobil.'];
-        }
-
-        if ($selesai < $mulai) {
-          return ['error' => 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.'];
-        }
-
-        $periodeMap[$mid] = [
-          'mobil_id' => $mid,
-          'tanggal_mulai' => $mulai,
-          'tanggal_selesai' => $selesai,
-        ];
-      }
-
-      foreach ($mobilIds as $mobilId) {
-        if (!isset($periodeMap[$mobilId])) {
-          return ['error' => 'Isi tanggal pemakaian untuk semua mobil yang dipilih.'];
-        }
-        $items[] = $periodeMap[$mobilId];
-      }
+    if ($validator->fails()) {
+      return ['error' => $validator->errors()->first()];
     }
 
     return [
-      'items' => $items,
+      'items' => [[
+        'mobil_id' => $mobilIds[0],
+        'tanggal_mulai' => $request->tanggal_mulai,
+        'tanggal_selesai' => $request->tanggal_selesai,
+      ]],
     ];
+  }
+
+  protected function internalActiveMobils()
+  {
+    $query = DaftarMobil::where('is_active', true);
+    if (Schema::hasColumn('daftar_mobil', 'kepemilikan')) {
+      $query->where('kepemilikan', 'internal');
+    }
+
+    return $query->orderBy('plat_mobil')->get();
+  }
+
+  protected function availabilityMaps(string $start, string $end, $excludeHeaderId = null): array
+  {
+    return [
+      'usage' => $this->usageDatesByMobil($start, $end, $excludeHeaderId),
+      'service' => $this->serviceLabelsByMobil($start, $end),
+      'sampling' => $this->samplingDatesByPlat($start, $end),
+    ];
+  }
+
+  protected function usageDatesByMobil(string $start, string $end, $excludeHeaderId = null): array
+  {
+    $rows = DB::table('penggunaan_mobil_detail as d')
+      ->join('penggunaan_mobil_header as h', function ($join) {
+        $join->on('h.id', '=', 'd.header_id')->where('h.is_active', true);
+      })
+      ->where('d.is_active', true)
+      ->whereBetween('d.tanggal_penggunaan', [$start, $end])
+      ->when($excludeHeaderId, function ($query) use ($excludeHeaderId) {
+        $query->where('h.id', '!=', $excludeHeaderId);
+      })
+      ->orderBy('d.tanggal_penggunaan')
+      ->get(['d.mobil_id', 'd.tanggal_penggunaan']);
+
+    $map = [];
+    foreach ($rows as $row) {
+      $map[(int) $row->mobil_id][$row->tanggal_penggunaan] = true;
+    }
+
+    return array_map(function ($dates) {
+      return array_keys($dates);
+    }, $map);
+  }
+
+  protected function serviceLabelsByMobil(string $start, string $end): array
+  {
+    $availability = app(ServiceMobilAvailabilityService::class);
+    $map = [];
+
+    foreach ($availability->activeServicesOverlapping($start, $end) as $service) {
+      $mobilId = (int) $service->daftar_mobil_id;
+      $label = $this->formatIndoDateRange($availability->blockStart($service), $availability->blockEnd($service));
+      $map[$mobilId][$label] = true;
+    }
+
+    return array_map(function ($labels) {
+      return implode(', ', array_keys($labels));
+    }, $map);
+  }
+
+  protected function samplingDatesByPlat(string $start, string $end): array
+  {
+    $rows = DB::table('jadwal')
+      ->whereBetween('tanggal', [$start, $end])
+      ->where('is_active', 1)
+      ->whereNotNull('kendaraan')
+      ->where('kendaraan', '!=', '')
+      ->orderBy('tanggal')
+      ->get(['kendaraan', 'tanggal']);
+
+    $map = [];
+    foreach ($rows as $row) {
+      $key = $this->platKey($row->kendaraan);
+      if ($key === '') {
+        continue;
+      }
+      $map[$key][$row->tanggal] = true;
+    }
+
+    return array_map(function ($dates) {
+      return array_keys($dates);
+    }, $map);
+  }
+
+  protected function samplingConflictsForMobil($mobil, string $start, string $end): array
+  {
+    $dates = $this->samplingDatesByPlat($start, $end)[$this->platKey($mobil->plat_mobil)] ?? [];
+    $conflicts = [];
+
+    foreach ($dates as $date) {
+      $conflicts[] = [
+        'tanggal_penggunaan' => $date,
+        'tanggal_label' => $this->formatIndoDate($date),
+        'requester' => null,
+        'keterangan' => 'Jadwal sampling',
+      ];
+    }
+
+    return $conflicts;
+  }
+
+  protected function reasonFromMaps($mobil, array $maps): ?string
+  {
+    $parts = [];
+    $samplingDates = $maps['sampling'][$this->platKey($mobil->plat_mobil)] ?? [];
+    if ($samplingDates) {
+      $parts[] = 'bentrok jadwal sampling ' . $this->joinDateList($samplingDates);
+    }
+
+    $usageDates = $maps['usage'][(int) $mobil->id] ?? [];
+    if ($usageDates) {
+      $parts[] = 'sudah dipakai ' . $this->joinDateList($usageDates);
+    }
+
+    $serviceLabel = $maps['service'][(int) $mobil->id] ?? null;
+    if ($serviceLabel) {
+      $parts[] = 'sedang service ' . $serviceLabel;
+    }
+
+    return $parts ? implode(', ', $parts) : null;
+  }
+
+  protected function platKey($kendaraan): string
+  {
+    $base = JadwalServices::basePlatKendaraan($kendaraan);
+    $base = preg_replace('/\s+[-–]\s+.*$/', '', $base) ?? '';
+
+    return strtoupper(preg_replace('/\s+/', '', trim($base)) ?? '');
+  }
+
+  protected function joinDateList(array $dates): string
+  {
+    $dates = array_values(array_unique(array_filter($dates)));
+    sort($dates);
+    if ($dates === []) {
+      return '';
+    }
+
+    return $this->formatIndoDateRange($dates[0], $dates[count($dates) - 1]);
   }
 
   protected function buildDateRange($startDate, $endDate): array
@@ -679,20 +905,27 @@ class PenggunaanMobilController extends Controller
       });
   }
 
-  protected function mobilIdsFromRow($row): array
+  protected function mobilIdFromRow($row): ?int
   {
-    $fromDetails = $row->details->pluck('mobil_id')->unique()->filter()->values()->all();
+    $mobilId = $row->details->pluck('mobil_id')->unique()->filter()->first();
 
-    return array_map('intval', $fromDetails);
+    return $mobilId ? (int) $mobilId : null;
   }
 
-  protected function driverIdsFromRow($row): array
+  protected function driverFromRow($row): ?array
   {
-    $fromPivot = $row->drivers
-      ? $row->drivers->where('is_active', true)->pluck('driver_id')->map(fn ($id) => (int) $id)->values()->all()
-      : [];
+    $pivot = $row->drivers
+      ? $row->drivers->first(fn ($item) => (bool) $item->is_active && $item->driver_id)
+      : null;
 
-    return $fromPivot;
+    if (!$pivot) {
+      return null;
+    }
+
+    return [
+      'source' => $pivot->driver_source ?: 'sampler',
+      'source_id' => (int) $pivot->driver_id,
+    ];
   }
 
   protected function mobilPeriodeFromRow($row): array
@@ -804,7 +1037,7 @@ class PenggunaanMobilController extends Controller
 
   protected function joinIndoList(array $items): string
   {
-    $items = array_values(array_filter($items, fn ($item) => $item !== null && $item !== ''));
+    $items = array_values(array_filter($items, fn($item) => $item !== null && $item !== ''));
 
     if (count($items) === 0) {
       return '';
@@ -826,7 +1059,7 @@ class PenggunaanMobilController extends Controller
   protected function buildConflictMessage(string $mobilLabel, $conflicts): string
   {
     $dates = $conflicts->pluck('tanggal_penggunaan')->unique()->values()->all();
-    $dateText = $this->joinIndoList(array_map(fn ($date) => $this->formatIndoDate($date), $dates));
+    $dateText = $this->joinIndoList(array_map(fn($date) => $this->formatIndoDate($date), $dates));
     $requesters = $conflicts->pluck('requester')->filter()->unique()->values();
     $who = $requesters->count() === 1 ? ' oleh ' . $requesters->first() : '';
 
