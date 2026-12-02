@@ -306,6 +306,7 @@ class WsFinalEmisiEmisiSumberTidakBergerakController extends Controller
                 ], 404);
             }
 
+            $keterangan = $request->jenis_koreksi ?? [];
             // logic koreksi o2
             if($faktor_koreksi > 0) {
                 $satuan = $request->filled('satuan')
@@ -342,7 +343,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakController extends Controller
                         ->where('id_kategori', 5)
                         ->where('is_active', true)
                         ->value('id');
-                $keterangan = $request->jenis_koreksi ?? [];
                 $keterangan[] = 'Angka koreksi ' . $faktor_koreksi . '%';
                 $wsValue->input_koreksi = $faktor_koreksi;
                 $wsValue->nil_koreksi = $this->formatHasilKoreksiO2WithMdl(
@@ -357,6 +357,7 @@ class WsFinalEmisiEmisiSumberTidakBergerakController extends Controller
                 }
             }else{
                 $wsValue->keterangan_koreksi = json_encode($keterangan);
+                $wsValue->nil_koreksi = NULL;
             }
             // logic koreksi o2 end
             
