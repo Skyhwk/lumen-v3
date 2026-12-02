@@ -25,7 +25,7 @@ class MasterKategoriController extends Controller
             if ($request->id != '') {
                 // update data
                 $kategori = MasterKategori::where('id', $request->id)->first();
-                if($kategori){
+                if ($kategori) {
                     $kategori->nama_kategori = $request->nama_kategori;
                     $kategori->updated_by = $this->karyawan;
                     $kategori->updated_at = Carbon::now()->format('Y-m-d H:i:s');
@@ -45,13 +45,14 @@ class MasterKategoriController extends Controller
         } catch (\Throwable $th) {
             DB::rollback();
             return response()->json(['message' => $th->getMessage()], 401);
-        } 
+        }
     }
 
-    public function delete(Request $request){
-        if($request->id !=''){
+    public function delete(Request $request)
+    {
+        if ($request->id != '') {
             $data = MasterKategori::where('id', $request->id)->first();
-            if($data){
+            if ($data) {
                 $data->deleted_at = Date('Y:m:d H:i:s');
                 $data->deleted_by = $this->karyawan;
                 $data->is_active = false;
