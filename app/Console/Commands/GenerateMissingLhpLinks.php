@@ -16,18 +16,25 @@ use Throwable;
 class GenerateMissingLhpLinks extends Command
 {
     protected $signature = 'lhp:generate-missing-links
+        {--periode=2025-12 : Periode pertama kontrak dalam format YYYY-MM}
         {--no-order= : Proses hanya nomor order yang disebutkan}
         {--dry-run : Tampilkan target dan jumlah CFR tanpa membuat Link LHP}
         {--apply : Simpan Link LHP dan token, serta buat PDF untuk LHP yang sudah rilis}
         {--operator= : Nama operator yang dicatat pada created_by}';
 
-    protected $description = 'Buat Link LHP yang belum ada untuk periode order Kontrak tahun 2026';
+    protected $description = 'Lengkapi Link LHP order Kontrak berkode 25 berdasarkan periode awal';
 
     public function handle(): int
     {
         $apply = (bool) $this->option('apply');
         if ($apply && $this->option('dry-run')) {
             $this->error('Gunakan salah satu opsi: --dry-run atau --apply.');
+            return self::FAILURE;
+        }
+
+        $firstPeriod = trim((string) $this->option('periode'));
+        if (!preg_match('/\A\d{4}-(?:0[1-9]|1[0-2])\z/', $firstPeriod)) {
+            $this->error('Isi --periode dengan format YYYY-MM, contoh 2025-12.');
             return self::FAILURE;
         }
 
@@ -44,14 +51,14 @@ class GenerateMissingLhpLinks extends Command
         }
 
         try {
-            $targets = $this->findTargets($orderNumber);
+            $targets = $this->findTargets($orderNumber, $firstPeriod);
         } catch (PDOException $error) {
-            $this->error('Gagal membaca order atau akun Portal Pelanggan. Periksa koneksi database.');
+            $this->error('Gagal membaca order, Link LHP, atau akun Portal Pelanggan. Periksa koneksi database.');
             return self::FAILURE;
         }
 
         if ($targets === []) {
-            $this->info('Tidak ada periode order yang memenuhi kriteria.');
+            $this->info("Tidak ada periode tanpa Link LHP pada kontrak dengan periode awal {$firstPeriod}.");
             return self::SUCCESS;
         }
 
@@ -81,7 +88,7 @@ class GenerateMissingLhpLinks extends Command
         return $counts['FAILED'] > 0 ? self::FAILURE : self::SUCCESS;
     }
 
-    private function findTargets(string $orderNumber): array
+    private function findTargets(string $orderNumber, string $firstPeriod): array
     {
         $orders = DB::table('order_header as oh')
             ->join('order_detail as od', 'od.id_order_header', '=', 'oh.id')
@@ -89,8 +96,22 @@ class GenerateMissingLhpLinks extends Command
             ->where('oh.is_active', true)
             ->where('od.is_active', true)
             ->where('oh.no_document', 'like', 'ISL/QTC/%')
-            ->where('od.periode', 'like', '2026-%')
-            ->whereRaw('SUBSTRING(oh.no_order, CHAR_LENGTH(oh.id_pelanggan) + 1, 2) = ?', ['26'])
+            ->whereRaw('SUBSTRING(oh.no_order, CHAR_LENGTH(oh.id_pelanggan) + 1, 2) = ?', ['25'])
+            ->whereRaw("NULLIF(TRIM(od.periode), '') IS NOT NULL")
+            ->whereExists(function ($query) use ($firstPeriod) {
+                $query->selectRaw('1')
+                    ->from('order_detail as start_od')
+                    ->whereColumn('start_od.id_order_header', 'oh.id')
+                    ->where('start_od.is_active', true)
+                    ->whereRaw("NULLIF(TRIM(start_od.periode), '') IS NOT NULL")
+                    ->groupBy('start_od.id_order_header')
+                    ->havingRaw('MIN(LEFT(TRIM(start_od.periode), 7)) = ?', [$firstPeriod]);
+            })
+            ->whereExists(function ($query) {
+                $query->selectRaw('1')
+                    ->from('link_lhp as existing_link')
+                    ->whereColumn('existing_link.no_order', 'oh.no_order');
+            })
             ->whereNotExists(function ($query) {
                 $query->selectRaw('1')
                     ->from('link_lhp as ll')
@@ -117,9 +138,10 @@ class GenerateMissingLhpLinks extends Command
             if (!is_array($customerIds)) {
                 continue;
             }
-            foreach ($customerIds as $id) {
-                if (is_string($id)) {
-                    $portalIds[$id] = true;
+
+            foreach ($customerIds as $customerId) {
+                if (is_string($customerId)) {
+                    $portalIds[$customerId] = true;
                 }
             }
         }
@@ -133,7 +155,7 @@ class GenerateMissingLhpLinks extends Command
 
     private function processTarget(string $orderNumber, string $period, bool $apply, string $operator): array
     {
-        if (!preg_match('/\A2026-(?:0[1-9]|1[0-2])(?:-\d{2})?\z/', $period)) {
+        if (!preg_match('/\A\d{4}-(?:0[1-9]|1[0-2])(?:-\d{2})?\z/', $period)) {
             throw new RuntimeException('Format periode order tidak valid.');
         }
 
@@ -147,8 +169,8 @@ class GenerateMissingLhpLinks extends Command
 
         $order = $orders->sole();
         $yearCode = substr($order->no_order, strlen((string) $order->id_pelanggan), 2);
-        if (strpos($order->no_document, 'ISL/QTC/') !== 0 || $yearCode !== '26') {
-            throw new RuntimeException('Target bukan order Kontrak berkode tahun 26.');
+        if (strpos($order->no_document, 'ISL/QTC/') !== 0 || $yearCode !== '25') {
+            throw new RuntimeException('Target bukan order Kontrak berkode tahun 25.');
         }
 
         $existingLink = LinkLhp::where('no_order', $orderNumber)

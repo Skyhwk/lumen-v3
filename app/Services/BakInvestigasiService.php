@@ -107,7 +107,7 @@ final class BakInvestigasiService
                 'keterangan' => $row['keterangan'] ?? null,
                 'created_at' => $now,
                 'updated_at' => $now,
-                'karyawan_id' => $row['karyawan_id'] ?? null,
+                'id_karyawan' => $row['id_karyawan'] ?? null,
             ];
             DB::table('bak_investigasi_pihak')->insert($insert);
         }
