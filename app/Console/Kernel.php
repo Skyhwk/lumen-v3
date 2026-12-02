@@ -33,6 +33,7 @@ class Kernel extends ConsoleKernel
         Commands\SummaryFeeSales::class,
         Commands\KalkulasiTargetPenjadwalan::class,
         Commands\CheckOrderActive::class,
+        Commands\GenerateMissingLhpLinks::class,
         Commands\SummaryInvoice::class,
         Commands\CalculatePoinCustomer::class,
         Commands\CalculateParameter::class,

@@ -116,31 +116,31 @@ class MonthlyAbsensiGenerateOrchestrator
                 ]);
         }
 
-        $hariKerja = RekapLiburKalender::where('tahun', $tahun)
-            ->where('is_active', true)
-            ->first();
+        $karyawanMeta = MasterKaryawan::select('id_jabatan', 'id_department', 'grade')->find($karyawanId);
+        $idJabatan = $karyawanMeta ? (int) $karyawanMeta->id_jabatan : null;
+        $idDepartment = $karyawanMeta ? (int) $karyawanMeta->id_department : null;
+        $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
 
-        if (!$hariKerja) {
+        if (!PayrollWorkingDaysService::usesAssignedShifts($idDepartment)
+            && !RekapLiburKalender::where('tahun', $tahun)->where('is_active', true)->exists()) {
             throw new \RuntimeException('Kalender hari kerja belum di set untuk tahun ' . $tahun . '.');
         }
-
-        $karyawanMeta = MasterKaryawan::select('id_jabatan', 'grade')->find($karyawanId);
-        $idJabatan = $karyawanMeta ? (int) $karyawanMeta->id_jabatan : null;
-        $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
 
         $masukKerja = PayrollWorkingDaysService::collectMasukKerjaDates(
             $rekapRows,
             $idJabatan,
             $bulanYm,
             $karyawanId,
-            $grade
+            $grade,
+            $idDepartment
         );
 
         $hariKerjaExpected = PayrollWorkingDaysService::expectedHariKerjaForKaryawan(
             $karyawanId,
             $idJabatan,
             $bulanYm,
-            $grade
+            $grade,
+            $idDepartment
         );
 
         RekapMasukKerja::insert([
@@ -162,8 +162,9 @@ class MonthlyAbsensiGenerateOrchestrator
      */
     public function previewRekapMetrics(int $karyawanId, string $bulanYm, array $rekapRows): array
     {
-        $karyawanMeta = MasterKaryawan::select('id_jabatan', 'grade')->find($karyawanId);
+        $karyawanMeta = MasterKaryawan::select('id_jabatan', 'id_department', 'grade')->find($karyawanId);
         $idJabatan = $karyawanMeta ? (int) $karyawanMeta->id_jabatan : null;
+        $idDepartment = $karyawanMeta ? (int) $karyawanMeta->id_department : null;
         $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
 
         $masukKerja = PayrollWorkingDaysService::collectMasukKerjaDates(
@@ -171,13 +172,15 @@ class MonthlyAbsensiGenerateOrchestrator
             $idJabatan,
             $bulanYm,
             $karyawanId,
-            $grade
+            $grade,
+            $idDepartment
         );
         $hariKerjaExpected = PayrollWorkingDaysService::expectedHariKerjaForKaryawan(
             $karyawanId,
             $idJabatan,
             $bulanYm,
-            $grade
+            $grade,
+            $idDepartment
         );
         $masukCount = count($masukKerja);
 

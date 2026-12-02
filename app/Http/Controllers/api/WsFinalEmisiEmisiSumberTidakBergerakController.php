@@ -24,7 +24,7 @@ class WsFinalEmisiEmisiSumberTidakBergerakController extends Controller
 
     public function index(Request $request)
     {
-        $data = OrderDetail::with(['dataLapanganEmisiKendaraan', 'dataLapanganEmisiCerobong'])->where('is_active', $request->is_active)
+        $data = OrderDetail::with(['dataLapanganEmisiCerobong'])->where('is_active', $request->is_active)
             ->where('kategori_2', '5-Emisi')
             ->where('kategori_3', '34-Emisi Sumber Tidak Bergerak')
         	->where('parameter', 'not like', '%Iso-%')
@@ -305,7 +305,10 @@ class WsFinalEmisiEmisiSumberTidakBergerakController extends Controller
                     'success' => false
                 ], 404);
             }
-            if ($faktor_koreksi > 0) {
+
+            $keterangan = $request->jenis_koreksi ?? [];
+            // logic koreksi o2
+            if($faktor_koreksi > 0) {
                 $satuan = $request->filled('satuan')
                     ? $request->satuan
                     : ($wsValue->satuan ?? null);
@@ -340,7 +343,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakController extends Controller
                         ->where('id_kategori', 5)
                         ->where('is_active', true)
                         ->value('id');
-                $keterangan = $request->jenis_koreksi ?? [];
                 $keterangan[] = 'Angka koreksi ' . $faktor_koreksi . '%';
                 $wsValue->input_koreksi = $faktor_koreksi;
                 $wsValue->nil_koreksi = $this->formatHasilKoreksiO2WithMdl(
@@ -353,9 +355,12 @@ class WsFinalEmisiEmisiSumberTidakBergerakController extends Controller
                 if ($satuan) {
                     $wsValue->satuan = $satuan;
                 }
-            } else {
-                $wsValue->keterangan_koreksi = json_encode($request->jenis_koreksi);
+            }else{
+                $wsValue->keterangan_koreksi = json_encode($keterangan);
+                $wsValue->nil_koreksi = NULL;
             }
+            // logic koreksi o2 end
+            
             $wsValue->is_active = true;
             $wsValue->updated_at = Carbon::now();
             $wsValue->updated_by = $this->karyawan;
@@ -879,6 +884,7 @@ class WsFinalEmisiEmisiSumberTidakBergerakController extends Controller
             $mdlEmisi    = MdlEmisi::where('parameter_id', $parameterId)
                 ->whereNotNull($colToSearch)
                 ->first();
+
             if ($mdlEmisi && $mdlEmisi->$colToSearch !== null && $mdlEmisi->$colToSearch !== '') {
                 if ((float) $hasil < (float) $mdlEmisi->$colToSearch) {
                     return '<' . $mdlEmisi->$colToSearch;
