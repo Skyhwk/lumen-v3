@@ -1,4 +1,5 @@
 <?php
+
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
@@ -28,7 +29,11 @@ class OthersController extends Controller
             ->where('subkontrak.is_approve', $request->approve)
             ->where('subkontrak.is_active', true)
             ->where('subkontrak.is_total', false)
-            ->select('subkontrak.*', 'order_detail.tanggal_terima')
+            ->leftJoin('data_kode_analisa as dka', function ($join) {
+                $join->on('dka.no_sampel', '=', 'subkontrak.no_sampel')
+                    ->on('dka.nama_parameter', '=', 'subkontrak.parameter');
+            })
+            ->select('subkontrak.*', 'order_detail.tanggal_terima', 'dka.kode_analisa')
             ->orderByRaw("
                     CASE
                         WHEN order_detail.tanggal_terima IS NULL THEN 1
@@ -41,8 +46,16 @@ class OthersController extends Controller
                 return $item->order_detail->tanggal_terima ?? '-';
             })
 
+            ->addColumn('kode_analisa', function ($item) {
+                return $item->kode_analisa ?? '-';
+            })
+
             ->addColumn('kategori_3', function ($item) {
                 return $item->order_detail->kategori_3 ?? '-';
+            })
+
+            ->filterColumn('kode_analisa', function ($query, $keyword) {
+                $query->where('dka.kode_analisa', 'like', "%{$keyword}%");
             })
 
             ->filterColumn('tanggal_terima', function ($query, $keyword) {
@@ -81,6 +94,11 @@ class OthersController extends Controller
                             $columnName  = $column['name'] ?: $column['data'];
                             $searchValue = $column['search']['value'];
 
+                            if ($columnName === 'kode_analisa') {
+                                $query->where('dka.kode_analisa', 'like', "%{$searchValue}%");
+                                continue;
+                            }
+
                             // HANYA BOLEH FILTER KOLOM colorimetri
                             if (in_array($columnName, [
                                 'no_sampel',
@@ -95,12 +113,36 @@ class OthersController extends Controller
                             ])) {
                                 $query->where("subkontrak.$columnName", 'like', "%{$searchValue}%");
                             }
-
                         }
                     }
                 }
             })
             ->make(true);
+    }
+
+    public function tabCounts(Request $request)
+    {
+        try {
+            $row = Subkontrak::query()
+                ->where('is_active', true)
+                ->where('is_total', false)
+                ->selectRaw('SUM(is_approve = 0) as not_approved, SUM(is_approve = 1) as approved')
+                ->first();
+
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'not_approved' => (int) ($row->not_approved ?? 0),
+                    'approved' => (int) ($row->approved ?? 0),
+                ],
+            ], 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+                'data' => [],
+            ], 500);
+        }
     }
 
     public function deleteData(Request $request)
@@ -128,7 +170,6 @@ class OthersController extends Controller
                 "success" => true,
                 'message' => 'Data colorimetri no sample ' . $data->no_sampel . ' berhasil dihapus .!',
             ], 200);
-
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
