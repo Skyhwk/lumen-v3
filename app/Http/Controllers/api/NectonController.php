@@ -9,19 +9,14 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
 use App\Services\ApproveAnalystService;
+use App\Services\WorksheetKodeAnalisaService;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 
 class NectonController extends Controller
 {
     public function index(Request $request){
-        $data = Subkontrak::with('ws_value', 'order_detail')
-            ->leftJoin('order_detail','order_detail.no_sampel','=','subkontrak.no_sampel')
-            ->where('subkontrak.parameter', 'Necton')
-            ->where('subkontrak.is_approve', $request->approve)
-            ->where('subkontrak.is_active', true)
-            ->where('subkontrak.is_total', false)
-            ->select('subkontrak.*')
+        $data = WorksheetKodeAnalisaService::subkontrakListingQuery($request, 'Necton')
             ->orderByRaw("
                     CASE 
                         WHEN order_detail.tanggal_terima IS NULL THEN 1
@@ -29,7 +24,7 @@ class NectonController extends Controller
                     END,
                     order_detail.tanggal_terima DESC
                 ");
-        return Datatables::of($data)
+        $response = Datatables::of($data)
             ->editColumn('hasil_json', function ($item) {
                 $hasil = json_decode($item->ws_value->hasil_json ?? '{}', true);
                 return $hasil ?? [];
@@ -78,6 +73,11 @@ class NectonController extends Controller
                             $columnName = $column['name'] ?: $column['data'];
                             $searchValue = $column['search']['value'];
 
+                            if ($columnName === 'kode_analisa') {
+                                WorksheetKodeAnalisaService::filter($query, $searchValue, true);
+                                continue;
+                            }
+
                             // HANYA BOLEH FILTER KOLOM colorimetri
                             if (in_array($columnName, [
                                 'no_sampel',
@@ -97,7 +97,10 @@ class NectonController extends Controller
                     }
                 }
             })
-        ->make(true);
+            ->with('not_approved_count', WorksheetKodeAnalisaService::subkontrakNotApprovedCount('Necton'))
+            ->make(true);
+
+        return WorksheetKodeAnalisaService::enrichJsonResponse($response);
     }
 
     public function approveSampel(Request $request){
@@ -108,6 +111,8 @@ class NectonController extends Controller
             $data->approved_by = $this->karyawan;
             $data->is_approve = 1;
             $data->save();
+
+            WorksheetKodeAnalisaService::forgetSubkontrakNotApprovedCount('Necton');
 
             ApproveAnalystService::noSampel($data->no_sampel)
                 ->approvedBy($this->karyawan)
@@ -140,6 +145,8 @@ class NectonController extends Controller
             $data->is_retest = 1;
             $data->notes_reject_retest  = $request->note;
             $data->save();
+
+            WorksheetKodeAnalisaService::forgetSubkontrakNotApprovedCount('Necton');
 
             $ws_value = WsValueAir::where('id_colorimetri', $request->id)->where('is_active', true)->first();
             if($ws_value){
