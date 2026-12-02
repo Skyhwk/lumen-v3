@@ -148,6 +148,7 @@ class DraftUdaraMikrobiologiController extends Controller
 
             return $item;
         });
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_microbiologi');
         return Datatables::of($data)->make(true);
     }
 
