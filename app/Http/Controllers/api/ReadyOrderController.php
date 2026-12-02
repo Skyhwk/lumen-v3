@@ -3604,35 +3604,17 @@ class ReadyOrderController extends Controller
         $amount,
         $firstPeriode
     ) {
-        $newRequest = clone $request;
-        $newRequest->merge([
+        // Jangan overwrite invoice terakhir setelah dispatch — race dengan CreateInvoiceJob
+        // (job async menimpa invoice lama / insert nominal penuh). Nominal selisih ikut di payload.
+        $this->dispatchAdditionalInvoiceJob($dataOrderHeader, $dataQuotation, 'kontrak', [
+            'variant' => 'kontrak_periode',
+            'periode' => $periode,
+            'first' => true,
+            'first_periode' => $firstPeriode,
+            'custom_amount' => $amount,
             'tagihan_awal' => $amount,
             'keterangan_tagihan' => $request->keterangan_tagihan ?? 'Total Tagihan ',
         ]);
-
-        self::createInvoiceKontrakPeriode(
-            $dataOrderHeader,
-            $dataQuotation,
-            $newRequest,
-            $periode,
-            true,
-            $firstPeriode
-        );
-
-        $lastInvoice = Invoice::where('no_order', $dataOrderHeader->no_order)
-            ->where('periode', $periode)
-            ->where('is_active', 1)
-            ->orderByDesc('id')
-            ->first();
-
-        if ($lastInvoice) {
-            $lastInvoice->nilai_tagihan = $amount;
-            $lastInvoice->piutang       = $amount;
-            $lastInvoice->total_tagihan = $amount;
-            $lastInvoice->updated_by    = 'system revisi order';
-            $lastInvoice->updated_at    = Carbon::now()->format('Y-m-d H:i:s');
-            $lastInvoice->save();
-        }
     }
 
     public function randomstr($str)

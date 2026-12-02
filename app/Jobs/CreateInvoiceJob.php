@@ -241,12 +241,21 @@ class CreateInvoiceJob extends Job
         $noInvoice = $this->generateNoInvoice($cekRekening, $rekening, $invoiceDate);
         $expired = date('Y-m-d', strtotime($tanggalJatuhTempo . ' + 2 years'));
 
-        $tagihanAwal = $firstPeriode
-            ? str_replace(',', '', (string) ($this->payload['tagihan_awal'] ?? 0))
-            : $detail->biaya_akhir;
-        $nilaiTagihan = $first
-            ? $tagihanAwal
-            : ((float) $detail->biaya_akhir - (float) $tagihanAwal);
+        // Reorder selisih: pakai custom_amount langsung (hindari race overwrite invoice lama).
+        if (array_key_exists('custom_amount', $this->payload) && $this->payload['custom_amount'] !== null && $this->payload['custom_amount'] !== '') {
+            $nilaiTagihan = (float) str_replace(',', '', (string) $this->payload['custom_amount']);
+        } else {
+            // Additional invoice: selalu hormati tagihan_awal dari payload bila ada.
+            $hasTagihanAwal = array_key_exists('tagihan_awal', $this->payload)
+                && $this->payload['tagihan_awal'] !== null
+                && $this->payload['tagihan_awal'] !== '';
+            $tagihanAwal = $hasTagihanAwal
+                ? (float) str_replace(',', '', (string) $this->payload['tagihan_awal'])
+                : ($firstPeriode ? 0.0 : (float) $detail->biaya_akhir);
+            $nilaiTagihan = $first
+                ? ($hasTagihanAwal || $firstPeriode ? $tagihanAwal : (float) $detail->biaya_akhir)
+                : ((float) $detail->biaya_akhir - $tagihanAwal);
+        }
 
         if ((float) $nilaiTagihan <= 10) {
             return null;
@@ -275,8 +284,8 @@ class CreateInvoiceJob extends Job
             'keterangan_tambahan' => null,
             'tgl_faktur' => date('Y-m-d H:i:s'),
             'tgl_invoice' => $invoiceDate->format('Y-m-d H:i:s'),
-            'nilai_tagihan' => $first ? $nilaiTagihan : $detail->biaya_akhir - $tagihanAwal,
-            'total_tagihan' => $first ? $detail->biaya_akhir : $detail->biaya_akhir - $tagihanAwal,
+            'nilai_tagihan' => $nilaiTagihan,
+            'total_tagihan' => $nilaiTagihan,
             'rekening' => $cekRekening,
             'nama_pj' => 'Yulia Agustina',
             'jabatan_pj' => 'Account Receivable Adm. Supervisor',
@@ -288,7 +297,7 @@ class CreateInvoiceJob extends Job
             'jabatan_pic' => $orderHeader->jabatan_pic_order,
             'ppnbm' => $detail->total_diskon,
             'ppn' => $detail->total_ppn,
-            'piutang' => $first ? $detail->biaya_akhir : $detail->biaya_akhir - $tagihanAwal,
+            'piutang' => $nilaiTagihan,
             'created_by' => 'System',
             'created_at' => date('Y-m-d H:i:s'),
             'is_emailed' => 0,
