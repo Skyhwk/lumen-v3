@@ -32,6 +32,8 @@ class TicketSkK3Controller extends Controller
     private const K3_DEPARTMENT_ID = 19;
     private const IT_DEPARTMENT_ID = 7;
     private const SUPERADMIN_IDS = [1, 127, 152];
+    /** User yang boleh lihat semua ticket (setara K3), meski bukan dept K3/IT. */
+    private const VIEW_ALL_TICKET_USER_IDS = [13]; // Sucita Rahmi
     private const MENU_URL = '/request/ticket-sk-k3';
     private const VOIDABLE_STATUSES = ['WAITING APPROVE', 'WAITING PROCESS', 'PROCESS'];
     private const EDITABLE_STATUSES = ['WAITING APPROVE', 'WAITING PROCESS'];
@@ -55,7 +57,9 @@ class TicketSkK3Controller extends Controller
 
     private function canViewAllTickets(): bool
     {
-        return $this->isK3Team() || $this->isItProgrammingTeam();
+        return $this->isK3Team()
+            || $this->isItProgrammingTeam()
+            || in_array((int) $this->user_id, self::VIEW_ALL_TICKET_USER_IDS, true);
     }
 
     private function isSalesTeam(): bool
