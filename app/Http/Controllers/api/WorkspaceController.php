@@ -20,6 +20,8 @@ use App\Models\WsValueEmisiCerobong;
 use App\Models\MasterKategori;
 use App\Models\Parameter;
 use App\Models\OrderDetail;
+use App\Models\DataKodeAnalisa;
+use App\Services\KodeAnalisaService;
 use Illuminate\Http\Request;
 use Yajra\Datatables\Datatables;
 
@@ -100,9 +102,35 @@ class WorkspaceController extends Controller
                 }
             }
 
+            $kodeService = new KodeAnalisaService();
+            $kodeRows = DataKodeAnalisa::whereIn('no_sampel', $samples)->orderBy('id')->get()->groupBy('no_sampel');
+
             foreach ($header->details as $detail) {
                 $detail->waktu_prepare = $detail->created_at;
                 $detail->waktu_input_hasil = $waktuInputMap[$detail->no_sampel] ?? null;
+                $paramName = $header->parameter;
+                $detail->kode_analisa = $kodeService->resolveKodeLengkap(
+                    $detail->no_sampel,
+                    null,
+                    null,
+                    $paramName
+                );
+                $detail->data_kode_analisa = ($kodeRows[$detail->no_sampel] ?? collect())
+                    ->filter(function ($row) use ($paramName) {
+                        return $paramName === null || $paramName === '' || $row->nama_parameter === $paramName;
+                    })
+                    ->values()
+                    ->map(function ($row) {
+                        return [
+                            'jenis_botol' => $row->jenis_botol,
+                            'id_parameter' => (int) $row->id_parameter,
+                            'nama_parameter' => $row->nama_parameter,
+                            'kode_analisa' => $row->kode_analisa,
+                            'no_urut' => $row->no_urut,
+                            'kode_lengkap' => $row->kode_lengkap,
+                        ];
+                    })
+                    ->all();
             }
 
             return response()->json([

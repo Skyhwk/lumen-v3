@@ -11,7 +11,9 @@ use Carbon\Carbon;
 
 Carbon::setLocale('id');
 
-use App\Models\{Ftc, ScanSampelAnalis, ScanSampelTc, OrderDetail};
+use App\Models\{Ftc, ScanSampelAnalis, ScanSampelTc, OrderDetail, DataKodeAnalisa};
+use App\Services\KodeAnalisaService;
+use Illuminate\Validation\ValidationException;
 
 class VerifikasiLabISLController extends Controller
 {
@@ -265,6 +267,28 @@ class VerifikasiLabISLController extends Controller
             }
         }
 
+        $kodeAnalisa = [];
+        if (!empty($scan->no_sampel)) {
+            $kodeAnalisa = DataKodeAnalisa::where('no_sampel', $scan->no_sampel)
+                ->orderBy('id')
+                ->get()
+                ->map(function ($row) {
+                    return [
+                        'id' => (int) $row->id,
+                        'no_sampel' => $row->no_sampel,
+                        'jenis_botol' => $row->jenis_botol,
+                        'id_parameter' => (int) $row->id_parameter,
+                        'nama_parameter' => $row->nama_parameter,
+                        'kode_analisa' => $row->kode_analisa,
+                        'no_urut' => $row->no_urut,
+                        'kode_lengkap' => $row->kode_lengkap,
+                        'tanggal_scanned' => $row->tanggal_scanned,
+                    ];
+                })
+                ->values()
+                ->all();
+        }
+
         return response()->json([
             'message' => 'Botol dengan no sampel tersebut berhasil di dapatkan',
             'status' => '200',
@@ -272,7 +296,8 @@ class VerifikasiLabISLController extends Controller
             'no_sampel' => $scan->no_sampel ?? null,
             'penamaan_titik' => $orderDetail ? $orderDetail->keterangan_1 : null,
             'total_parameter' => $totalParameter,
-            'data_scan' => $data_scanned_analis
+            'data_scan' => $data_scanned_analis,
+            'kode_analisa' => $kodeAnalisa,
         ], 200);
     }
 
@@ -423,11 +448,25 @@ class VerifikasiLabISLController extends Controller
             $ftc->user_laboratory = $this->user_id;
             $ftc->save();
 
+            // Validasi template sync; pembentukan data Kode Analisa (foreach param) via job.
+            $kodeService = new KodeAnalisaService();
+            $kodeService->validateForSample($no_sampel);
+
             // $order_detail->tanggal_terima = Carbon::now()->format('Y-m-d');
             // $order_detail->save();
 
             DB::commit();
+
+            $kodeService->dispatchRecordForSample($no_sampel, null, 'verifikasi_lab_submit');
+
             return response()->json(['message' => 'Data berhasil disimpan dengan no sample ' . $request->no_sampel, 'status' => '201'], 201);
+        } catch (ValidationException $th) {
+            DB::rollBack();
+            $message = collect($th->errors())->flatten()->first() ?: $th->getMessage();
+            return response()->json([
+                'message' => $message,
+                'status' => '422'
+            ], 422);
         } catch (\Exception $th) {
             DB::rollBack();
             return response()->json([
