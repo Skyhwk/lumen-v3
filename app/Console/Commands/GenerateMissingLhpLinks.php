@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Http\Controllers\api\GenerateHasilPengujianController;
 use App\Models\LinkLhp;
 use App\Models\OrderHeader;
+use App\Models\ppi\Users as PortalUser;
 use Illuminate\Console\Command;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -52,7 +53,7 @@ class GenerateMissingLhpLinks extends Command
         try {
             $targets = $this->findTargets($orderNumber, $firstPeriod);
         } catch (PDOException $error) {
-            $this->error('Gagal membaca order atau Link LHP. Periksa koneksi database.');
+            $this->error('Gagal membaca order, Link LHP, atau akun Portal Pelanggan. Periksa koneksi database.');
             return self::FAILURE;
         }
 
@@ -89,7 +90,7 @@ class GenerateMissingLhpLinks extends Command
 
     private function findTargets(string $orderNumber, string $firstPeriod): array
     {
-        return DB::table('order_header as oh')
+        $orders = DB::table('order_header as oh')
             ->join('order_detail as od', 'od.id_order_header', '=', 'oh.id')
             ->when($orderNumber !== '', fn ($query) => $query->where('oh.no_order', $orderNumber))
             ->where('oh.is_active', true)
@@ -120,8 +121,35 @@ class GenerateMissingLhpLinks extends Command
             ->distinct()
             ->orderBy('oh.no_order')
             ->orderBy('od.periode')
-            ->get(['oh.no_order', 'od.periode'])
+            ->get(['oh.no_order', 'oh.id_pelanggan', 'od.periode']);
+
+        if ($orders->isEmpty()) {
+            return [];
+        }
+
+        $portalIds = [];
+        $users = PortalUser::where('is_active', true)
+            ->whereNotNull('id_pelanggan')
+            ->select('id_pelanggan')
+            ->cursor();
+
+        foreach ($users as $user) {
+            $customerIds = json_decode($user->id_pelanggan, true);
+            if (!is_array($customerIds)) {
+                continue;
+            }
+
+            foreach ($customerIds as $customerId) {
+                if (is_string($customerId)) {
+                    $portalIds[$customerId] = true;
+                }
+            }
+        }
+
+        return $orders
+            ->filter(fn ($order) => isset($portalIds[$order->id_pelanggan]))
             ->map(fn ($order) => [$order->no_order, $order->periode])
+            ->values()
             ->all();
     }
 
