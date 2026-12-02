@@ -15,32 +15,16 @@ use App\Models\OrderDetail;
 use App\Models\WsValueAir;
 use Carbon\Carbon;
 use DB;
+use App\Services\WorksheetKodeAnalisaService;
 
 class TotalAirController extends Controller
 {
     public function index(Request $request){
-        $data = Colorimetri::with('ws_value', 'order_detail')
-            ->where('colorimetri.is_approved', $request->approve)
-            ->where('colorimetri.is_active', true)
-            ->where('colorimetri.is_total', false)
-            ->where('colorimetri.template_stp', $request->template_stp)
-            ->select('colorimetri.*')
-            ->orderByRaw("
-                CASE 
-                    WHEN colorimetri.tanggal_terima IS NULL THEN 1
-                    ELSE 0
-                END,
-                colorimetri.tanggal_terima DESC
-            ");
-        return Datatables::of($data)
-            ->addColumn('tanggal_terima', function ($item) {
-                return $item->order_detail->tanggal_terima ?? '-';
-            })
+        // Parameter Total (template 76): urut id DESC (PK) jauh lebih cepat daripada sort tanggal_terima/created_at full scan.
+        $data = WorksheetKodeAnalisaService::listingQuery($request, true)
+            ->orderByDesc('colorimetri.id');
 
-            ->addColumn('kategori_3', function ($item) {
-                return $item->order_detail->kategori_3 ?? '-';
-            })
-
+        $response = Datatables::of($data)
             ->filterColumn('tanggal_terima', function ($query, $keyword) {
                 $query->whereHas('order_detail', function ($query) use ($keyword) {
                     $query->where('tanggal_terima', 'like', "%{$keyword}%");
@@ -77,6 +61,11 @@ class TotalAirController extends Controller
                             $columnName = $column['name'] ?: $column['data'];
                             $searchValue = $column['search']['value'];
 
+                            if ($columnName === 'kode_analisa') {
+                                WorksheetKodeAnalisaService::filter($query, $searchValue);
+                                continue;
+                            }
+
                             // HANYA BOLEH FILTER KOLOM colorimetri
                             if (in_array($columnName, [
                                 'no_sampel',
@@ -96,7 +85,10 @@ class TotalAirController extends Controller
                     }
                 }
             })
-        ->make(true);
+            ->with('not_approved_count', WorksheetKodeAnalisaService::notApprovedCountForList($request))
+            ->make(true);
+
+        return WorksheetKodeAnalisaService::enrichJsonResponse($response);
     }
 
     public function showDetail(Request $request){
@@ -159,6 +151,8 @@ class TotalAirController extends Controller
             $Colorimetri->is_approved = true;
             $Colorimetri->save();
 
+            WorksheetKodeAnalisaService::forgetNotApprovedCount($Colorimetri->template_stp);
+
             DB::commit();
 
             return response()->json([
@@ -179,6 +173,8 @@ class TotalAirController extends Controller
             $Colorimetri = Colorimetri::where('id', $request->id)->first();
             $Colorimetri->is_active = false;
             $Colorimetri->save();
+
+            WorksheetKodeAnalisaService::forgetNotApprovedCount($Colorimetri->template_stp);
 
             $ws_value = WsValueAir::where('id_colorimetri', $Colorimetri->id)->first();
             if($ws_value){
