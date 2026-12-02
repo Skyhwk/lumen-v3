@@ -60,23 +60,16 @@ class PenggunaanMobilController extends Controller
             ->whereColumn('pmd.header_id', 'h.id')
             ->where('pmd.is_active', true)
             ->where(function ($match) use ($keyword) {
-              $match->where(function ($sampler) use ($keyword) {
-                $sampler->where(function ($source) {
-                  $source->whereNull('pmd.driver_source')->orWhere('pmd.driver_source', 'sampler');
-                })->whereExists(function ($name) use ($keyword) {
-                  $name->select(DB::raw(1))
-                    ->from('master_driver as md')
-                    ->whereColumn('md.user_id', 'pmd.driver_id')
-                    ->where('md.nama_driver', 'like', "%{$keyword}%");
-                });
-              })->orWhere(function ($driverGa) use ($keyword) {
-                $driverGa->where('pmd.driver_source', 'driver_ga')
-                  ->whereExists(function ($name) use ($keyword) {
-                    $name->select(DB::raw(1))
-                      ->from('master_karyawan as mk')
-                      ->whereColumn('mk.id', 'pmd.driver_id')
-                      ->where('mk.nama_lengkap', 'like', "%{$keyword}%");
-                  });
+              $match->whereExists(function ($name) use ($keyword) {
+                $name->select(DB::raw(1))
+                  ->from('master_driver as md')
+                  ->whereColumn('md.user_id', 'pmd.driver_id')
+                  ->where('md.nama_driver', 'like', "%{$keyword}%");
+              })->orWhereExists(function ($name) use ($keyword) {
+                $name->select(DB::raw(1))
+                  ->from('master_karyawan as mk')
+                  ->whereColumn('mk.id', 'pmd.driver_id')
+                  ->where('mk.nama_lengkap', 'like', "%{$keyword}%");
               });
             });
         });
@@ -507,7 +500,6 @@ class PenggunaanMobilController extends Controller
         PenggunaanMobilDriver::create([
           'header_id' => $header->id,
           'driver_id' => $driverSourceId,
-          'driver_source' => $driverSource,
           'created_at' => date('Y-m-d H:i:s'),
           'created_by' => $this->karyawan,
           'is_active' => true,
@@ -646,7 +638,7 @@ class PenggunaanMobilController extends Controller
     $names = PenggunaanMobilDriver::where('header_id', $headerId)
       ->where('is_active', true)
       ->get()
-      ->map(fn ($pivot) => $this->driverName($pivot->driver_source, $pivot->driver_id))
+      ->map(fn ($pivot) => $this->driverName($pivot->driver_id))
       ->filter()
       ->values();
 
@@ -655,17 +647,18 @@ class PenggunaanMobilController extends Controller
     return $cache[$headerId];
   }
 
-  protected function driverName(?string $source, $driverId): ?string
+  protected function driverName($driverId): ?string
   {
     if (!$driverId) {
       return null;
     }
 
-    if ($source === 'driver_ga') {
-      return MasterKaryawan::where('id', $driverId)->value('nama_lengkap');
+    $samplerName = MasterDriver::where('user_id', $driverId)->value('nama_driver');
+    if ($samplerName) {
+      return $samplerName;
     }
 
-    return MasterDriver::where('user_id', $driverId)->value('nama_driver');
+    return MasterKaryawan::where('id', $driverId)->value('nama_lengkap');
   }
 
   protected function normalizeIdList($ids, $single = null): array
@@ -922,9 +915,11 @@ class PenggunaanMobilController extends Controller
       return null;
     }
 
+    $driverId = (int) $pivot->driver_id;
+
     return [
-      'source' => $pivot->driver_source ?: 'sampler',
-      'source_id' => (int) $pivot->driver_id,
+      'source' => MasterDriver::where('user_id', $driverId)->exists() ? 'sampler' : 'driver_ga',
+      'source_id' => $driverId,
     ];
   }
 
