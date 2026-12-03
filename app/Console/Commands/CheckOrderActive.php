@@ -468,7 +468,7 @@ class CheckOrderActive extends Command
             ? ($d['tanggal_terima'] ?? null)
             : ($isDirect ? ($d['tanggal_terima'] ?? null) : ($d['tanggal_terima'] ?? null));
 
-        if($d['kategori_2'] == '1-Air')
+        if($d['kategori_2'] == '1-Air' && !empty($d['tanggal_terima']))
         {
             // do if water get from fdl
             $samplingDate = $d['tanggal_sampling'];

@@ -319,37 +319,42 @@ class WsFinalEmisiEmisiSumberTidakBergerakController extends Controller
                         'success' => false,
                     ], 404);
                 }
-                $nilaiUji = $this->parseNumericHasilUji($rawHasil);
-                if ($nilaiUji === null) {
-                    return response()->json([
-                        'message' => 'Nilai uji tidak valid untuk koreksi O2.',
-                        'success' => false,
-                    ], 422);
-                }
-                $o2 = (float) $dataLapangan->O2;
-                $pembagiO2 = 21 - $o2;
-                if (abs($pembagiO2) < 1e-9) {
-                    return response()->json([
-                        'message' => 'Nilai O2 lapangan tidak valid untuk koreksi.',
-                        'success' => false,
-                    ], 422);
-                }
-                $hasil = ((21 - $faktor_koreksi) / $pembagiO2) * $nilaiUji;
-                $getSatuan = new HelperSatuan;
-                $index = $satuan ? $getSatuan->emisi($satuan) : null;
-                $parameterId = $request->filled('id_parameter')
-                    ? (int) $request->id_parameter
-                    : Parameter::where('nama_lab', $request->parameter)
-                        ->where('id_kategori', 5)
-                        ->where('is_active', true)
-                        ->value('id');
                 $keterangan[] = 'Angka koreksi ' . $faktor_koreksi . '%';
                 $wsValue->input_koreksi = $faktor_koreksi;
-                $wsValue->nil_koreksi = $this->formatHasilKoreksiO2WithMdl(
-                    $hasil,
-                    $index ?? '',
-                    $parameterId ? (int) $parameterId : null
-                );
+                // kalau hasil nya mdl maka gunakan hasil mdl pada nil_koreksi
+                if (strpos($rawHasil, '<') !== false) {
+                    $wsValue->nil_koreksi = $rawHasil;
+                } else {
+                    $nilaiUji = $this->parseNumericHasilUji($rawHasil);
+                    if ($nilaiUji === null) {
+                        return response()->json([
+                            'message' => 'Nilai uji tidak valid untuk koreksi O2.',
+                            'success' => false,
+                        ], 422);
+                    }
+                    $o2 = (float) $dataLapangan->O2;
+                    $pembagiO2 = 21 - $o2;
+                    if (abs($pembagiO2) < 1e-9) {
+                        return response()->json([
+                            'message' => 'Nilai O2 lapangan tidak valid untuk koreksi.',
+                            'success' => false,
+                        ], 422);
+                    }
+                    $hasil = ((21 - $faktor_koreksi) / $pembagiO2) * $nilaiUji;
+                    $getSatuan = new HelperSatuan;
+                    $index = $satuan ? $getSatuan->emisi($satuan) : null;
+                    $parameterId = $request->filled('id_parameter')
+                        ? (int) $request->id_parameter
+                        : Parameter::where('nama_lab', $request->parameter)
+                            ->where('id_kategori', 5)
+                            ->where('is_active', true)
+                            ->value('id');
+                    $wsValue->nil_koreksi = $this->formatHasilKoreksiO2WithMdl(
+                        $hasil,
+                        $index ?? '',
+                        $parameterId ? (int) $parameterId : null
+                    );
+                }
                 $wsValue->keterangan_koreksi = json_encode($keterangan);
                 $wsValue->C3_persen = $dataLapangan->O2;
                 if ($satuan) {

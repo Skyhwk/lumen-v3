@@ -10,7 +10,7 @@ class Gravimetri
 		$rerata2 = ($data->bki1 + $data->bki2) / 2;
 		$hasil = ((($rerata2 - $rerata1) * 1000) / $data->vs) * $data->fp;
 
-		$rumus = number_format(round($hasil, 3), 4, '.', '');
+		$rumus = number_format($hasil, 4, '.', '');
 		$NaCl = $rumus;
 
 		if (!is_null($mdl) && $rumus < $mdl) {
