@@ -34,9 +34,9 @@ class GenerateDokumenKaryawanService
 
     private $temporaryBackgroundPath;
 
-    public function generate(int $karyawanId, ?int $newRecruitmentId = null, ?int $penanggungJawabId = null, bool $penanggungJawabFromPersonnelRequest = false, ?string $generatedBy = null): array
+    public function generate(int $karyawanId, ?int $newRecruitmentId = null, ?MasterKaryawan $selectedManager = null, bool $penanggungJawabFromPersonnelRequest = false, ?string $generatedBy = null): array
     {
-        $data = $this->prepareData($karyawanId, $newRecruitmentId, $penanggungJawabId, $penanggungJawabFromPersonnelRequest, $generatedBy);
+        $data = $this->prepareData($karyawanId, $newRecruitmentId, $selectedManager, $penanggungJawabFromPersonnelRequest, $generatedBy);
 
         // Setiap generator dokumen menggunakan data bersama yang sama.
         // Tambahkan hasil generator ke array ini saat template dokumennya siap.
@@ -1249,7 +1249,7 @@ class GenerateDokumenKaryawanService
         }
     }
 
-    private function prepareData(int $karyawanId, ?int $newRecruitmentId = null, ?int $penanggungJawabId = null, bool $penanggungJawabFromPersonnelRequest = false, ?string $generatedBy = null): array
+    private function prepareData(int $karyawanId, ?int $newRecruitmentId = null, ?MasterKaryawan $selectedManager = null, bool $penanggungJawabFromPersonnelRequest = false, ?string $generatedBy = null): array
     {
         $karyawan = MasterKaryawan::with([
             'jabatan',
@@ -1277,16 +1277,10 @@ class GenerateDokumenKaryawanService
         $penanggungJawab = null;
         $namaPenanggungJawab = null;
         $jabatanPenanggungJawab = null;
-        if ($penanggungJawabId) {
-            $penanggungJawabRecord = PenanggungJawabDokumenKaryawan::query()
-                ->where('id', $penanggungJawabId)
-                ->where('is_active', 1)
-                ->first();
-            if (!$penanggungJawabRecord) {
-                throw new RuntimeException('Penanggung jawab tidak ditemukan.');
-            }
-            $namaPenanggungJawab = $this->camelCaseTeks($penanggungJawabRecord->nama_karyawan);
-            $jabatanPenanggungJawab = $this->camelCaseTeks($penanggungJawabRecord->jabatan);
+        if ($selectedManager) {
+            $penanggungJawab = $selectedManager;
+            $namaPenanggungJawab = $this->camelCaseTeks($selectedManager->nama_lengkap);
+            $jabatanPenanggungJawab = $this->jabatanDokumen($selectedManager) ?: $this->camelCaseTeks($selectedManager->grade);
         } elseif ($penanggungJawabFromPersonnelRequest && $recruitment) {
             $namaDariPermintaan = trim((string) optional($recruitment->personnelRequest)->created_by);
             if ($namaDariPermintaan !== '') {
@@ -1307,6 +1301,7 @@ class GenerateDokumenKaryawanService
         return [
             'karyawan' => $karyawan,
             'recruitment' => $recruitment,
+            'sprj_contract_period' => $selectedManager ? $this->sprjContractPeriod($karyawan) : null,
             'salary' => MasterSallary::where('id_karyawan', $karyawan->id)
                 ->where('is_active', 1)
                 ->orderByDesc('id')
@@ -1592,19 +1587,27 @@ class GenerateDokumenKaryawanService
         $recruitment = $data['recruitment'];
         $salary = $data['salary'];
         $identity = $this->buildSpkbViewData($data, $noDokumen);
-        $recruitmentManager = MasterKaryawan::query()
-            ->where('is_active', true)
-            ->whereRaw("TRIM(nama_lengkap) <> ''")
-            ->where(function ($query) {
-                $query->where('id_jabatan', RecruitmentManagerAccess::JABATAN_ID)
-                    ->orWhereRaw('LOWER(TRIM(jabatan)) = ?', [strtolower(RecruitmentManagerAccess::JABATAN_NAME)]);
-            })
-            ->orderByRaw('CASE WHEN id_jabatan = ? THEN 0 ELSE 1 END', [RecruitmentManagerAccess::JABATAN_ID])
-            ->orderBy('id')
-            ->first(['nama_lengkap']);
-        $period = $this->sprjAgreementPeriod($karyawan, $salary);
+        $contractPeriod = $data['sprj_contract_period'] ?? null;
+        $penanggungJawab = $data['penanggung_jawab'] ?? [];
+        if (!$contractPeriod) {
+            $recruitmentManager = MasterKaryawan::query()
+                ->where('is_active', true)
+                ->whereRaw("TRIM(nama_lengkap) <> ''")
+                ->where(function ($query) {
+                    $query->where('id_jabatan', RecruitmentManagerAccess::JABATAN_ID)
+                        ->orWhereRaw('LOWER(TRIM(jabatan)) = ?', [strtolower(RecruitmentManagerAccess::JABATAN_NAME)]);
+                })
+                ->orderByRaw('CASE WHEN id_jabatan = ? THEN 0 ELSE 1 END', [RecruitmentManagerAccess::JABATAN_ID])
+                ->orderBy('id')
+                ->first(['nama_lengkap']);
+            $penanggungJawab = [
+                'nama' => $this->camelCaseTeks(optional($recruitmentManager)->nama_lengkap),
+                'jabatan' => $recruitmentManager ? RecruitmentManagerAccess::JABATAN_NAME : null,
+            ];
+        }
+        $period = $contractPeriod ?? $this->sprjAgreementPeriod($karyawan, $salary);
         $startDate = $period['start'];
-        $endDate = $period['end'] ? $period['end']->copy()->subDay() : null;
+        $endDate = $period['end'];
         $gajiPokok = (float) optional($salary)->gaji_pokok;
         $tunjangan = (float) optional($salary)->tunjangan_kerja;
         $bpjsKes = (float) optional($data['bpjs_kesehatan'])->nominal_potongan_karyawan;
@@ -1614,14 +1617,27 @@ class GenerateDokumenKaryawanService
         $totalPotongan = $bpjsKes + $bpjsTk + $pph21 + $pencadangan;
         $periodePencadangan = $this->periodePencadangan($data['pencadangan_upah'], $startDate, $endDate);
         $pengembalianPencadangan = $this->jadwalPengembalianPencadangan($data['pencadangan_upah'], $endDate);
+        $grade = strtoupper(trim((string) (
+            ($karyawan->kategori_grade ?? null)
+            ?: ($karyawan->grade ?? null)
+            ?: optional(optional($recruitment)->personnelRequest)->grade_master_karyawan
+        )));
+        $arahHariLiburPerGrade = [
+            'STAFF' => 'berikutnya',
+            'SPV' => 'berikutnya',
+            'SUPERVISOR' => 'berikutnya',
+            'MANAGER' => 'sebelumnya',
+            'SENIOR MANAGER' => 'sebelumnya',
+        ];
+        $jadwalPenggajian = $this->angkaPayroll(optional($salary)->jadwal_penggajian, 0);
 
         return [
             'noDokumen' => $noDokumen,
             'noPengesahan' => $noPengesahan,
             'karyawan' => $karyawan,
             'recruitment' => $recruitment,
-            'namaPenanggungJawab' => $this->camelCaseTeks(optional($recruitmentManager)->nama_lengkap) ?: '-',
-            'jabatanPenanggungJawab' => $recruitmentManager ? RecruitmentManagerAccess::JABATAN_NAME : '-',
+            'namaPenanggungJawab' => ($penanggungJawab['nama'] ?? null) ?: '-',
+            'jabatanPenanggungJawab' => ($penanggungJawab['jabatan'] ?? null) ?: '-',
             'namaKaryawan' => $identity['namaKaryawan'],
             'jabatanKaryawan' => $this->jabatanDokumen($karyawan) ?: '-',
             'namaNik' => $identity['namaNik'],
@@ -1659,8 +1675,10 @@ class GenerateDokumenKaryawanService
             'metodePembayaran' => $this->labelMetodePembayaran(optional($salary)->metode_pembayaran_gaji),
             'rekeningGaji' => $this->barisRekeningGaji($data['rekening'] ?? null),
             'jumlahHariKerja' => $this->angkaPayroll(optional($salary)->jumlah_hari_kerja, 1),
-            'jadwalPenggajian' => $this->angkaPayroll(optional($salary)->jadwal_penggajian, 0),
+            'jadwalPenggajian' => $jadwalPenggajian,
+            'jadwalPenggajianTerbilang' => $jadwalPenggajian === null ? null : ($jadwalPenggajian === 0 ? 'nol' : $this->terbilang($jadwalPenggajian)),
             'tanggalPenggajian' => $this->angkaPayroll(optional($salary)->tanggal_penggajian, 1),
+            'arahHariLiburGrade' => $arahHariLiburPerGrade[$grade] ?? null,
             'penyesuaianHariLibur' => strtolower(trim((string) optional($salary)->penyesuaian_hari_libur)) === 'sebelum'
                 ? 'sebelum'
                 : 'setelah',
@@ -1944,6 +1962,21 @@ class GenerateDokumenKaryawanService
         return $days[$date->format('l')] ?? $date->format('l');
     }
 
+    private function sprjContractPeriod(MasterKaryawan $karyawan): array
+    {
+        if (empty($karyawan->tgl_mulai_kerja) || empty($karyawan->tgl_berakhir_kontrak)) {
+            throw new RuntimeException('Tanggal masuk kerja dan tanggal berakhir kontrak wajib diisi untuk membuat SPRJ.');
+        }
+
+        $start = Carbon::parse($karyawan->tgl_mulai_kerja)->startOfDay();
+        $end = Carbon::parse($karyawan->tgl_berakhir_kontrak)->startOfDay();
+        if ($start->year < 1 || $end->year < 1 || $end->lt($start)) {
+            throw new RuntimeException('Tanggal berakhir kontrak harus sama dengan atau setelah tanggal masuk kerja.');
+        }
+
+        return ['start' => $start, 'end' => $end, 'jumlah' => null, 'satuan' => null];
+    }
+
     private function sprjAgreementPeriod($karyawan, $salary): array
     {
         $startDate = !empty($karyawan->tgl_mulai_kerja) ? Carbon::parse($karyawan->tgl_mulai_kerja) : null;
@@ -1957,7 +1990,7 @@ class GenerateDokumenKaryawanService
 
             return [
                 'start' => $startDate,
-                'end' => $endDate,
+                'end' => $endDate->subDay(),
                 'jumlah' => $amount,
                 'satuan' => $unit,
             ];

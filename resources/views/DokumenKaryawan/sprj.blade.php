@@ -156,9 +156,13 @@
     <tr>
         <td class="number">1.</td>
         <td>
-            Jangka waktu Perjanjian ini adalah selama
-            <strong>{{ $jumlahJangkaWaktu ?: '-' }} ({{ $jumlahJangkaWaktuTerbilang }}) {{ $satuanJangkaWaktu }}</strong>,
-            terhitung dari tanggal <strong>{{ $tanggalMulai }}</strong> sampai dengan
+            @if($jumlahJangkaWaktu)
+                Jangka waktu Perjanjian ini adalah selama
+                <strong>{{ $jumlahJangkaWaktu }} ({{ $jumlahJangkaWaktuTerbilang }}) {{ $satuanJangkaWaktu }}</strong>, terhitung dari
+            @else
+                Perjanjian ini berlaku sejak
+            @endif
+            tanggal <strong>{{ $tanggalMulai }}</strong> sampai dengan
             tanggal <strong>{{ $tanggalSelesai }}</strong>.
         </td>
     </tr>
@@ -358,16 +362,15 @@
         <td>
             @if($tanggalPenggajian !== null)
                 Pembayaran akan diberikan pada tanggal {{ $tanggalPenggajian }} bulan berikutnya,
-                atau jika tanggal tersebut jatuh bertepatan dengan hari libur, maka pembayaran akan diberikan pada hari kerja {{ $penyesuaianHariLibur === 'sebelum' ? 'sebelumnya' : 'berikutnya' }}.
-            @elseif($jumlahHariKerja !== null && $jadwalPenggajian !== null)
-                Pembayaran akan diberikan {{ $jumlahHariKerja }} hari kerja setelah hari kerja pertama bulan
-                berikutnya (H+{{ $jadwalPenggajian }}), atau jika tanggal tersebut
-                jatuh bertepatan dengan hari libur, maka pembayaran akan diberikan pada hari kerja
-                berikutnya.
+                atau jika tanggal tersebut jatuh bertepatan dengan hari libur, maka pembayaran akan diberikan pada hari kerja {{ $arahHariLiburGrade ?? ($penyesuaianHariLibur === 'sebelum' ? 'sebelumnya' : 'berikutnya') }}.
+            @elseif($jadwalPenggajian !== null)
+                Pembayaran akan diberikan {{ $jadwalPenggajian }} ({{ $jadwalPenggajianTerbilang }}) hari kerja setelah hari kerja pertama bulan berikutnya H+{{ $jadwalPenggajian }},
+                atau jika tanggal tersebut jatuh bertepatan dengan hari libur, maka pembayaran akan diberikan pada hari kerja
+                {{ $arahHariLiburGrade ?? 'sebelumnya / berikutnya' }}.
             @else
                 Pembayaran akan diberikan sejumlah hari kerja setelah hari kerja pertama bulan berikutnya / pada tanggal
                 yang ditentukan <strong>Perusahaan</strong> di bulan berikutnya. Apabila tanggal tersebut jatuh bertepatan dengan hari libur,
-                pembayaran akan diberikan pada hari kerja sebelumnya / berikutnya sesuai ketentuan <strong>Perusahaan</strong>.
+                pembayaran akan diberikan pada hari kerja {{ $arahHariLiburGrade ?? 'sebelumnya / berikutnya' }} sesuai ketentuan <strong>Perusahaan</strong>.
             @endif
         </td>
     </tr>
@@ -387,7 +390,7 @@
 </table>
 
 <div class="article-title"><div>Pasal 8</div><div>Berakhirnya Masa Pelatihan</div></div>
-<p>Masa pelatihan dalam <strong>Perjanjian</strong> ini berakhir dengan sendirinya apabila:</p>
+<p style="margin-bottom: 1mm;">Masa pelatihan dalam <strong>Perjanjian</strong> ini berakhir dengan sendirinya apabila:</p>
 <table class="clause">
     <tr>
         <td class="letter">a.</td>
