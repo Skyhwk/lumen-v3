@@ -33,6 +33,7 @@ use App\Models\DataLapanganLingkunganHidup;
 use App\Models\DataLapanganLingkunganKerja;
 use App\Models\DetailLingkunganKerja;
 use App\Models\LhpsAdverseOdorHeader;
+use App\Models\LhpsLingHeader;
 use App\Models\ParameterFdl;
 use Carbon\Carbon;
 use Exception;
@@ -535,6 +536,61 @@ class DraftAdverseOdorController extends Controller
             return response()->json([
                 'error' => 'Terjadi kesalahan server',
                 'message' => $e->getMessage()
+            ], 500);
+        }
+    }
+
+    public function handleDatadetail(Request $request)
+    {
+        return $this->detailFromLingHeader($request);
+    }
+
+    private function detailFromLingHeader(Request $request)
+    {
+        try {
+            $header = LhpsLingHeader::with('lhpsLingDetail')
+                ->where('no_lhp', $request->cfr)
+                ->where('is_active', true)
+                ->first();
+
+            $data = [];
+            if ($header) {
+                foreach ($header->lhpsLingDetail as $val) {
+                    $data[] = [
+                        'id' => $val->id,
+                        'parameter_lab' => $val->parameter_lab,
+                        'no_sampel' => $val->no_sampel,
+                        'akr' => $val->akr,
+                        'parameter' => $val->parameter,
+                        'satuan' => $val->satuan,
+                        'nilai_persyaratan' => $val->baku_mutu ?? '-',
+                        'jenis_persyaratan' => $val->nama_header ?? '-',
+                        'hasil_uji' => $val->hasil_uji,
+                        'methode' => $val->methode,
+                        'durasi' => $val->durasi,
+                        'status' => $val->akr == 'ẍ' ? 'BELUM AKREDITASI' : 'AKREDITASI',
+                        'penamaan_titik' => $val->deskripsi_titik,
+                        'tanggal_sampling' => $val->tanggal_sampling,
+                    ];
+                }
+            }
+
+            return response()->json([
+                'status' => true,
+                'data' => $data,
+                'next_page' => [],
+                'spesifikasi_method' => ['-'],
+                'many_no_sampel' => count($data) > 1,
+                'keterangan' => [
+                    '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
+                    '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
+                    'ẍ Parameter belum terakreditasi.',
+                ],
+            ], 201);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Terjadi kesalahan: ' . $e->getMessage(),
             ], 500);
         }
     }
