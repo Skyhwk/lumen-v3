@@ -32,59 +32,6 @@ class WsFinalAirController extends Controller
 {
 	public function index(Request $request)
 	{
-		[$data, $lengkap] = $this->collectAirRows($request, $request->has('uji_status'));
-
-		if ($request->has('uji_status')) {
-			$statusFilter = $request->get('uji_status');
-			$data = $data->filter(function ($item) use ($lengkap, $statusFilter) {
-				$isLengkap = $lengkap[$item->id] ?? false;
-				if ($statusFilter === 'lengkap') {
-					return $isLengkap;
-				}
-				if ($statusFilter === 'belum_lengkap') {
-					return !$isLengkap;
-				}
-
-				return true;
-			})->values();
-		}
-
-		return Datatables::of($data)->make(true);
-	}
-
-	public function tabCounts(Request $request)
-	{
-		try {
-			[$data, $lengkap] = $this->collectAirRows($request, true);
-			$data = $this->filterByColumnSearch($data, $request);
-			$tested = 0;
-			$notTested = 0;
-			foreach ($data as $item) {
-				if ($lengkap[$item->id] ?? false) {
-					$tested++;
-				} else {
-					$notTested++;
-				}
-			}
-
-			return response()->json([
-				'success' => true,
-				'data' => [
-					'tested' => $tested,
-					'not_tested' => $notTested,
-				],
-			], 200);
-		} catch (\Exception $e) {
-			return response()->json([
-				'success' => false,
-				'message' => $e->getMessage(),
-				'data' => [],
-			], 500);
-		}
-	}
-
-	private function collectAirRows(Request $request, bool $annotateStatus = false)
-	{
 		$data = OrderDetail::with(
 			'wsValueAir',
 			'dataLapanganAir'
@@ -121,8 +68,7 @@ class WsFinalAirController extends Controller
 			});
 		}
 
-		$lengkap = [];
-		if ($annotateStatus) {
+		if ($request->has('uji_status')) {
 			$noSampel = $data->pluck('no_sampel')->toArray();
 			$models = [
 				Colorimetri::class,
@@ -144,53 +90,27 @@ class WsFinalAirController extends Controller
 				->groupBy('no_sampel')
 				->map(fn ($items) => $items->pluck('parameter')->filter()->values()->all());
 
-			$data->each(function ($item) use ($subQuery, &$lengkap) {
+			$data = $data->filter(function ($item) use ($subQuery, $request) {
 				$paramAll = WsFinalAirParameterService::parseOrderParameters($item->parameter);
 				$labParams = $subQuery->get($item->no_sampel, []);
 				$parametersDiUji = WsFinalAirParameterService::buildParametersDiUji($labParams, $item);
 				$summary = WsFinalAirParameterService::summarize($paramAll, $parametersDiUji);
 
 				$item->progress = $summary['tested'] . ' / ' . $summary['total'];
-				$lengkap[$item->id] = $summary['belum_diuji']->isEmpty();
-			});
-		}
+				$isLengkap = $summary['belum_diuji']->isEmpty();
 
-		return [$data, $lengkap];
-	}
-
-	private function filterByColumnSearch($data, Request $request)
-	{
-		$columns = $request->input('columns', []);
-		if (!is_array($columns)) {
-			return $data;
-		}
-
-		foreach ($columns as $column) {
-			$keyword = $column['search']['value'] ?? '';
-			if (!is_string($keyword) || $keyword === '') {
-				continue;
-			}
-			$searchable = $column['searchable'] ?? true;
-			if ($searchable === false || $searchable === 'false' || $searchable === '0' || $searchable === 0) {
-				continue;
-			}
-			$name = $column['data'] ?? '';
-			if (!is_string($name) || $name === '') {
-				continue;
-			}
-
-			$needle = mb_strtolower($keyword);
-			$data = $data->filter(function ($row) use ($name, $needle) {
-				$value = data_get($row, $name);
-				if ($value === null || is_array($value)) {
-					return false;
+				$statusFilter = $request->get('uji_status');
+				if ($statusFilter === 'lengkap') {
+					return $isLengkap;
+				} elseif ($statusFilter === 'belum_lengkap') {
+					return !$isLengkap;
 				}
 
-				return mb_strpos(mb_strtolower((string) $value), $needle) !== false;
+				return true;
 			})->values();
 		}
 
-		return $data;
+		return Datatables::of($data)->make(true);
 	}
 
 	public function detail(Request $request)
