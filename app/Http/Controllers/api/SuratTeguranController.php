@@ -99,6 +99,21 @@ class SuratTeguranController extends Controller
         ], 200);
     }
 
+    public function nextNomor(Request $request)
+    {
+        try {
+            return response()->json([
+                'success' => true,
+                'data' => $this->workflow->generateNextNomorSurat(false),
+            ], 200);
+        } catch (\Throwable $ex) {
+            return response()->json([
+                'success' => false,
+                'message' => $ex->getMessage(),
+            ], 500);
+        }
+    }
+
     public function store(Request $request)
     {
         DB::beginTransaction();
@@ -122,6 +137,12 @@ class SuratTeguranController extends Controller
             }
 
             $nomorData = $this->resolveNomorSuratData($request);
+            $unique = $this->assertNomorSuratUnique($nomorData['nomor_surat']);
+            if ($unique !== true) {
+                DB::rollBack();
+
+                return $unique;
+            }
             $now = Carbon::now('Asia/Jakarta');
 
             $letter = new SuratTeguranDisipliner();
@@ -131,7 +152,7 @@ class SuratTeguranController extends Controller
                 'tahun_nomor' => $nomorData['tahun_nomor'],
                 'urutan_nomor' => $nomorData['urutan_nomor'],
                 'perihal' => SuratTeguranListField::encodePerihal($request->input('perihal')),
-                'tanggal_terbit' => $now->format('Y-m-d'),
+                'tanggal_terbit' => $this->resolveTanggalSuratInput($request),
                 'tanggal_kejadian' => $this->parseDateOnlyInput($request->input('tanggal_kejadian')),
                 'uraian_pelanggaran' => SuratTeguranListField::encode($request->input('uraian_pelanggaran')) ?: null,
                 'status' => SuratTeguranStatus::DRAFT,
@@ -213,7 +234,13 @@ class SuratTeguranController extends Controller
                 ], 404);
             }
 
-            $nomorData = $this->resolveNomorSuratData($request);
+            $nomorData = $this->resolveNomorSuratData($request, $letter);
+            $unique = $this->assertNomorSuratUnique($nomorData['nomor_surat'], (int) $letter->id);
+            if ($unique !== true) {
+                DB::rollBack();
+
+                return $unique;
+            }
             $now = Carbon::now('Asia/Jakarta');
 
             $letter->fill([
@@ -222,6 +249,7 @@ class SuratTeguranController extends Controller
                 'tahun_nomor' => $nomorData['tahun_nomor'],
                 'urutan_nomor' => $nomorData['urutan_nomor'],
                 'perihal' => SuratTeguranListField::encodePerihal($request->input('perihal')),
+                'tanggal_terbit' => $this->resolveTanggalSuratInput($request, $letter),
                 'tanggal_kejadian' => $this->parseDateOnlyInput($request->input('tanggal_kejadian')),
                 'uraian_pelanggaran' => SuratTeguranListField::encode($request->input('uraian_pelanggaran')) ?: null,
                 'updated_by' => $this->karyawan,
@@ -491,6 +519,7 @@ class SuratTeguranController extends Controller
             $letter->updated_at = $now;
             $letter->save();
             $letter->refresh();
+            app(SuratGantiRugiSpawnService::class)->syncFromSuratTeguran($letter, $this->karyawan);
 
             $documentService->invalidateStoredPdf($letter);
             $documentService->generateAndStorePdf($letter->fresh(), $record);
@@ -1339,6 +1368,7 @@ class SuratTeguranController extends Controller
     {
         $this->validate($request, [
             'karyawan_id' => 'required|integer',
+            'tanggal_terbit' => 'nullable|date',
             'tanggal_kejadian' => 'nullable|date',
             'perihal' => 'nullable|string|max:255',
             'uraian_pelanggaran' => 'nullable',
@@ -1361,11 +1391,10 @@ class SuratTeguranController extends Controller
                 ], 422);
             }
 
-            $tanggalKejadian = trim((string) ($request->tanggal_kejadian ?? $request->incident_date ?? ''));
-            if ($tanggalKejadian === '') {
+            if ($this->parseDateOnlyInput($request->input('tanggal_terbit')) === null) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Tanggal kejadian wajib diisi (dipakai di poin 1 surat).',
+                    'message' => 'Tanggal surat wajib diisi.',
                 ], 422);
             }
 
@@ -1375,19 +1404,21 @@ class SuratTeguranController extends Controller
             }
         }
 
-        $nomorSurat = trim((string) ($request->nomor_surat ?? $request->document_number ?? ''));
-        if ($nomorSurat === '') {
-            return response()->json([
-                'success' => false,
-                'message' => 'Nomor surat wajib diisi.',
-            ], 422);
-        }
+        if (!$this->workflow->usesAutoNomorSurat()) {
+            $nomorSurat = trim((string) ($request->nomor_surat ?? $request->document_number ?? ''));
+            if ($nomorSurat === '') {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Nomor surat wajib diisi.',
+                ], 422);
+            }
 
-        if ($this->nomorSuratSudahDipakai($nomorSurat, $excludeLetterId)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Nomor surat sudah digunakan (termasuk arsip void). Gunakan nomor lain.',
-            ], 422);
+            if ($this->nomorSuratSudahDipakai($nomorSurat, $excludeLetterId)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Nomor surat sudah digunakan (termasuk arsip void). Gunakan nomor lain.',
+                ], 422);
+            }
         }
 
         return true;
@@ -1495,6 +1526,25 @@ class SuratTeguranController extends Controller
         return Carbon::parse($raw)->timezone('Asia/Jakarta')->format('Y-m-d');
     }
 
+    private function resolveTanggalSuratInput(Request $request, ?SuratTeguranDisipliner $letter = null): string
+    {
+        $parsed = $this->parseDateOnlyInput($request->input('tanggal_terbit'));
+        if ($parsed !== null) {
+            return $parsed;
+        }
+
+        if ($letter !== null) {
+            $existing = $this->formatDateOnlyForApi(
+                $letter->getRawOriginal('tanggal_terbit') ?? $letter->tanggal_terbit ?? null
+            );
+            if ($existing !== null && $existing !== '') {
+                return $existing;
+            }
+        }
+
+        return Carbon::now('Asia/Jakarta')->format('Y-m-d');
+    }
+
     private function formatDateOnlyForApi($value): ?string
     {
         if ($value === null || $value === '') {
@@ -1524,13 +1574,32 @@ class SuratTeguranController extends Controller
             ->translatedFormat('j F Y');
     }
 
-    private function resolveNomorSuratData(Request $request): array
+    private function resolveNomorSuratData(Request $request, ?SuratTeguranDisipliner $existing = null): array
     {
-        $nomorSurat = trim((string) ($request->nomor_surat ?? $request->document_number ?? ''));
+        $lock = DB::transactionLevel() > 0;
 
+        if ($this->workflow->usesAutoNomorSurat()) {
+            if ($existing === null) {
+                return $this->workflow->generateNextNomorSurat($lock);
+            }
+
+            $existingNomor = trim((string) ($existing->nomor_surat ?? ''));
+            $prefix = $this->workflow->buildNomorPrefix();
+            if ($existingNomor !== '' && strpos($existingNomor, $prefix) === 0) {
+                return $this->workflow->metaFromExistingNomor($existingNomor);
+            }
+
+            return $this->workflow->generateNextNomorSurat($lock);
+        }
+
+        $nomorSurat = trim((string) ($request->nomor_surat ?? $request->document_number ?? ''));
         $year = (int) Carbon::now('Asia/Jakarta')->format('Y');
         $urutan = 0;
-        if (preg_match('/(\d{1,6})$/', $nomorSurat, $matches)) {
+        if (preg_match('/ISL-10-STGR-\d{2}(\d{4})$/', $nomorSurat, $matches)) {
+            $urutan = (int) $matches[1];
+        } elseif (preg_match('/ISL\.10\.STGR\.\d{2}(\d{4})$/', $nomorSurat, $matches)) {
+            $urutan = (int) $matches[1];
+        } elseif (preg_match('/(\d{1,6})$/', $nomorSurat, $matches)) {
             $urutan = (int) $matches[1];
         }
 
@@ -1539,6 +1608,25 @@ class SuratTeguranController extends Controller
             'tahun_nomor' => $year,
             'urutan_nomor' => max(0, $urutan),
         ];
+    }
+
+    private function assertNomorSuratUnique(string $nomor, int $exceptId = 0)
+    {
+        if ($nomor === '') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Nomor surat wajib diisi.',
+            ], 422);
+        }
+
+        if ($this->nomorSuratSudahDipakai($nomor, $exceptId > 0 ? $exceptId : null)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Nomor surat sudah digunakan (termasuk arsip void).',
+            ], 422);
+        }
+
+        return true;
     }
 
     private function resolveSignerFromCurrentUser(): array
@@ -1611,6 +1699,7 @@ class SuratTeguranController extends Controller
         $merged = new Request(array_merge($incoming->all(), [
             'karyawan_id' => $incoming->input('karyawan_id', $letter->karyawan_id),
             'perihal' => $incoming->input('perihal', $letter->perihal),
+            'tanggal_terbit' => $incoming->input('tanggal_terbit', $letter->tanggal_terbit),
             'tanggal_kejadian' => $incoming->input('tanggal_kejadian', $letter->tanggal_kejadian),
             'uraian_pelanggaran' => $incoming->input('uraian_pelanggaran', $letter->uraian_pelanggaran),
             'nomor_surat' => $incoming->input('nomor_surat', $letter->nomor_surat),

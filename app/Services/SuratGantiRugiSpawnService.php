@@ -3,7 +3,9 @@
 namespace App\Services;
 
 use App\Models\SuratPernyataanGantiRugiDisipliner;
+use App\Models\SuratPeringatanDisipliner;
 use App\Models\SuratTeguranDisipliner;
+use App\Support\DisiplinerCalendarDate;
 use App\Support\SuratGantiRugiReference;
 use App\Support\SuratGantiRugiStatus;
 use Carbon\Carbon;
@@ -16,6 +18,10 @@ class SuratGantiRugiSpawnService
     {
         if (!Schema::hasTable('surat_pernyataan_ganti_rugi_disipliner')) {
             return null;
+        }
+
+        if ($letter->exists) {
+            $letter->refresh();
         }
 
         $isGantiRugi = (bool) $letter->dengan_sanksi
@@ -41,17 +47,14 @@ class SuratGantiRugiSpawnService
         $caseCode = SuratGantiRugiReference::caseCodeFromInvestigasiId((int) ($letter->bak_investigasi_id ?? 0));
 
         if ($existing === null) {
-            $issueDate = $letter->tanggal_terbit
-                ? Carbon::parse($letter->tanggal_terbit, 'Asia/Jakarta')
-                : $now;
+            $issueYmd = $this->letterIssueDateYmd($letter);
+            $issueDate = DisiplinerCalendarDate::startOfDayJakarta($issueYmd) ?? $now;
             $lockRows = DB::transactionLevel() > 0;
             $nomorData = $this->generateNextNomor($issueDate, $lockRows);
             $existing = new SuratPernyataanGantiRugiDisipliner();
             $existing->fill([
                 'karyawan_id' => $letter->karyawan_id,
-                'tanggal_terbit' => $letter->tanggal_terbit
-                    ? Carbon::parse($letter->tanggal_terbit)->format('Y-m-d')
-                    : $now->format('Y-m-d'),
+                'tanggal_terbit' => $issueYmd,
                 'nomor_surat' => $nomorData['nomor_surat'],
                 'tahun_nomor' => $nomorData['tahun_nomor'],
                 'urutan_nomor' => $nomorData['urutan_nomor'],
@@ -81,6 +84,7 @@ class SuratGantiRugiSpawnService
             if ($existing->status === SuratGantiRugiStatus::VOID) {
                 $existing->status = SuratGantiRugiStatus::TODO;
             }
+            $this->applyLinkedIssueDate($existing, $this->letterIssueDateYmd($letter), DB::transactionLevel() > 0);
             $existing->updated_by = $actor;
             $existing->updated_at = $now;
             $existing->nama_berkas = null;
@@ -93,6 +97,31 @@ class SuratGantiRugiSpawnService
         }
 
         return $existing;
+    }
+
+    public function reconcileLinkedIssueDate(SuratPernyataanGantiRugiDisipliner $gr, string $issueYmd): bool
+    {
+        if ((int) ($gr->denda_karyawan_id ?? 0) > 0) {
+            return false;
+        }
+        if ($gr->status === SuratGantiRugiStatus::DENDA_TERBIT) {
+            return false;
+        }
+
+        $before = DisiplinerCalendarDate::ymdFromModel($gr, 'tanggal_terbit');
+        $this->applyLinkedIssueDate($gr, $issueYmd, false);
+        $after = DisiplinerCalendarDate::ymdFromValue($gr->tanggal_terbit);
+
+        if ($before === $after) {
+            return false;
+        }
+
+        $gr->nama_berkas = null;
+        $gr->file_path = null;
+        $gr->file_size = null;
+        $gr->save();
+
+        return true;
     }
 
     public function voidFromSuratTeguran(int $suratTeguranId, string $actor): void
@@ -109,6 +138,124 @@ class SuratGantiRugiSpawnService
         $row->save();
     }
 
+    public function syncFromSuratPeringatan(SuratPeringatanDisipliner $letter, string $actor): ?SuratPernyataanGantiRugiDisipliner
+    {
+        if (!Schema::hasTable('surat_pernyataan_ganti_rugi_disipliner')) {
+            return null;
+        }
+        if (!Schema::hasColumn('surat_pernyataan_ganti_rugi_disipliner', 'surat_peringatan_id')) {
+            return null;
+        }
+
+        if ($letter->exists) {
+            $letter->refresh();
+        }
+
+        $isGantiRugi = (bool) $letter->dengan_sanksi
+            && strtolower(trim((string) $letter->jenis_sanksi)) === 'ganti_rugi';
+
+        $existing = $this->findBySuratPeringatan((int) $letter->id);
+
+        if (!$isGantiRugi) {
+            if ($existing && (int) ($existing->denda_karyawan_id ?? 0) === 0) {
+                $existing->status = SuratGantiRugiStatus::VOID;
+                $existing->is_active = false;
+                $existing->updated_by = $actor;
+                $existing->updated_at = Carbon::now('Asia/Jakarta');
+                $existing->save();
+                if (Schema::hasColumn('surat_peringatan_disipliner', 'surat_ganti_rugi_id')) {
+                    $letter->surat_ganti_rugi_id = null;
+                    $letter->save();
+                }
+            }
+
+            return null;
+        }
+
+        $now = Carbon::now('Asia/Jakarta');
+        $caseCode = SuratGantiRugiReference::caseCodeFromInvestigasiId((int) ($letter->bak_investigasi_id ?? 0));
+
+        if ($existing === null) {
+            $issueYmd = $this->letterIssueDateYmd($letter);
+            $issueDate = DisiplinerCalendarDate::startOfDayJakarta($issueYmd) ?? $now;
+            $lockRows = DB::transactionLevel() > 0;
+            $nomorData = $this->generateNextNomor($issueDate, $lockRows);
+            $existing = new SuratPernyataanGantiRugiDisipliner();
+            $existing->fill([
+                'karyawan_id' => $letter->karyawan_id,
+                'tanggal_terbit' => $issueYmd,
+                'nomor_surat' => $nomorData['nomor_surat'],
+                'tahun_nomor' => $nomorData['tahun_nomor'],
+                'urutan_nomor' => $nomorData['urutan_nomor'],
+                'surat_peringatan_id' => $letter->id,
+                'bak_investigasi_id' => $letter->bak_investigasi_id,
+                'nomor_bak' => null,
+                'case_code' => $caseCode,
+                'status' => SuratGantiRugiStatus::TODO,
+                'source' => 'sp',
+                'created_by' => $actor,
+                'is_active' => true,
+                'created_at' => $now,
+            ]);
+        }
+
+        if ((int) ($existing->denda_karyawan_id ?? 0) === 0
+            && $existing->status !== SuratGantiRugiStatus::DENDA_TERBIT
+        ) {
+            $existing->harga_dasar_barang = $letter->harga_dasar_barang;
+            $existing->persentase_ganti_rugi = $letter->persentase_ganti_rugi;
+            $existing->nominal_ganti_rugi = $letter->nominal_ganti_rugi;
+            $existing->karyawan_id = $letter->karyawan_id;
+            $existing->bak_investigasi_id = $letter->bak_investigasi_id;
+            $existing->nomor_bak = null;
+            $existing->case_code = $caseCode;
+            $existing->is_active = true;
+            if ($existing->status === SuratGantiRugiStatus::VOID) {
+                $existing->status = SuratGantiRugiStatus::TODO;
+            }
+            $this->applyLinkedIssueDate($existing, $this->letterIssueDateYmd($letter), DB::transactionLevel() > 0);
+            $existing->updated_by = $actor;
+            $existing->updated_at = $now;
+            $existing->nama_berkas = null;
+            $existing->file_path = null;
+            $existing->file_size = null;
+            $existing->save();
+
+            if (Schema::hasColumn('surat_peringatan_disipliner', 'surat_ganti_rugi_id')) {
+                $letter->surat_ganti_rugi_id = $existing->id;
+                $letter->save();
+            }
+        }
+
+        return $existing;
+    }
+
+    public function voidFromSuratPeringatan(int $suratPeringatanId, string $actor): void
+    {
+        $row = $this->findBySuratPeringatan($suratPeringatanId);
+        if ($row === null || (int) ($row->denda_karyawan_id ?? 0) > 0) {
+            return;
+        }
+
+        $row->status = SuratGantiRugiStatus::VOID;
+        $row->is_active = false;
+        $row->updated_by = $actor;
+        $row->updated_at = Carbon::now('Asia/Jakarta');
+        $row->save();
+    }
+
+    private function findBySuratPeringatan(int $spId): ?SuratPernyataanGantiRugiDisipliner
+    {
+        if ($spId <= 0 || !Schema::hasColumn('surat_pernyataan_ganti_rugi_disipliner', 'surat_peringatan_id')) {
+            return null;
+        }
+
+        return SuratPernyataanGantiRugiDisipliner::query()
+            ->where('surat_peringatan_id', $spId)
+            ->orderByDesc('id')
+            ->first();
+    }
+
     private function findBySuratTeguran(int $stId): ?SuratPernyataanGantiRugiDisipliner
     {
         if ($stId <= 0) {
@@ -119,6 +266,58 @@ class SuratGantiRugiSpawnService
             ->where('surat_teguran_id', $stId)
             ->orderByDesc('id')
             ->first();
+    }
+
+    /**
+     * @param  SuratTeguranDisipliner|SuratPeringatanDisipliner  $letter
+     */
+    private function letterIssueDateYmd(object $letter): string
+    {
+        $ymd = null;
+        if ($letter instanceof SuratTeguranDisipliner || $letter instanceof SuratPeringatanDisipliner) {
+            $ymd = DisiplinerCalendarDate::ymdFromModel($letter, 'tanggal_terbit');
+        } else {
+            $ymd = DisiplinerCalendarDate::ymdFromValue($letter->tanggal_terbit ?? null);
+        }
+
+        return $ymd ?? Carbon::now('Asia/Jakarta')->format('Y-m-d');
+    }
+
+    private function applyLinkedIssueDate(
+        SuratPernyataanGantiRugiDisipliner $gr,
+        string $issueYmd,
+        bool $lockForUpdate
+    ): void {
+        if ((int) ($gr->denda_karyawan_id ?? 0) > 0) {
+            return;
+        }
+        if ($gr->status === SuratGantiRugiStatus::DENDA_TERBIT) {
+            return;
+        }
+
+        $issueDate = DisiplinerCalendarDate::startOfDayJakarta($issueYmd)
+            ?? Carbon::createFromFormat('Y-m-d', $issueYmd, 'Asia/Jakarta')->startOfDay();
+        $existingYmd = DisiplinerCalendarDate::ymdFromModel($gr, 'tanggal_terbit') ?? '';
+        $prefix = $this->buildNomorPrefix($issueDate);
+        $existingNomor = trim((string) ($gr->nomor_surat ?? ''));
+
+        if ($existingYmd === $issueYmd
+            && $existingNomor !== ''
+            && strpos($existingNomor, $prefix) === 0
+        ) {
+            return;
+        }
+
+        if ($existingNomor !== '' && strpos($existingNomor, $prefix) === 0) {
+            $nomorData = $this->metaFromExistingNomor($existingNomor, $issueDate);
+        } else {
+            $nomorData = $this->generateNextNomor($issueDate, $lockForUpdate);
+        }
+
+        $gr->tanggal_terbit = $issueYmd;
+        $gr->nomor_surat = $nomorData['nomor_surat'];
+        $gr->tahun_nomor = $nomorData['tahun_nomor'];
+        $gr->urutan_nomor = $nomorData['urutan_nomor'];
     }
 
     public function buildNomorPrefix(?Carbon $issueDate = null): string

@@ -109,11 +109,12 @@ class SuratGantiRugiWorkflowService
         }
 
         if (Schema::hasTable('surat_peringatan_disipliner')
-            && Schema::hasColumn('surat_peringatan_disipliner', 'dengan_sanksi_ganti_rugi')) {
+            && Schema::hasColumn('surat_peringatan_disipliner', 'dengan_sanksi')) {
             $sp = DB::table('surat_peringatan_disipliner as sp')
                 ->leftJoin('master_karyawan as mk', 'sp.karyawan_id', '=', 'mk.id')
                 ->where('sp.is_active', true)
-                ->where('sp.dengan_sanksi_ganti_rugi', true)
+                ->where('sp.dengan_sanksi', true)
+                ->where('sp.jenis_sanksi', 'ganti_rugi')
                 ->where(function ($q) {
                     if (Schema::hasColumn('surat_peringatan_disipliner', 'surat_ganti_rugi_id')) {
                         $q->whereNull('sp.surat_ganti_rugi_id')

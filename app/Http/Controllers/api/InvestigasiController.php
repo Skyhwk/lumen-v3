@@ -17,6 +17,7 @@ use App\Services\InvestigasiAwalWorkflowService;
 use App\Services\InvestigasiKronologiAiService;
 use App\Services\InvestigasiPengesahanService;
 use App\Services\SuratTeguranInvestigasiSpawnService;
+use App\Services\SuratPeringatanInvestigasiSpawnService;
 use App\Services\MenuDataAccessService;
 use App\Support\BeritaAcaraKejadianDokumentasiStorage;
 use App\Support\InvestigasiAwalStatus;
@@ -310,7 +311,14 @@ class InvestigasiController extends Controller
         $query = DB::table('surat_peringatan_disipliner as sp')
             ->leftJoin('master_karyawan as mk', 'mk.id', '=', 'sp.karyawan_id')
             ->where('sp.is_active', true)
-            ->whereIn('sp.status', ['draft', 'issued']);
+            ->whereIn('sp.status', [
+                'todo',
+                'draft',
+                'menunggu_verifikasi',
+                'menunggu_pengesahan',
+                'kelengkapan_dokumen',
+                'issued',
+            ]);
 
         if ($usedIds !== []) {
             $query->whereNotIn('sp.id', $usedIds);
@@ -989,6 +997,11 @@ class InvestigasiController extends Controller
             } catch (\Throwable $spawnEx) {
                 // F1 tetap terbit bila spawn ST gagal.
             }
+            try {
+                app(SuratPeringatanInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
+            } catch (\Throwable $spawnEx) {
+                // F1 tetap terbit bila spawn SP gagal.
+            }
             InvestigasiAwalLogService::log(
                 $id,
                 InvestigasiAwalStatus::MENUNGGU_HASIL,
@@ -1048,6 +1061,11 @@ class InvestigasiController extends Controller
                     app(SuratTeguranInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
                 } catch (\Throwable $spawnEx) {
                     // abaikan — to-do bisa dibuat manual.
+                }
+                try {
+                    app(SuratPeringatanInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
+                } catch (\Throwable $spawnEx) {
+                    // abaikan — to-do SP bisa dibuat manual.
                 }
             }
 
@@ -1139,6 +1157,11 @@ class InvestigasiController extends Controller
             app(SuratTeguranInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
         } catch (\Throwable $spawnEx) {
             // F1 tetap terbit; to-do ST bisa dibuat manual jika spawn gagal.
+        }
+        try {
+            app(SuratPeringatanInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
+        } catch (\Throwable $spawnEx) {
+            // F1 tetap terbit; to-do SP bisa dibuat manual jika spawn gagal.
         }
 
         return response()->json([

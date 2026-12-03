@@ -139,12 +139,19 @@ class GenerateQrDocumentDisipliner
         $typeDocument = strtolower(trim($typeDocument));
 
         if ($typeDocument === self::TYPE_SURAT_PERINGATAN) {
-            $uraianPlain = trim(strip_tags((string) ($document->uraian_pelanggaran ?? '')));
+            $uraianPlain = trim(\App\Support\SuratPeringatanListField::display($document->uraian_pelanggaran ?? ''));
+            if ($uraianPlain === '') {
+                $uraianPlain = trim(strip_tags((string) ($document->uraian_pelanggaran ?? '')));
+            }
+            $dasarPlain = trim(\App\Support\SuratPeringatanListField::display(
+                $document->dasar_penerbitan ?? $document->jenis_pelanggaran ?? ''
+            ));
 
             return [
                 'no_document' => trim((string) ($document->nomor_surat ?? '')),
                 'nama_karyawan' => trim((string) ($detailRow->nama_lengkap ?? '')) ?: '-',
                 'jenis_peringatan' => trim((string) ($document->jenis_peringatan ?? '')),
+                'dasar_penerbitan' => $dasarPlain !== '' ? $dasarPlain : '-',
                 'uraian_pelanggaran' => $uraianPlain !== '' ? $uraianPlain : '-',
                 'modul' => 'disipliner',
                 'jenis_dokumen' => 'Surat Peringatan',

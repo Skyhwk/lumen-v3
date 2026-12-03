@@ -683,21 +683,30 @@ class SuratGantiRugiController extends Controller
 
     private function baseQuery()
     {
-        return SuratPernyataanGantiRugiDisipliner::query()
+        $query = SuratPernyataanGantiRugiDisipliner::query()
             ->from('surat_pernyataan_ganti_rugi_disipliner as gr')
             ->leftJoin('master_karyawan as mk', 'gr.karyawan_id', '=', 'mk.id')
             ->leftJoin('master_divisi as md', 'mk.id_department', '=', 'md.id')
             ->leftJoin('surat_teguran_disipliner as std', 'gr.surat_teguran_id', '=', 'std.id')
-            ->where('gr.is_active', true)
-            ->select(
-                'gr.*',
-                'mk.nik_karyawan',
-                'mk.nama_lengkap',
-                'mk.department',
-                'mk.jabatan',
-                'md.nama_divisi',
-                'std.nomor_surat as nomor_surat_teguran'
-            );
+            ->where('gr.is_active', true);
+
+        $select = [
+            'gr.*',
+            'mk.nik_karyawan',
+            'mk.nama_lengkap',
+            'mk.department',
+            'mk.jabatan',
+            'md.nama_divisi',
+            'std.nomor_surat as nomor_surat_teguran',
+            'std.tanggal_terbit as st_tanggal_terbit',
+        ];
+
+        if (Schema::hasColumn('surat_pernyataan_ganti_rugi_disipliner', 'surat_peringatan_id')) {
+            $query->leftJoin('surat_peringatan_disipliner as spd', 'gr.surat_peringatan_id', '=', 'spd.id');
+            $select[] = 'spd.tanggal_terbit as sp_tanggal_terbit';
+        }
+
+        return $query->select($select);
     }
 
     private function findActiveRecord(int $id)
@@ -772,17 +781,26 @@ class SuratGantiRugiController extends Controller
             $item->tahapan = [];
         }
 
-        $terbitRaw = $item->getRawOriginal('tanggal_terbit') ?? $item->tanggal_terbit ?? null;
-        if ($terbitRaw) {
-            $terbit = Carbon::parse($terbitRaw, 'Asia/Jakarta')->locale('id');
-            $item->tanggal_terbit = $terbit->format('Y-m-d');
-            $item->tanggal_terbit_label = $terbit->translatedFormat('d F Y');
-        } else {
-            $item->tanggal_terbit = null;
-            $item->tanggal_terbit_label = '-';
+        $terbitYmd = \App\Support\DisiplinerCalendarDate::ymdFromModel($item, 'tanggal_terbit');
+        $linkedYmd = $this->resolveLinkedParentIssueYmd($item);
+        if ($linkedYmd !== null) {
+            $this->repairLinkedTanggalTerbitIfNeeded($item, $linkedYmd);
+            $terbitYmd = $linkedYmd;
         }
 
-        return $item->toArray();
+        $payload = $item->toArray();
+        unset($payload['st_tanggal_terbit'], $payload['sp_tanggal_terbit']);
+
+        if ($terbitYmd !== null && $terbitYmd !== '') {
+            $terbit = Carbon::createFromFormat('Y-m-d', $terbitYmd, 'Asia/Jakarta')->locale('id')->startOfDay();
+            $payload['tanggal_terbit'] = $terbitYmd;
+            $payload['tanggal_terbit_label'] = $terbit->translatedFormat('d F Y');
+        } else {
+            $payload['tanggal_terbit'] = null;
+            $payload['tanggal_terbit_label'] = '-';
+        }
+
+        return $payload;
     }
 
     private function applyIndexOrderOnQuery($query, Request $request): void
@@ -1473,6 +1491,52 @@ class SuratGantiRugiController extends Controller
         $raw = preg_replace('/[^0-9]/', '', (string) $value);
 
         return $raw === '' ? 0.0 : (float) $raw;
+    }
+
+    private function resolveLinkedParentIssueYmd($item): ?string
+    {
+        if ((int) ($item->surat_teguran_id ?? 0) > 0) {
+            $stDate = $item->getAttributes()['st_tanggal_terbit']
+                ?? $item->st_tanggal_terbit
+                ?? null;
+            $ymd = \App\Support\DisiplinerCalendarDate::ymdFromValue($stDate);
+            if ($ymd !== null) {
+                return $ymd;
+            }
+        }
+        if ((int) ($item->surat_peringatan_id ?? 0) > 0) {
+            $spDate = $item->getAttributes()['sp_tanggal_terbit']
+                ?? $item->sp_tanggal_terbit
+                ?? null;
+            $ymd = \App\Support\DisiplinerCalendarDate::ymdFromValue($spDate);
+            if ($ymd !== null) {
+                return $ymd;
+            }
+        }
+
+        return null;
+    }
+
+    private function repairLinkedTanggalTerbitIfNeeded($item, string $linkedYmd): void
+    {
+        $current = \App\Support\DisiplinerCalendarDate::ymdFromModel($item, 'tanggal_terbit');
+        if ($current === $linkedYmd) {
+            return;
+        }
+
+        $id = (int) ($item->id ?? 0);
+        if ($id <= 0) {
+            return;
+        }
+
+        $gr = SuratPernyataanGantiRugiDisipliner::query()->where('id', $id)->where('is_active', true)->first();
+        if ($gr === null) {
+            return;
+        }
+
+        if (app(SuratGantiRugiSpawnService::class)->reconcileLinkedIssueDate($gr, $linkedYmd)) {
+            $item->tanggal_terbit = $gr->getRawOriginal('tanggal_terbit') ?? $linkedYmd;
+        }
     }
 
     private function resolveObjekGantiRugiLabel($item): string

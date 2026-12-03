@@ -153,11 +153,11 @@
         <td class="field-sep">:</td>
         <td>{{ !empty($jenisAsetLine) && $jenisAsetLine !== '-' ? $jenisAsetLine : '................................................' }}</td>
     </tr>
-    <tr>
+    <!-- <tr>
         <td class="field-label">Jenis Kerusakan Aset</td>
         <td class="field-sep">:</td>
         <td>sebagian / seluruhnya *</td>
-    </tr>
+    </tr> -->
     @endif
     <tr>
         <td class="field-label">Persentase / Nominal Ganti Rugi</td>

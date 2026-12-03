@@ -121,9 +121,9 @@ class SuratGantiRugiDocumentService
     public function renderPdf(SuratPernyataanGantiRugiDisipliner $letter, object $detailRow): string
     {
         Carbon::setLocale('id');
-        $issueRaw = trim((string) ($letter->tanggal_terbit ?? ''));
-        $issueDate = $issueRaw !== ''
-            ? Carbon::parse(substr($issueRaw, 0, 10), 'Asia/Jakarta')->locale('id')
+        $issueYmd = \App\Support\DisiplinerCalendarDate::ymdFromModel($letter, 'tanggal_terbit');
+        $issueDate = $issueYmd !== null
+            ? Carbon::createFromFormat('Y-m-d', $issueYmd, 'Asia/Jakarta')->locale('id')->startOfDay()
             : Carbon::now('Asia/Jakarta')->locale('id');
 
         $employeeRow = MasterKaryawan::query()->with('cabang')->find($letter->karyawan_id);

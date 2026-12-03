@@ -185,10 +185,9 @@ class SuratTeguranDocumentService
 
         $positionName = trim((string) ($detailRow->jabatan ?? '')) ?: '-';
         $perihal = SuratTeguranListField::displayPerihal($letter->perihal ?? '') ?: '-';
-        $tanggalKejadian = $this->formatDateOnly($letter->tanggal_kejadian);
         $violationHtml = $this->buildViolationHtml(
             (string) $letter->uraian_pelanggaran,
-            $tanggalKejadian,
+            null,
             $honorific
         );
 

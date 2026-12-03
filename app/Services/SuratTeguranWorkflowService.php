@@ -10,6 +10,47 @@ use Illuminate\Support\Str;
 
 class SuratTeguranWorkflowService
 {
+    /** Mulai tahun ini, nomor surat dialokasikan sistem (format ISL-10-STGR-YY####). */
+    public const NOMOR_AUTO_FROM_YEAR = 2027;
+
+    public function usesAutoNomorSurat(?Carbon $at = null): bool
+    {
+        $date = $at ? $at->copy()->timezone('Asia/Jakarta') : Carbon::now('Asia/Jakarta');
+
+        return (int) $date->format('Y') >= self::NOMOR_AUTO_FROM_YEAR;
+    }
+
+    public function buildNomorPrefix(?Carbon $issueDate = null): string
+    {
+        $date = $issueDate ? $issueDate->copy()->timezone('Asia/Jakarta') : Carbon::now('Asia/Jakarta');
+        $yy = $date->format('y');
+
+        return "ISL-10-STGR-{$yy}";
+    }
+
+    /**
+     * @return array{nomor_surat: string, tahun_nomor: int, urutan_nomor: int, prefix: string}
+     */
+    public function metaFromExistingNomor(string $nomorSurat, ?Carbon $issueDate = null): array
+    {
+        $nomor = trim($nomorSurat);
+        $date = $issueDate ? $issueDate->copy()->timezone('Asia/Jakarta') : Carbon::now('Asia/Jakarta');
+        $seq = 0;
+        if (preg_match('/ISL-10-STGR-\d{2}(\d{4})$/', $nomor, $m)) {
+            $seq = (int) $m[1];
+        } elseif (preg_match('/ISL\.10\.STGR\.\d{2}(\d{4})$/', $nomor, $m)) {
+            $seq = (int) $m[1];
+        } elseif (preg_match('/(\d{4})$/', $nomor, $m)) {
+            $seq = (int) $m[1];
+        }
+
+        return [
+            'nomor_surat' => $nomor,
+            'tahun_nomor' => (int) $date->format('Y'),
+            'urutan_nomor' => max(0, $seq),
+            'prefix' => $this->buildNomorPrefix($date),
+        ];
+    }
     public function normalizeGrade(?string $grade): string
     {
         return strtoupper(trim(str_replace('_', ' ', (string) $grade)));
@@ -92,28 +133,51 @@ class SuratTeguranWorkflowService
         return in_array($status, SuratTeguranStatus::staffEditable(), true);
     }
 
-    public function generateNextNomorSurat(): array
+    /**
+     * Format: ISL-10-STGR-{YY}{urutan 4 digit}, contoh ISL-10-STGR-270001.
+     *
+     * @param  bool  $lockForUpdate  Gunakan true di dalam DB::transaction saat menyimpan.
+     * @return array{nomor_surat: string, tahun_nomor: int, urutan_nomor: int, prefix: string}
+     */
+    public function generateNextNomorSurat(bool $lockForUpdate = false): array
     {
-        $now = Carbon::now('Asia/Jakarta');
-        $yy = $now->format('y');
-        $prefix = "ISL.10.STGR.{$yy}";
+        $date = Carbon::now('Asia/Jakarta');
+        $year = (int) $date->format('Y');
+        $prefix = $this->buildNomorPrefix($date);
+        $legacyPrefix = 'ISL.10.STGR.' . $date->format('y');
 
-        $latest = SuratTeguranDisipliner::query()
-            ->where('nomor_surat', 'like', $prefix . '%')
-            ->orderByDesc('id')
-            ->value('nomor_surat');
+        $query = SuratTeguranDisipliner::query()
+            ->where(function ($q) use ($prefix, $legacyPrefix) {
+                $q->where('nomor_surat', 'like', $prefix . '%')
+                    ->orWhere('nomor_surat', 'like', $legacyPrefix . '%');
+            });
 
-        $seq = 1;
-        if ($latest && preg_match('/(\d+)$/', (string) $latest, $m)) {
-            $seq = max(1, (int) $m[1] + 1);
+        if ($lockForUpdate) {
+            $query->lockForUpdate();
         }
 
+        $maxSeq = 0;
+        foreach ($query->select(['nomor_surat', 'urutan_nomor'])->get() as $row) {
+            $fromUrutan = (int) ($row->urutan_nomor ?? 0);
+            if ($fromUrutan > 0) {
+                $maxSeq = max($maxSeq, $fromUrutan);
+            }
+            $nomor = trim((string) ($row->nomor_surat ?? ''));
+            if ($nomor !== '' && preg_match('/ISL-10-STGR-\d{2}(\d{4})$/', $nomor, $m)) {
+                $maxSeq = max($maxSeq, (int) $m[1]);
+            } elseif ($nomor !== '' && preg_match('/ISL\.10\.STGR\.\d{2}(\d{4})$/', $nomor, $m)) {
+                $maxSeq = max($maxSeq, (int) $m[1]);
+            }
+        }
+
+        $seq = $maxSeq + 1;
         $nomor = $prefix . str_pad((string) $seq, 4, '0', STR_PAD_LEFT);
 
         return [
             'nomor_surat' => $nomor,
-            'tahun_nomor' => (int) $now->format('Y'),
+            'tahun_nomor' => $year,
             'urutan_nomor' => $seq,
+            'prefix' => $prefix,
         ];
     }
 
