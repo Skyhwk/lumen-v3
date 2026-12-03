@@ -116,7 +116,19 @@
     pertanggungjawaban saya pada aset perusahaan dengan data-data sebagai berikut :
 </p>
 <table class="field-line">
-    @if(!empty($showCaseCode))
+    @if(!empty($showNomorSuratTeguran))
+    <tr>
+        <td class="field-label">Nomor Surat Teguran</td>
+        <td class="field-sep">:</td>
+        <td>{{ $nomorSuratTeguran }}</td>
+    </tr>
+    @elseif(!empty($showNomorSuratPeringatan))
+    <tr>
+        <td class="field-label">Nomor Surat Peringatan</td>
+        <td class="field-sep">:</td>
+        <td>{{ $nomorSuratPeringatan }}</td>
+    </tr>
+    @elseif(!empty($showCaseCode))
     <tr>
         <td class="field-label">Case Code</td>
         <td class="field-sep">:</td>

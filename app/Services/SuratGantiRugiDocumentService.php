@@ -12,6 +12,7 @@ use App\Support\SuratGantiRugiReference;
 use App\Services\SuratGantiRugiSpawnService;
 use App\Support\Terbilang;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use RuntimeException;
 use SimpleSoftwareIO\QrCode\Facades\QrCode;
@@ -161,13 +162,32 @@ class SuratGantiRugiDocumentService
         $persenLabel = rtrim(rtrim(number_format($persen, 2, ',', '.'), '0'), ',') . '%';
 
         $fromStSp = SuratGantiRugiReference::isFromSuratDisipliner($letter);
+        $stId = (int) ($letter->surat_teguran_id ?? 0);
+        $spId = Schema::hasColumn('surat_pernyataan_ganti_rugi_disipliner', 'surat_peringatan_id')
+            ? (int) ($letter->surat_peringatan_id ?? 0)
+            : 0;
+
+        $nomorSuratTeguran = SuratGantiRugiReference::nomorSuratTeguranFromId($stId) ?? '';
+        $nomorSuratPeringatan = SuratGantiRugiReference::nomorSuratPeringatanFromId($spId) ?? '';
+
         $caseCode = trim((string) ($letter->case_code ?? ''));
         if ($caseCode === '') {
             $caseCode = SuratGantiRugiReference::caseCodeFromInvestigasiId((int) ($letter->bak_investigasi_id ?? 0)) ?? '';
         }
         $punyaCaseManual = (bool) ($letter->punya_case_code ?? false);
-        $showCaseCode = $caseCode !== '' && ($fromStSp || $punyaCaseManual);
-        $showNomorBak = !$showCaseCode && !$fromStSp && trim((string) ($letter->nomor_bak ?? '')) !== '';
+
+        $showNomorSuratTeguran = $stId > 0;
+        $showNomorSuratPeringatan = !$showNomorSuratTeguran && $spId > 0;
+        $showCaseCode = !$showNomorSuratTeguran
+            && !$showNomorSuratPeringatan
+            && $caseCode !== ''
+            && ($punyaCaseManual || $stId === 0);
+        $nomorBak = trim((string) ($letter->nomor_bak ?? ''));
+        $showNomorBak = !$showNomorSuratTeguran
+            && !$showNomorSuratPeringatan
+            && !$showCaseCode
+            && !$fromStSp
+            && $nomorBak !== '';
 
         $jenisObjek = strtolower(trim((string) ($letter->jenis_objek_ganti_rugi ?? '')));
         $showBlokAset = $jenisObjek === '' || $jenisObjek === 'aset';
@@ -189,10 +209,14 @@ class SuratGantiRugiDocumentService
             'ttl' => $ttl,
             'hp' => $hp,
             'alamat' => $alamat,
+            'showNomorSuratTeguran' => $showNomorSuratTeguran,
+            'nomorSuratTeguran' => $nomorSuratTeguran !== '' ? $nomorSuratTeguran : '-',
+            'showNomorSuratPeringatan' => $showNomorSuratPeringatan,
+            'nomorSuratPeringatan' => $nomorSuratPeringatan !== '' ? $nomorSuratPeringatan : '-',
             'showCaseCode' => $showCaseCode,
             'caseCode' => $caseCode,
             'showNomorBak' => $showNomorBak,
-            'nomorBak' => trim((string) ($letter->nomor_bak ?? '')) ?: '-',
+            'nomorBak' => $nomorBak !== '' ? $nomorBak : '-',
             'persentaseLabel' => $persenLabel,
             'nominalLabel' => Terbilang::formatRp($nominal),
             'nominalTerbilang' => Terbilang::rupiah($nominal),
