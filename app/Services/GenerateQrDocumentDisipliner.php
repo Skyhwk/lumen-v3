@@ -20,11 +20,14 @@ class GenerateQrDocumentDisipliner
 
     public const TYPE_SURAT_TEGURAN = 'surat_teguran_disipliner';
 
+    public const TYPE_SURAT_GANTI_RUGI = 'surat_ganti_rugi_disipliner';
+
     /** @var string[] */
     public const SUPPORTED_TYPES = [
         self::TYPE_SURAT_PERINGATAN,
         self::TYPE_BERITA_ACARA_KEJADIAN,
         self::TYPE_SURAT_TEGURAN,
+        self::TYPE_SURAT_GANTI_RUGI,
     ];
 
     public function sync(string $typeDocument, object $document, object $detailRow, $generatedBy): string
@@ -175,6 +178,16 @@ class GenerateQrDocumentDisipliner
             ];
         }
 
+        if ($typeDocument === self::TYPE_SURAT_GANTI_RUGI) {
+            return [
+                'no_document' => trim((string) ($document->nomor_surat ?? '')),
+                'nama_karyawan' => trim((string) ($detailRow->nama_lengkap ?? '')) ?: '-',
+                'nominal_ganti_rugi' => (string) ($document->nominal_ganti_rugi ?? ''),
+                'modul' => 'disipliner',
+                'jenis_dokumen' => 'Surat Pernyataan Ganti Rugi',
+            ];
+        }
+
         throw new InvalidArgumentException('Tipe dokumen disipliner untuk QR tidak dikenali: ' . $typeDocument);
     }
 
@@ -258,6 +271,10 @@ class GenerateQrDocumentDisipliner
 
         if ($typeDocument === self::TYPE_SURAT_TEGURAN) {
             return 'surat_teguran_';
+        }
+
+        if ($typeDocument === self::TYPE_SURAT_GANTI_RUGI) {
+            return 'surat_ganti_rugi_';
         }
 
         return 'surat_peringatan_';

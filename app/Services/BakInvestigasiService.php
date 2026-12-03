@@ -449,10 +449,7 @@ final class BakInvestigasiService
                     $g1['sanksi_surat_teguran_ids'] ?? null,
                     $g1['sanksi_surat_teguran_id'] ?? null
                 );
-                if ($stIds === []) {
-                    return 'Pilih minimal satu surat teguran dari daftar.';
-                }
-                if (!self::allSuratTeguranExist($stIds)) {
+                if ($stIds !== [] && !self::allSuratTeguranExist($stIds)) {
                     return 'Satu atau lebih surat teguran tidak ditemukan atau tidak aktif.';
                 }
                 $usedSt = self::usedSuratIds(self::JENIS_ST, $investigasiId);
@@ -500,7 +497,13 @@ final class BakInvestigasiService
         $count = (int) DB::table('surat_teguran_disipliner')
             ->whereIn('id', $ids)
             ->where('is_active', true)
-            ->whereIn('status', ['draft', 'issued'])
+            ->whereIn('status', [
+                'todo',
+                'draft',
+                'menunggu_verifikasi',
+                'menunggu_pengesahan',
+                'issued',
+            ])
             ->count();
 
         return $count === count($ids);

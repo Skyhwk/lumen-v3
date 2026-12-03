@@ -2,11 +2,18 @@
 
 namespace App\Models;
 
+use App\Support\SuratTeguranStatus;
+
 class SuratTeguranDisipliner extends Sector
 {
-    public const STATUS_DRAFT = 'draft';
-    public const STATUS_ISSUED = 'issued';
-    public const STATUS_CANCELLED = 'cancelled';
+    public const STATUS_TODO = SuratTeguranStatus::TODO;
+    public const STATUS_DRAFT = SuratTeguranStatus::DRAFT;
+    public const STATUS_MENUNGGU_VERIFIKASI = SuratTeguranStatus::MENUNGGU_VERIFIKASI;
+    public const STATUS_MENUNGGU_PENGESAHAN = SuratTeguranStatus::MENUNGGU_PENGESAHAN;
+    public const STATUS_KELENGKAPAN_DOKUMEN = SuratTeguranStatus::KELENGKAPAN_DOKUMEN;
+    public const STATUS_ISSUED = SuratTeguranStatus::ISSUED;
+    public const STATUS_VOID = SuratTeguranStatus::VOID;
+    public const STATUS_CANCELLED = SuratTeguranStatus::CANCELLED;
 
     protected $table = 'surat_teguran_disipliner';
 
