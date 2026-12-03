@@ -111,6 +111,7 @@ class WsFinalUdaraGetaranController extends Controller
 			}
 			$row->is_complete = $total > 0 && $tested === $total;
 		})->values();
+		
 	}
 
 	private function applyColumnSearch($rows, array $columns)
