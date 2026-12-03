@@ -32,6 +32,8 @@ class TicketSkK3Controller extends Controller
     private const K3_DEPARTMENT_ID = 19;
     private const IT_DEPARTMENT_ID = 7;
     private const SUPERADMIN_IDS = [1, 127, 152];
+    /** User yang boleh lihat semua ticket (setara K3), meski bukan dept K3/IT. */
+    private const VIEW_ALL_TICKET_USER_IDS = [13]; // Sucita Rahmi
     private const MENU_URL = '/request/ticket-sk-k3';
     private const VOIDABLE_STATUSES = ['WAITING APPROVE', 'WAITING PROCESS', 'PROCESS'];
     private const EDITABLE_STATUSES = ['WAITING APPROVE', 'WAITING PROCESS'];
@@ -55,7 +57,9 @@ class TicketSkK3Controller extends Controller
 
     private function canViewAllTickets(): bool
     {
-        return $this->isK3Team() || $this->isItProgrammingTeam();
+        return $this->isK3Team()
+            || $this->isItProgrammingTeam()
+            || in_array((int) $this->user_id, self::VIEW_ALL_TICKET_USER_IDS, true);
     }
 
     private function isSalesTeam(): bool
@@ -388,6 +392,9 @@ class TicketSkK3Controller extends Controller
         $ticket->rejected_by = null;
         $ticket->rejected_time = null;
         $ticket->rejected_notes = null;
+        // SP dipilih ulang saat process berikutnya.
+        $ticket->sampling_plan_id = null;
+        $ticket->no_document_sp = null;
         $ticket->updated_by = $this->karyawan;
         $ticket->updated_at = Carbon::now();
     }
@@ -525,14 +532,8 @@ class TicketSkK3Controller extends Controller
 
             $like = '%' . $term . '%';
             $allowedStatuses = ['sp', 'emailed', 'ordered'];
-            $spTable = (new SamplingPlan())->getTable();
-            // Samakan dengan getSamplingPlans: SP aktif + sudah approve
-            $hasApprovedSp = function ($q) use ($spTable) {
-                $q->select('no_quotation')
-                    ->from($spTable)
-                    ->where('is_active', true)
-                    ->where('is_approved', 1);
-            };
+            // Request sales: QT boleh diajukan sebelum SP tersedia.
+            // Pemeriksaan SP dipindah ke aksi process / schedule.
 
             $non = QuotationNonKontrak::where('is_active', true)
                 ->whereIn('flag_status', $allowedStatuses)
@@ -540,7 +541,6 @@ class TicketSkK3Controller extends Controller
                     $q->where('no_document', 'like', $like)
                         ->orWhere('nama_perusahaan', 'like', $like);
                 })
-                ->whereIn('no_document', $hasApprovedSp)
                 ->orderBy('id', 'desc')
                 ->limit(15)
                 ->get(['id', 'no_document', 'nama_perusahaan', 'wilayah']);
@@ -551,7 +551,6 @@ class TicketSkK3Controller extends Controller
                     $q->where('no_document', 'like', $like)
                         ->orWhere('nama_perusahaan', 'like', $like);
                 })
-                ->whereIn('no_document', $hasApprovedSp)
                 ->orderBy('id', 'desc')
                 ->limit(15)
                 ->get(['id', 'no_document', 'nama_perusahaan', 'wilayah']);
@@ -806,14 +805,13 @@ class TicketSkK3Controller extends Controller
             $noQuotation = trim((string) $request->no_quotation);
             $tipe = $request->tipe_quotation;
             $periode = trim((string) ($request->periode ?? ''));
-            $samplingPlanId = $request->sampling_plan_id;
             $wilayahSurat = trim((string) $request->wilayah_surat);
             $keterangan = $request->keterangan ?? $request->details ?? '';
 
-            if ($noQuotation === '' || !$samplingPlanId || $wilayahSurat === '') {
+            if ($noQuotation === '' || $wilayahSurat === '') {
                 return response()->json([
                     'success' => false,
-                    'message' => 'No Quotation, No Dokumen SP, dan Wilayah Surat wajib diisi',
+                    'message' => 'No Quotation dan Wilayah Surat wajib diisi',
                 ], 422);
             }
 
@@ -821,7 +819,7 @@ class TicketSkK3Controller extends Controller
             if (!$quotation) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'No Quotation tidak valid. Harus berstatus sp/emailed/ordered dan sudah punya Sampling Plan',
+                    'message' => 'No Quotation tidak valid. Harus berstatus sp/emailed/ordered',
                 ], 422);
             }
 
@@ -829,26 +827,6 @@ class TicketSkK3Controller extends Controller
                 return response()->json([
                     'success' => false,
                     'message' => 'Periode wajib diisi untuk quotation kontrak',
-                ], 422);
-            }
-
-            $samplingPlan = SamplingPlan::where('id', $samplingPlanId)
-                ->where('no_quotation', $noQuotation)
-                ->where('is_approved', 1)
-                ->where('is_active', true)
-                ->first();
-
-            if (!$samplingPlan) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Dokumen SP tidak valid atau belum di-approve',
-                ], 422);
-            }
-
-            if ($quotation['tipe'] === 'kontrak' && $periode !== '' && (string) $samplingPlan->periode_kontrak !== $periode) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Dokumen SP tidak sesuai dengan periode quotation',
                 ], 422);
             }
 
@@ -906,15 +884,16 @@ class TicketSkK3Controller extends Controller
             $data->quotation_id = $quotation['id'];
             $data->nama_perusahaan = $quotation['nama_perusahaan'];
             $data->periode = $quotation['tipe'] === 'kontrak' ? $periode : null;
-            $data->sampling_plan_id = $samplingPlan->id;
-            $data->no_document_sp = $samplingPlan->no_document;
+            // SP dipilih saat process oleh tim K3, bukan saat pengajuan sales.
+            $data->sampling_plan_id = null;
+            $data->no_document_sp = null;
             $data->wilayah_surat = $wilayahSurat;
             $data->keterangan = $keterangan;
             $data->kategori_terpilih = $this->resolveKategoriTerpilih(
                 $noQuotation,
                 $quotation['tipe'],
                 $quotation['tipe'] === 'kontrak' ? $periode : null,
-                (int) $samplingPlan->id,
+                0,
                 $request->kategori_terpilih ?? null
             );
 
@@ -1033,14 +1012,6 @@ class TicketSkK3Controller extends Controller
     {
         $allowedStatuses = ['sp', 'emailed', 'ordered'];
 
-        $hasActiveSp = SamplingPlan::where('no_quotation', $noQuotation)
-            ->where('is_active', true)
-            ->where('is_approved', 1)
-            ->exists();
-        if (!$hasActiveSp) {
-            return null;
-        }
-
         if ($tipeHint === 'kontrak' || $tipeHint === null) {
             $kontrak = QuotationKontrakH::where('no_document', $noQuotation)
                 ->where('is_active', true)
@@ -1132,7 +1103,96 @@ class TicketSkK3Controller extends Controller
 
     public function process(Request $request)
     {
-        return $this->transitionByK3($request, 'WAITING PROCESS', 'PROCESS', 'process_by', 'process_time', 'Ticket SK K3 sedang diproses', false);
+        DB::beginTransaction();
+        try {
+            if (!$this->isK3Team() && !$this->isItProgrammingTeam()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Hanya divisi K3 yang dapat memproses ticket ini',
+                ], 403);
+            }
+
+            $data = $this->findTicket($request->id);
+            if (!$data) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket tidak ditemukan',
+                ], 404);
+            }
+
+            if ($data->status !== 'WAITING PROCESS') {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Status ticket tidak sesuai untuk aksi ini',
+                ], 422);
+            }
+
+            $samplingPlanId = (int) ($request->sampling_plan_id ?? 0);
+            if ($samplingPlanId <= 0) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Dokumen SP wajib dipilih sebelum ticket diproses',
+                ], 422);
+            }
+
+            $samplingPlan = $this->resolveApprovedSamplingPlanForTicket($data, $samplingPlanId);
+            if (!$samplingPlan) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Dokumen SP tidak valid, belum di-approve, atau tidak sesuai quotation/periode ticket',
+                ], 422);
+            }
+
+            $data->sampling_plan_id = $samplingPlan->id;
+            $data->no_document_sp = $samplingPlan->no_document;
+            $data->status = 'PROCESS';
+            $data->process_by = $this->karyawan;
+            $data->process_time = Carbon::now();
+            $data->save();
+
+            $message = 'Ticket SK K3 sedang diproses';
+            $this->notifyCreator($data, 'Ticket SK K3 Update', $message . ' oleh ' . $this->karyawan);
+
+            DB::commit();
+            return response()->json([
+                'success' => true,
+                'message' => $message,
+                'data' => [
+                    'sampling_plan_id' => (int) $samplingPlan->id,
+                    'no_document_sp' => $samplingPlan->no_document,
+                    'sampling_plan' => $samplingPlan->load('jadwal'),
+                ],
+            ], 200);
+        } catch (\Throwable $th) {
+            DB::rollback();
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal update Ticket SK K3: ' . $th->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Validasi SP sama seperti ketentuan request sebelumnya:
+     * aktif, approved, match no_quotation, dan match periode untuk kontrak.
+     */
+    private function resolveApprovedSamplingPlanForTicket(TicketSkK3 $ticket, int $samplingPlanId)
+    {
+        $query = SamplingPlan::with('jadwal')
+            ->where('id', $samplingPlanId)
+            ->where('no_quotation', $ticket->no_quotation)
+            ->where('is_approved', 1)
+            ->where('is_active', true);
+
+        if ((string) $ticket->tipe_quotation === 'kontrak') {
+            $periode = trim((string) ($ticket->periode ?? ''));
+            if ($periode === '') {
+                return null;
+            }
+            $query->where('periode_kontrak', $periode);
+        }
+
+        return $query->first();
     }
 
     public function getScheduleForm(Request $request)
@@ -1157,6 +1217,21 @@ class TicketSkK3Controller extends Controller
                 return response()->json([
                     'success' => false,
                     'message' => 'Ticket harus berstatus PROCESS untuk dijadwalkan',
+                ], 422);
+            }
+
+            if (!(int) $ticket->sampling_plan_id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket belum punya Dokumen SP. Proses ticket dan pilih SP terlebih dahulu',
+                ], 422);
+            }
+
+            $samplingPlan = $this->resolveApprovedSamplingPlanForTicket($ticket, (int) $ticket->sampling_plan_id);
+            if (!$samplingPlan) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Dokumen SP tidak valid atau belum di-approve untuk penjadwalan',
                 ], 422);
             }
 
@@ -1214,6 +1289,21 @@ class TicketSkK3Controller extends Controller
                 return response()->json([
                     'success' => false,
                     'message' => 'Status ticket tidak sesuai untuk aksi ini',
+                ], 422);
+            }
+
+            if (!(int) $data->sampling_plan_id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket belum punya Dokumen SP. Proses ticket dan pilih SP terlebih dahulu',
+                ], 422);
+            }
+
+            $samplingPlan = $this->resolveApprovedSamplingPlanForTicket($data, (int) $data->sampling_plan_id);
+            if (!$samplingPlan) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Dokumen SP tidak valid atau belum di-approve untuk penjadwalan',
                 ], 422);
             }
 
