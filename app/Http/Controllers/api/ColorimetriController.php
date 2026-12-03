@@ -38,7 +38,11 @@ class ColorimetriController extends Controller
                     ELSE 0
                 END,
                 colorimetri.tanggal_terima DESC
-            ");
+            ")->leftJoin('data_kode_analisa as dka', function ($join) {
+                $join->on('dka.no_sampel', '=', 'colorimetri.no_sampel')
+                    ->on('dka.nama_parameter', '=', 'colorimetri.parameter');
+            })->select('colorimetri.*', 'dka.kode_analisa');
+
         return Datatables::of($data)
             ->addColumn('tanggal_terima', function ($item) {
                 return $item->order_detail->tanggal_terima ?? '-';
@@ -46,6 +50,10 @@ class ColorimetriController extends Controller
 
             ->addColumn('kategori_3', function ($item) {
                 return $item->order_detail->kategori_3 ?? '-';
+            })
+
+            ->addColumn('kode_analisa', function ($item) {
+                return $item->kode_analisa ?? '-';
             })
 
             ->filterColumn('tanggal_terima', function ($query, $keyword) {
@@ -84,6 +92,11 @@ class ColorimetriController extends Controller
                             $columnName = $column['name'] ?: $column['data'];
                             $searchValue = $column['search']['value'];
 
+                            if ($columnName === 'kode_analisa') {
+                                $query->where('dka.kode_analisa', 'like', "%{$searchValue}%");
+                                continue;
+                            }
+
                             // HANYA BOLEH FILTER KOLOM colorimetri
                             if (in_array($columnName, [
                                 'no_sampel',
@@ -98,12 +111,37 @@ class ColorimetriController extends Controller
                             ])) {
                                 $query->where("colorimetri.$columnName", 'like', "%{$searchValue}%");
                             }
-
                         }
                     }
                 }
             })
             ->make(true);
+    }
+
+    public function tabCounts(Request $request)
+    {
+        try {
+            $row = Colorimetri::query()
+                ->where('is_active', true)
+                ->where('is_total', false)
+                ->where('template_stp', $request->template_stp)
+                ->selectRaw('SUM(is_approved = 0) as not_approved, SUM(is_approved = 1) as approved')
+                ->first();
+
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'not_approved' => (int) ($row->not_approved ?? 0),
+                    'approved' => (int) ($row->approved ?? 0),
+                ],
+            ], 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+                'data' => [],
+            ], 500);
+        }
     }
 
     public function approveData(Request $request)
@@ -125,14 +163,13 @@ class ColorimetriController extends Controller
             ApproveAnalystService::noSampel($data->no_sampel)
                 ->approvedBy($this->karyawan)
                 ->menu('Analysis');
-                
+
             DB::commit();
 
             return response()->json([
                 'status' => true,
                 'message' => 'Data colorimetri no sample ' . $data->no_sampel . ' berhasil di approve'
             ], 200);
-
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
@@ -166,7 +203,6 @@ class ColorimetriController extends Controller
                 'success' => true,
                 'message' => 'Data colorimetri no sample ' . $data->no_sampel . ' berhasil dihapus .!'
             ], 200);
-
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
