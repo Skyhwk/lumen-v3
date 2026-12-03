@@ -35,22 +35,34 @@ class WsFinalPsikologiController extends Controller
 			$query->where('is_active', $request->is_active);
 		}
 
-		$data = $query->select('no_order', 'nama_perusahaan', 'tanggal_sampling', 'cfr', DB::raw('COUNT(*) as total'))
-			->groupBy('no_order', 'nama_perusahaan', 'tanggal_sampling', 'cfr')
+		$data = $query->select(
+			'no_order',
+			'nama_perusahaan',
+			'cfr',
+			DB::raw('COUNT(*) as total'),
+			DB::raw("GROUP_CONCAT(DISTINCT tanggal_sampling ORDER BY tanggal_sampling SEPARATOR ',') as tanggal_sampling")
+		)
+			->groupBy('no_order', 'nama_perusahaan', 'cfr')
 			->get();
 
 		$orderKeys = $data->map(fn($item) => [$item->no_order, $item->cfr]);
 
-		$data2 = OrderDetail::with('data_lapangan_psikologi')
+		$data2Query = OrderDetail::with('data_lapangan_psikologi')
 			->where($baseFilter)
 			->whereJsonContains('parameter', ['318;Psikologi'])
 			->where(function ($q) use ($orderKeys) {
 				foreach ($orderKeys as [$no_order, $cfr]) {
 					$q->orWhere(fn($sub) => $sub->where('no_order', $no_order)->where('cfr', $cfr));
 				}
-			})
-            ->where('is_active', $request->is_active)
-            ->get();
+			});
+
+		if ($request->filled('is_active')) {
+			$data2Query->where('is_active', $request->is_active);
+		} else {
+			$data2Query->where('is_active', true);
+		}
+
+		$data2 = $data2Query->get();
 
 		$groupedData2 = $data2->groupBy(fn($item) => $item->no_order . '|' . $item->cfr);
 
