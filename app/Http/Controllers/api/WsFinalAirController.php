@@ -32,6 +32,50 @@ class WsFinalAirController extends Controller
 {
 	public function index(Request $request)
 	{
+		[$data, $lengkap] = $this->collectAirRows($request, $request->has('uji_status'));
+
+		if ($request->has('uji_status')) {
+			$statusFilter = $request->get('uji_status');
+			$data = $data->filter(function ($item) use ($lengkap, $statusFilter) {
+				$isLengkap = $lengkap[$item->id] ?? false;
+				if ($statusFilter === 'lengkap') {
+					return $isLengkap;
+				}
+				if ($statusFilter === 'belum_lengkap') {
+					return !$isLengkap;
+				}
+
+				return true;
+			})->values();
+		}
+
+		return Datatables::of($data)->make(true);
+	}
+
+	public function tabCounts(Request $request)
+	{
+		try {
+			[, $lengkap] = $this->collectAirRows($request, true);
+			$tested = count(array_filter($lengkap));
+
+			return response()->json([
+				'success' => true,
+				'data' => [
+					'tested' => $tested,
+					'not_tested' => count($lengkap) - $tested,
+				],
+			], 200);
+		} catch (\Exception $e) {
+			return response()->json([
+				'success' => false,
+				'message' => $e->getMessage(),
+				'data' => [],
+			], 500);
+		}
+	}
+
+	private function collectAirRows(Request $request, bool $annotateStatus = false)
+	{
 		$data = OrderDetail::with(
 			'wsValueAir',
 			'dataLapanganAir'
@@ -68,7 +112,8 @@ class WsFinalAirController extends Controller
 			});
 		}
 
-		if ($request->has('uji_status')) {
+		$lengkap = [];
+		if ($annotateStatus) {
 			$noSampel = $data->pluck('no_sampel')->toArray();
 			$models = [
 				Colorimetri::class,
@@ -90,27 +135,18 @@ class WsFinalAirController extends Controller
 				->groupBy('no_sampel')
 				->map(fn ($items) => $items->pluck('parameter')->filter()->values()->all());
 
-			$data = $data->filter(function ($item) use ($subQuery, $request) {
+			$data->each(function ($item) use ($subQuery, &$lengkap) {
 				$paramAll = WsFinalAirParameterService::parseOrderParameters($item->parameter);
 				$labParams = $subQuery->get($item->no_sampel, []);
 				$parametersDiUji = WsFinalAirParameterService::buildParametersDiUji($labParams, $item);
 				$summary = WsFinalAirParameterService::summarize($paramAll, $parametersDiUji);
 
 				$item->progress = $summary['tested'] . ' / ' . $summary['total'];
-				$isLengkap = $summary['belum_diuji']->isEmpty();
-
-				$statusFilter = $request->get('uji_status');
-				if ($statusFilter === 'lengkap') {
-					return $isLengkap;
-				} elseif ($statusFilter === 'belum_lengkap') {
-					return !$isLengkap;
-				}
-
-				return true;
-			})->values();
+				$lengkap[$item->id] = $summary['belum_diuji']->isEmpty();
+			});
 		}
 
-		return Datatables::of($data)->make(true);
+		return [$data, $lengkap];
 	}
 
 	public function detail(Request $request)
