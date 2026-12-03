@@ -302,6 +302,7 @@ class DisiplinerPdfFixingService
 
         if (!in_array($detail->status, [
             SuratTeguranDisipliner::STATUS_DRAFT,
+            SuratTeguranDisipliner::STATUS_KELENGKAPAN_DOKUMEN,
             SuratTeguranDisipliner::STATUS_ISSUED,
         ], true)) {
             throw new RuntimeException('Status dokumen tidak mendukung render ulang PDF.');
@@ -427,6 +428,7 @@ class DisiplinerPdfFixingService
             ->where('std.is_active', true)
             ->whereIn('std.status', [
                 SuratTeguranDisipliner::STATUS_DRAFT,
+                SuratTeguranDisipliner::STATUS_KELENGKAPAN_DOKUMEN,
                 SuratTeguranDisipliner::STATUS_ISSUED,
                 SuratTeguranDisipliner::STATUS_CANCELLED,
             ])
@@ -540,6 +542,7 @@ class DisiplinerPdfFixingService
             BeritaAcaraKejadianDisipliner::STATUS_DRAFT => 'Menunggu pengesahan',
             BeritaAcaraKejadianDisipliner::STATUS_ISSUED => 'Terbit',
             SuratTeguranDisipliner::STATUS_DRAFT => 'Menunggu pengesahan',
+            SuratTeguranDisipliner::STATUS_KELENGKAPAN_DOKUMEN => 'Kelengkapan dokumen',
             SuratTeguranDisipliner::STATUS_ISSUED => 'Terbit',
             SuratPeringatanDisipliner::STATUS_CANCELLED => 'Dibatalkan',
             BeritaAcaraKejadianDisipliner::STATUS_CANCELLED => 'Dibatalkan',

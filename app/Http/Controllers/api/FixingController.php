@@ -4965,7 +4965,7 @@ class FixingController extends Controller
                     'perihal' => $perihal,
                     'tanggal_terbit' => $tanggalTerbit,
                     'tanggal_kejadian' => $tanggalKejadian,
-                    'uraian_pelanggaran' => $uraian,
+                    'uraian_pelanggaran' => \App\Support\SuratTeguranListField::encode($uraian) ?: null,
                     'status' => $status,
                 ];
 
@@ -5602,25 +5602,11 @@ class FixingController extends Controller
 
     private function resolveImportSuratTeguranSigner(): array
     {
-        if (!$this->user_id) {
-            return ['nama' => '', 'jabatan' => ''];
-        }
-
-        $signer = MasterKaryawan::query()
-            ->where('id', (int) $this->user_id)
-            ->first(['nama_lengkap', 'jabatan']);
-
-        if ($signer === null) {
-            return ['nama' => '', 'jabatan' => ''];
-        }
-
-        $namaRaw = trim((string) ($signer->nama_lengkap ?? ''));
+        $signer = \App\Support\SuratTeguranDefaultSigner::resolve();
 
         return [
-            'nama' => $namaRaw !== ''
-                ? Str::title(mb_strtolower($namaRaw, 'UTF-8'))
-                : '',
-            'jabatan' => trim((string) ($signer->jabatan ?? '')),
+            'nama' => $signer['nama'],
+            'jabatan' => $signer['jabatan'],
         ];
     }
 }
