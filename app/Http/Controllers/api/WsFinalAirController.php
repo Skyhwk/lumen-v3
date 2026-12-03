@@ -55,14 +55,23 @@ class WsFinalAirController extends Controller
 	public function tabCounts(Request $request)
 	{
 		try {
-			[, $lengkap] = $this->collectAirRows($request, true);
-			$tested = count(array_filter($lengkap));
+			[$data, $lengkap] = $this->collectAirRows($request, true);
+			$data = $this->filterByColumnSearch($data, $request);
+			$tested = 0;
+			$notTested = 0;
+			foreach ($data as $item) {
+				if ($lengkap[$item->id] ?? false) {
+					$tested++;
+				} else {
+					$notTested++;
+				}
+			}
 
 			return response()->json([
 				'success' => true,
 				'data' => [
 					'tested' => $tested,
-					'not_tested' => count($lengkap) - $tested,
+					'not_tested' => $notTested,
 				],
 			], 200);
 		} catch (\Exception $e) {
@@ -147,6 +156,41 @@ class WsFinalAirController extends Controller
 		}
 
 		return [$data, $lengkap];
+	}
+
+	private function filterByColumnSearch($data, Request $request)
+	{
+		$columns = $request->input('columns', []);
+		if (!is_array($columns)) {
+			return $data;
+		}
+
+		foreach ($columns as $column) {
+			$keyword = $column['search']['value'] ?? '';
+			if (!is_string($keyword) || $keyword === '') {
+				continue;
+			}
+			$searchable = $column['searchable'] ?? true;
+			if ($searchable === false || $searchable === 'false' || $searchable === '0' || $searchable === 0) {
+				continue;
+			}
+			$name = $column['data'] ?? '';
+			if (!is_string($name) || $name === '') {
+				continue;
+			}
+
+			$needle = mb_strtolower($keyword);
+			$data = $data->filter(function ($row) use ($name, $needle) {
+				$value = data_get($row, $name);
+				if ($value === null || is_array($value)) {
+					return false;
+				}
+
+				return mb_strpos(mb_strtolower((string) $value), $needle) !== false;
+			})->values();
+		}
+
+		return $data;
 	}
 
 	public function detail(Request $request)
