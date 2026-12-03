@@ -83,6 +83,9 @@ class DraftLhpDatatableFilterService
         string $tanggalLhpColumn = 'tanggal_lhp',
         string $updatedAtColumn = 'created_at'
     ): Collection {
+        // Align keywords with Yajra collection escape (see syncSearchKeywordsWithHtmlEscape).
+        self::syncSearchKeywordsWithHtmlEscape();
+
         // $lhpsRelation may be a string, or an array of candidate relations
         // (first non-null loaded relation wins) for multi-category controllers.
         $relations = array_values(array_filter((array) $lhpsRelation));
@@ -111,5 +114,39 @@ class DraftLhpDatatableFilterService
 
             return $item;
         });
+    }
+
+    /**
+     * Yajra CollectionDataTable escapes every cell (config escape=*) BEFORE columnSearch.
+     * So keyword "Lengan & Tangan" never matches escaped value "Lengan &amp; Tangan".
+     * Parentheses in names also break default regex search. Normalize request keywords
+     * to match escaped cells and force plain substring search.
+     */
+    public static function syncSearchKeywordsWithHtmlEscape(): void
+    {
+        $request = request();
+
+        $columns = $request->input('columns');
+        if (is_array($columns)) {
+            foreach ($columns as $i => $col) {
+                if (!is_array($col)) {
+                    continue;
+                }
+                $keyword = $col['search']['value'] ?? null;
+                if ($keyword === null || $keyword === '') {
+                    continue;
+                }
+                $columns[$i]['search']['value'] = e((string) $keyword);
+                $columns[$i]['search']['regex'] = 'false';
+            }
+            $request->merge(['columns' => $columns]);
+        }
+
+        $search = $request->input('search');
+        if (is_array($search) && isset($search['value']) && $search['value'] !== '' && $search['value'] !== null) {
+            $search['value'] = e((string) $search['value']);
+            $search['regex'] = 'false';
+            $request->merge(['search' => $search]);
+        }
     }
 }
