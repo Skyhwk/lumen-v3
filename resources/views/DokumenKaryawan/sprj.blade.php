@@ -40,7 +40,7 @@
     .salary .section { font-weight: bold; padding-top: 7px; }
     .signature { width: 100%; border-collapse: collapse; margin-top: 28px; }
     .signature td { width: 50%; text-align: center; vertical-align: top; }
-    .signature-space { height: 68px; }
+    .signature-space { height: 40mm; }
     .approval-wrap { width: 100%; border-collapse: collapse; margin-top: 8mm; }
     .approval-wrap td { border: none; padding: 0; vertical-align: top; }
     .approval-gap { width: 78mm; }
@@ -327,7 +327,7 @@
         <td class="letter">a.</td>
         <td>
             Pembayaran upah masa pelatihan (selain fee) diberikan oleh <strong>Perusahaan</strong> 1 (satu) kali setiap bulan dengan
-            metode pembayaran yang disepakati <strong>Para Pihak</strong>, yaitu dengan <strong>{{ $metodePembayaran }}</strong>@if(!empty($rekeningGaji)) pada:
+            metode pembayaran yang disepakati <strong>Para Pihak</strong>, yaitu dengan <strong>{{ $metodePembayaran }}</strong> pada:
             <table class="identity">
                 @foreach($rekeningGaji as $baris)
                     <tr>
@@ -337,8 +337,6 @@
                     </tr>
                 @endforeach
             </table>
-            @else.
-            @endif
         </td>
     </tr>
     <tr>
@@ -476,47 +474,5 @@
     <tr>
         <td>{{ $jabatanPenanggungJawab }}</td>
         <td>Karyawan Pelatihan</td>
-    </tr>
-</table>
-
-<table class="approval-wrap">
-    <tr>
-        <td class="approval-gap"></td>
-        <td class="approval-slot">
-            <table class="approval">
-                <tr>
-                    <td colspan="3" class="approval-title">DOKUMEN INI TELAH DISAHKAN</td>
-                </tr>
-                <tr>
-                    <td colspan="3" class="approval-body">
-                        <table class="approval-meta">
-                            <tr>
-                                <td class="label">Tanggal Pengesahan</td>
-                                <td class="sep">:</td>
-                                <td>{{ $tanggalPerjanjian }}</td>
-                            </tr>
-                            <tr>
-                                <td class="label">Nomor Pengesahan</td>
-                                <td class="sep">:</td>
-                                <td>{{ $noPengesahan }}</td>
-                            </tr>
-                            <tr>
-                                <td class="label">Lampiran</td>
-                                <td class="sep">:</td>
-                                <td>{PAGENO} dari {nbpg} Halaman</td>
-                            </tr>
-                        </table>
-                    </td>
-                </tr>
-                <tr>
-                    <td colspan="3" class="approval-paraf">Paraf</td>
-                </tr>
-                <tr>
-                    <td class="approval-sign"></td>
-                    <td class="approval-sign"></td>
-                    <td class="approval-sign"></td>
-                </tr>
-            </table>
-        </td>
     </tr>
 </table>

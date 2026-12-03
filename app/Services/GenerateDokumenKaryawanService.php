@@ -1592,15 +1592,19 @@ class GenerateDokumenKaryawanService
         $recruitment = $data['recruitment'];
         $salary = $data['salary'];
         $identity = $this->buildSpkbViewData($data, $noDokumen);
-        $penanggungJawab = $data['penanggung_jawab'];
-        $jabatanPenanggungJawab = $penanggungJawab['jabatan'] ?? null;
-        if (is_object($jabatanPenanggungJawab)) {
-            $jabatanPenanggungJawab = $jabatanPenanggungJawab->nama_jabatan ?? null;
-        }
-        $jabatanPenanggungJawab = $this->camelCaseTeks($jabatanPenanggungJawab);
+        $recruitmentManager = MasterKaryawan::query()
+            ->where('is_active', true)
+            ->whereRaw("TRIM(nama_lengkap) <> ''")
+            ->where(function ($query) {
+                $query->where('id_jabatan', RecruitmentManagerAccess::JABATAN_ID)
+                    ->orWhereRaw('LOWER(TRIM(jabatan)) = ?', [strtolower(RecruitmentManagerAccess::JABATAN_NAME)]);
+            })
+            ->orderByRaw('CASE WHEN id_jabatan = ? THEN 0 ELSE 1 END', [RecruitmentManagerAccess::JABATAN_ID])
+            ->orderBy('id')
+            ->first(['nama_lengkap']);
         $period = $this->sprjAgreementPeriod($karyawan, $salary);
         $startDate = $period['start'];
-        $endDate = $period['end'];
+        $endDate = $period['end'] ? $period['end']->copy()->subDay() : null;
         $gajiPokok = (float) optional($salary)->gaji_pokok;
         $tunjangan = (float) optional($salary)->tunjangan_kerja;
         $bpjsKes = (float) optional($data['bpjs_kesehatan'])->nominal_potongan_karyawan;
@@ -1616,9 +1620,8 @@ class GenerateDokumenKaryawanService
             'noPengesahan' => $noPengesahan,
             'karyawan' => $karyawan,
             'recruitment' => $recruitment,
-            'penanggungJawab' => $penanggungJawab,
-            'namaPenanggungJawab' => $this->camelCaseTeks($penanggungJawab['nama'] ?? null) ?: '-',
-            'jabatanPenanggungJawab' => $jabatanPenanggungJawab ?: '-',
+            'namaPenanggungJawab' => $this->camelCaseTeks(optional($recruitmentManager)->nama_lengkap) ?: '-',
+            'jabatanPenanggungJawab' => $recruitmentManager ? RecruitmentManagerAccess::JABATAN_NAME : '-',
             'namaKaryawan' => $identity['namaKaryawan'],
             'jabatanKaryawan' => $this->jabatanDokumen($karyawan) ?: '-',
             'namaNik' => $identity['namaNik'],
@@ -1699,9 +1702,10 @@ class GenerateDokumenKaryawanService
         $rows = [];
         foreach ($fields as $label => $field) {
             $value = trim((string) optional($rekening)->{$field});
-            if ($value !== '') {
-                $rows[] = ['label' => $label, 'value' => $value];
+            if ($field === 'cabang_bank' && $value === '') {
+                continue;
             }
+            $rows[] = ['label' => $label, 'value' => $value];
         }
 
         return $rows;
