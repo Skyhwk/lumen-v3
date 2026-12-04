@@ -6374,6 +6374,35 @@ class RequestQuotationController extends Controller
         ], 200);
     }
 
+    /**
+     * List parameter di data_kode_analisa untuk order (sekali load di FE Update/Revisi).
+     * Dipakai kunci hapus parameter yang sudah masuk lab — dibekukan tetap boleh diganti.
+     */
+    public function getKodeAnalisaByOrder(Request $request)
+    {
+        $noOrder = trim((string) $request->input('no_order', ''));
+        if ($noOrder === '') {
+            return response()->json([
+                'message' => 'no_order wajib diisi',
+                'data' => [],
+            ], 422);
+        }
+
+        $rows = DB::table('data_kode_analisa')
+            ->where('no_sampel', 'like', $noOrder . '/%')
+            ->get([
+                'no_sampel',
+                'id_parameter',
+                'nama_parameter',
+                'kode_analisa',
+            ]);
+
+        return response()->json([
+            'message' => 'Success',
+            'data' => $rows,
+        ], 200);
+    }
+
     public function getIcpUdara (Request $request){
         $data = TemplateStp::with(['sample'])
             ->where('is_active', true);
