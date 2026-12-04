@@ -179,7 +179,7 @@ class EmployeeDocumentService
         $mimeType = $file->getClientMimeType();
         $directory = $this->ensureDirectory($karyawanId);
 
-        $rawDocumentType = trim((string) $documentType);
+        $rawDocumentType = $this->normalizeUploadedDocumentType($documentType);
         $systemCodes = [
             'SPRJ', 'COC', 'PKKP', 'SPKB', 'SPNY', 'NDA', 'NDA-SPV',
             'PKPP', 'PKPP-S', 'SPPA', 'DISIPLINER', 'CLEARANCE', 'MANUAL',
@@ -437,6 +437,39 @@ class EmployeeDocumentService
 
             return [$number, $year, $next];
         });
+    }
+
+    /**
+     * Map label panjang (UI) ke kode sistem lama, supaya upload tidak bikin document_type baru.
+     * Tipe custom yang belum dikenal tetap dikembalikan apa adanya.
+     */
+    private function normalizeUploadedDocumentType($documentType)
+    {
+        $raw = trim((string) $documentType);
+        if ($raw === '') {
+            return '';
+        }
+
+        $labelToCode = [
+            'Master Perjanjian Masa Pelatihan' => 'SPRJ',
+            'Code of Conduct' => 'COC',
+            'Pernyataan Pelaksanaan Kewajiban terkait Kerahasiaan Perusahaan' => 'PKKP',
+            'Surat Pernyataan Karyawan Baru' => 'SPKB',
+            'Komitmen Terhadap Kebijakan Anti Korupsi, Kolusi, Nepotisme, dan Gratifikasi' => 'SPNY',
+            'Perjanjian Kerahasiaan dan Non-Kompetisi (Staff tanpa Jangka Waktu)' => 'NDA',
+            'Perjanjian Kerahasiaan dan Non-Kompetisi (Supervisor dan Manager)' => 'NDA-SPV',
+            'Pernyataan Kepatuhan Peraturan Perusahaan - Non Sampling' => 'PKPP',
+            'Pernyataan Kepatuhan Peraturan Perusahaan - Sampling' => 'PKPP-S',
+            'Penerimaan Aset Perusahaan' => 'SPPA',
+        ];
+
+        foreach ($labelToCode as $label => $code) {
+            if (strcasecmp($raw, $label) === 0) {
+                return $code;
+            }
+        }
+
+        return $raw;
     }
 
     private function resolveEmployeeDocumentCategory($documentType)
