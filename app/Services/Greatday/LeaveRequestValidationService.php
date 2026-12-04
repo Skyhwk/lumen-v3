@@ -294,7 +294,7 @@ class LeaveRequestValidationService
         ?int $excludeLegacyId
     ): ?string {
         if (!$this->leaveBalance->isEligibleForAnnualLeave($employee)) {
-            return 'Cuti mendesak hanya untuk karyawan kontrak/tetap yang berhak cuti tahunan.';
+            return 'Cuti mendesak hanya untuk karyawan yang berhak mendapat cuti tahunan.';
         }
 
         if (!$hasAttachment) {
