@@ -70,7 +70,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
         //         ->where('kategori_2', '5-Emisi')
         //         ->where('kategori_3', '34-Emisi Sumber Tidak Bergerak');
         // }
-        return Datatables::of($data1)->make(true);
+        return \App\Services\DraftLhpDatatableFilterService::apply(Datatables::of($data1), 'lhps_emisi_c')->make(true);
     }
 
     public function handleSubmitDraft(Request $request)
@@ -544,15 +544,34 @@ class DraftEmisiSumberTidakBergerakController extends Controller
                         ->get();
 
                     $parameters = collect(json_decode($parameter))->map(fn($item) => ['id' => explode(";", $item)[0], 'parameter' => explode(";", $item)[1]]);
-                    $mdlEmisi = MdlEmisi::whereIn('parameter_id', $parameters->pluck('id'))->get();
-                    
-                    $getHasilUji = function ($index, $parameterId, $hasilUji) use ($mdlEmisi) {
-                        if ($hasilUji && $hasilUji !== "-" && $hasilUji !== "##" && !str_contains($hasilUji, '<')) {
-                            $colToSearch = "C$index";
-                            $mdlEmisi = $mdlEmisi->where('parameter_id', $parameterId)->whereNotNull($colToSearch)->first();
-                            if ($mdlEmisi && (float) $mdlEmisi->$colToSearch > (float) $hasilUji) {
-                                $hasilUji = "<" . $mdlEmisi->$colToSearch;
-                            }
+                    $mdlParameterIds = $parameters->pluck('id')
+                        ->merge($data->pluck('id_parameter'))
+                        ->filter()
+                        ->unique()
+                        ->values();
+                    $mdlEmisiCollection = MdlEmisi::whereIn('parameter_id', $mdlParameterIds)->where('is_active', true)->get();
+
+                    $getHasilUji = function ($index, $parameterId, $hasilUji) use ($mdlEmisiCollection) {
+                        if ($hasilUji === null || $hasilUji === '' || $hasilUji === '-' || $hasilUji === '##' || str_contains((string) $hasilUji, '<')) {
+                            return $hasilUji;
+                        }
+                        $hasilNumeric = $this->parseNumericHasilUji((string) $hasilUji);
+                        if ($hasilNumeric === null) {
+                            return $hasilUji;
+                        }
+
+                        $colToSearch = 'C' . $index;
+                        $mdlRow      = $mdlEmisiCollection
+                            ->where('parameter_id', $parameterId)
+                            ->first(fn ($row) => $row->{$colToSearch} !== null && $row->{$colToSearch} !== '');
+                        if (! $mdlRow && $parameterId) {
+                            $mdlRow = MdlEmisi::where('parameter_id', $parameterId)
+                                ->whereNotNull($colToSearch)
+                                ->first();
+                        }
+                        if ($mdlRow && $mdlRow->{$colToSearch} !== null && $mdlRow->{$colToSearch} !== ''
+                            && $hasilNumeric < (float) $mdlRow->{$colToSearch}) {
+                            return '<' . $mdlRow->{$colToSearch};
                         }
 
                         return $hasilUji;
@@ -688,31 +707,82 @@ class DraftEmisiSumberTidakBergerakController extends Controller
             $nilai = $ws[$fkoreksiKey] ?? $ws[$hasilKey] ?? '-';
         }
         
-        return $getHasilUji($index, Parameter::where(['id_kategori' => 5, 'nama_lab' => $val->parameter, 'is_active' => true])->first()->id, $nilai);
+        $parameterId = $val->id_parameter
+            ?? Parameter::where(['id_kategori' => 5, 'nama_lab' => $val->parameter, 'is_active' => true])->value('id');
+        if (! $parameterId) {
+            return $nilai;
+        }
+
+        $indexForMdl = $index === null ? '' : $index;
+
+        return $getHasilUji($indexForMdl, $parameterId, $nilai);
     }
-    
+
     private function getKoreksi($val, $satuan, $getHasilUji)
     {
         $cerobong = $val->ws_value_cerobong;
         if (! $cerobong) {
             return '-';
         }
-        $ws = $cerobong->toArray();
-        if (! isset($ws['nil_koreksi']) || $ws['nil_koreksi'] === null || $ws['nil_koreksi'] === '') {
+
+        $ws        = $cerobong->toArray();
+        $getSatuan = new HelperSatuan;
+        $satuanMdl = $satuan ?: ($cerobong->satuan ?? null);
+        $nilai     = $this->resolveNilaiTerkoreksiRaw($ws, $getSatuan, $satuanMdl);
+        if ($nilai === null) {
             return '-';
         }
 
-        $nilai       = $ws['nil_koreksi'];
-        $getSatuan   = new HelperSatuan;
-        $index       = $satuan ? $getSatuan->emisi($satuan) : null;
-        $parameter   = Parameter::where(['id_kategori' => 5, 'nama_lab' => $val->parameter, 'is_active' => true])->first();
-        if (! $parameter) {
+        $index       = $satuanMdl ? $getSatuan->emisi($satuanMdl) : null;
+        $parameterId = $val->id_parameter
+            ?? Parameter::where(['id_kategori' => 5, 'nama_lab' => $val->parameter, 'is_active' => true])->value('id');
+        if (! $parameterId) {
             return $nilai;
         }
 
         $indexForMdl = $index === null ? '' : $index;
 
-        return $getHasilUji($indexForMdl, $parameter->id, $nilai);
+        return $getHasilUji($indexForMdl, $parameterId, $nilai);
+    }
+
+    private function resolveNilaiTerkoreksiRaw(array $ws, HelperSatuan $getSatuan, ?string $satuan): ?string
+    {
+        if (isset($ws['nil_koreksi']) && $ws['nil_koreksi'] !== null && $ws['nil_koreksi'] !== '') {
+            return (string) $ws['nil_koreksi'];
+        }
+
+        $index = $satuan ? $getSatuan->emisi($satuan) : null;
+
+        if ($index === null) {
+            for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
+                $key = $i === 0 ? 'f_koreksi_c' : 'f_koreksi_c' . $i;
+                if (! empty($ws[$key])) {
+                    return (string) $ws[$key];
+                }
+            }
+
+            return null;
+        }
+
+        $fKoreksiKey = "f_koreksi_c$index";
+        if (isset($ws[$fKoreksiKey]) && $ws[$fKoreksiKey] !== null && $ws[$fKoreksiKey] !== '') {
+            return (string) $ws[$fKoreksiKey];
+        }
+
+        return null;
+    }
+
+    private function parseNumericHasilUji(?string $raw): ?float
+    {
+        if ($raw === null || $raw === '' || $raw === '-') {
+            return null;
+        }
+        $cleaned = str_replace(['<', ' '], '', $raw);
+        if ($cleaned === '') {
+            return null;
+        }
+
+        return is_numeric($cleaned) ? (float) $cleaned : null;
     }
 
     public function handleReject(Request $request)

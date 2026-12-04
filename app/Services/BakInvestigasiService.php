@@ -107,7 +107,7 @@ final class BakInvestigasiService
                 'keterangan' => $row['keterangan'] ?? null,
                 'created_at' => $now,
                 'updated_at' => $now,
-                'karyawan_id' => $row['karyawan_id'] ?? null,
+                'id_karyawan' => $row['id_karyawan'] ?? null,
             ];
             DB::table('bak_investigasi_pihak')->insert($insert);
         }
@@ -449,10 +449,7 @@ final class BakInvestigasiService
                     $g1['sanksi_surat_teguran_ids'] ?? null,
                     $g1['sanksi_surat_teguran_id'] ?? null
                 );
-                if ($stIds === []) {
-                    return 'Pilih minimal satu surat teguran dari daftar.';
-                }
-                if (!self::allSuratTeguranExist($stIds)) {
+                if ($stIds !== [] && !self::allSuratTeguranExist($stIds)) {
                     return 'Satu atau lebih surat teguran tidak ditemukan atau tidak aktif.';
                 }
                 $usedSt = self::usedSuratIds(self::JENIS_ST, $investigasiId);
@@ -469,10 +466,7 @@ final class BakInvestigasiService
                     $g1['sanksi_surat_peringatan_ids'] ?? null,
                     $g1['sanksi_surat_peringatan_id'] ?? null
                 );
-                if ($spIds === []) {
-                    return 'Pilih minimal satu surat peringatan dari daftar.';
-                }
-                if (!self::allSuratPeringatanExist($spIds)) {
+                if ($spIds !== [] && !self::allSuratPeringatanExist($spIds)) {
                     return 'Satu atau lebih surat peringatan tidak ditemukan atau tidak aktif.';
                 }
                 $usedSp = self::usedSuratIds(self::JENIS_SP, $investigasiId);
@@ -500,7 +494,13 @@ final class BakInvestigasiService
         $count = (int) DB::table('surat_teguran_disipliner')
             ->whereIn('id', $ids)
             ->where('is_active', true)
-            ->whereIn('status', ['draft', 'issued'])
+            ->whereIn('status', [
+                'todo',
+                'draft',
+                'menunggu_verifikasi',
+                'menunggu_pengesahan',
+                'issued',
+            ])
             ->count();
 
         return $count === count($ids);
@@ -518,7 +518,14 @@ final class BakInvestigasiService
         $count = (int) DB::table('surat_peringatan_disipliner')
             ->whereIn('id', $ids)
             ->where('is_active', true)
-            ->whereIn('status', ['draft', 'issued'])
+            ->whereIn('status', [
+                'todo',
+                'draft',
+                'menunggu_verifikasi',
+                'menunggu_pengesahan',
+                'kelengkapan_dokumen',
+                'issued',
+            ])
             ->count();
 
         return $count === count($ids);

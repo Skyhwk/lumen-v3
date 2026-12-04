@@ -196,21 +196,29 @@ class PayrollWorkingDaysService
             ->count();
     }
 
-    /**
-     * Hari kerja expected per karyawan (dipanggil saat generate rekap masuk kerja).
-     */
+    public static function usesAssignedShifts(?int $idDepartment): bool
+    {
+        return $idDepartment > 0 && $idDepartment === (int) config('payroll.analyst_department_id', 20);
+    }
+
+    /** Hari kerja expected per karyawan saat generate rekap masuk kerja. */
     public static function expectedHariKerjaForKaryawan(
         int $karyawanId,
         ?int $idJabatan,
         string $periodeYm,
-        ?string $grade = null
+        ?string $grade = null,
+        ?int $idDepartment = null
     ): int {
+        if (self::usesAssignedShifts($idDepartment)) {
+            return count(self::assignedWorkDateIndex($karyawanId, $periodeYm, $grade));
+        }
+
         $shiftCount = self::scheduledShiftCount($karyawanId, $periodeYm, $grade);
         if ($shiftCount > 0) {
             return $shiftCount;
         }
 
-        if ($idJabatan !== null && in_array($idJabatan, self::jabatanIncludeSaturday(), true)) {
+        if (in_array($idJabatan, self::jabatanIncludeSaturday(), true)) {
             return count(self::eligibleWorkDateIndexForKaryawan($karyawanId, $periodeYm, $idJabatan, null, $grade));
         }
 
@@ -226,8 +234,7 @@ class PayrollWorkingDaysService
      */
     public static function eligibleWorkDateIndex(string $periodeYm, ?int $idJabatan, ?string $grade = null): array
     {
-        $includeSaturday = $idJabatan !== null
-            && in_array($idJabatan, self::jabatanIncludeSaturday(), true);
+        $includeSaturday = in_array($idJabatan, self::jabatanIncludeSaturday(), true);
 
         $counts = self::calendarCountsForPeriod($periodeYm, $grade);
         $index = [];
@@ -271,17 +278,48 @@ class PayrollWorkingDaysService
         string $periodeYm,
         ?int $idJabatan,
         ?iterable $rekapRows = null,
-        ?string $grade = null
+        ?string $grade = null,
+        ?int $idDepartment = null
     ): array {
+        if (self::usesAssignedShifts($idDepartment)) {
+            return self::assignedWorkDateIndex($karyawanId, $periodeYm, $grade);
+        }
+
         $index = self::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade);
 
-        if ($idJabatan === null || !in_array($idJabatan, self::jabatanIncludeSaturday(), true)) {
+        if (!in_array($idJabatan, self::jabatanIncludeSaturday(), true)) {
             return $index;
         }
 
         self::removeScheduledRestDaysFromIndex($index, $karyawanId, $periodeYm, $rekapRows, $grade);
 
         return $index;
+    }
+
+    /** @return array<string, true> */
+    private static function assignedWorkDateIndex(int $karyawanId, string $periodeYm, ?string $grade): array
+    {
+        $index = [];
+        foreach (self::scheduledShiftsByDate($karyawanId, $periodeYm, $grade) as $date => $row) {
+            $shift = trim((string) $row->shift);
+            if ($shift !== '' && !MonthlyAbsensiDataBuilder::isRestDayShift($shift)) {
+                $index[$date] = true;
+            }
+        }
+
+        return $index;
+    }
+
+    private static function scheduledShiftsByDate(int $karyawanId, string $periodeYm, ?string $grade): \Illuminate\Support\Collection
+    {
+        $bounds = self::periodBounds($periodeYm, $grade);
+
+        return ShiftKaryawan::query()
+            ->select('tanggal', 'shift')
+            ->where('karyawan_id', $karyawanId)
+            ->whereBetween('tanggal', [$bounds['start'], $bounds['end']])
+            ->get()
+            ->keyBy(fn ($row) => (string) $row->tanggal);
     }
 
     /**
@@ -295,18 +333,7 @@ class PayrollWorkingDaysService
         ?iterable $rekapRows = null,
         ?string $grade = null
     ): void {
-        $bounds = self::periodBounds($periodeYm, $grade);
-        $start = $bounds['start'];
-        $end = $bounds['end'];
-
-        $shiftByDate = ShiftKaryawan::query()
-            ->select('tanggal', 'shift')
-            ->where('karyawan_id', $karyawanId)
-            ->whereBetween('tanggal', [$start, $end])
-            ->get()
-            ->keyBy(fn ($row) => (string) $row->tanggal);
-
-        foreach ($shiftByDate as $ymd => $row) {
+        foreach (self::scheduledShiftsByDate($karyawanId, $periodeYm, $grade) as $ymd => $row) {
             if (!isset($index[$ymd])) {
                 continue;
             }
@@ -382,11 +409,13 @@ class PayrollWorkingDaysService
         ?int $idJabatan,
         string $periodeYm,
         ?int $karyawanId = null,
-        ?string $grade = null
+        ?string $grade = null,
+        ?int $idDepartment = null
     ): array {
         $eligible = $karyawanId !== null
-            ? self::eligibleWorkDateIndexForKaryawan($karyawanId, $periodeYm, $idJabatan, $rekapRows, $grade)
+            ? self::eligibleWorkDateIndexForKaryawan($karyawanId, $periodeYm, $idJabatan, $rekapRows, $grade, $idDepartment)
             : self::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade);
+        $usesAssignedShifts = self::usesAssignedShifts($idDepartment);
         $dates = [];
 
         foreach ($rekapRows as $data) {
@@ -400,7 +429,11 @@ class PayrollWorkingDaysService
             $tanggal = (string) ($row['tanggal'] ?? '');
             $shift = (string) ($row['shift'] ?? '');
 
-            if (!self::shouldCountMasukKerjaDay($tanggal, $shift, $idJabatan, $periodeYm, $eligible)) {
+            $countsAsPresent = $usesAssignedShifts
+                ? isset($eligible[$tanggal])
+                : self::shouldCountMasukKerjaDay($tanggal, $shift, $idJabatan, $periodeYm, $eligible);
+
+            if (!$countsAsPresent) {
                 continue;
             }
 

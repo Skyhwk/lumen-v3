@@ -54,6 +54,7 @@ class DraftUlkErgonomiController extends Controller
                 }
                 return $item;
             });
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data);
         return Datatables::of($data)->make(true);
     }
 

@@ -1,7 +1,9 @@
 <?php
 namespace App\Http\Controllers\api;
 use App\Jobs\ApproveWsParameterJob;
+use App\Helpers\HelperSatuan;
 use App\Models\HistoryAppReject;
+use App\Models\Parameter;
 use App\Models\OrderDetail;
 use App\Models\WsValueEmisiCerobong;
 use App\Models\DataLapanganEmisiCerobong;
@@ -267,78 +269,135 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 
 	public function koreksiO2(Request $request)
 	{
-		// dd('masuk');
 		DB::beginTransaction();
 		try {
 			$faktor_koreksi = (float) $request->faktor_koreksi;
 			$dataLapangan = DataLapanganEmisiCerobong::where('no_sampel', $request->no_sampel)->first();
-			$order_detail = OrderDetail::where('no_sampel', $request->no_sampel)->where('is_active', true)->first();
-			if ($order_detail != null) {
-				// Ambil seluruh data dari model EmisiC
-				$emisiCerobong = EmisiCerobongHeader::where('no_sampel', $request->no_sampel)
-					->where('parameter', $request->parameter)
-					->where('is_active', true)
-					->first();
-				if ($emisiCerobong != null) {
-					$ws_value = WsValueEmisiCerobong::where('no_sampel', $request->no_sampel)
-						->where('id_emisi_cerobong_header', $emisiCerobong->id)
-						->where('is_active', true)
-						->first();
-					if($request->faktor_koreksi > 0) {
-						$C1_value = $ws_value->f_koreksi_c1 !== null ? floatval($ws_value->f_koreksi_c1) : floatval($ws_value->C1);
-						$hasil = ((21 - $faktor_koreksi) / (21 - floatval($dataLapangan->O2))) * $C1_value;
-						if ($ws_value != null) {
-							$ws_value->input_koreksi = $request->faktor_koreksi;
-							$ws_value->nil_koreksi = round((float) $hasil, 4);
-							// $ws_value->keterangan_koreksi = json_encode($request->jenis_koreksi);
-							$keterangan = $request->jenis_koreksi; // Jenis Koreksi
-							$keterangan[] = 'Angka koreksi ' . $request->faktor_koreksi . '%'; // Menambahkan keterangan angka koreksi
-							$ws_value->keterangan_koreksi = json_encode($keterangan);
-							$ws_value->C3_persen = $dataLapangan->O2;
-							$ws_value->is_active = true;
-							$ws_value->updated_at = Carbon::now();
-							$ws_value->updated_by = $this->karyawan;
-							$ws_value->save();
-						} else {
-							return response()->json([
-								'message' => 'Data C1 tidak ditemukan.',
-								'success' => false,
-								'status' => 404
-							], 404);
-						}
-
-					} else {
-						if ($ws_value != null) {
-							$ws_value->keterangan_koreksi = json_encode($request->jenis_koreksi);
-							$ws_value->updated_at = Carbon::now();
-							$ws_value->updated_by = $this->karyawan;
-							// dd($ws_value);
-							$ws_value->save();
-						} else {
-							return response()->json([
-								'message' => 'Data C1 tidak ditemukan.',
-								'success' => false,
-								'status' => 404
-							], 404);
-						}
-
-					}
-
-					DB::commit();
-					return response()->json(['message' => 'Data berhasil diupdate.', 'success' => true], 200);
-				} else {
-					return response()->json(['message' => 'Data Subkontrak tidak ditemukan.'], 404);
-				}
-
-			} else {
-				return response()->json(['message' => 'Data tidak ditemukan di kategori EMISI.'], 404);
+			$orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+				->where('is_active', true)
+				->first();
+			if (!$orderDetail) {
+				DB::rollBack();
+				return response()->json([
+					'message' => 'Data tidak ditemukan di kategori EMISI.'
+				], 404);
 			}
 
-		} catch (\Exception $e) {
-			DB::rollback(); // Rollback transaksi jika ada kesalahan
-			return response()->json(['message' => 'Terjadi kesalahan: ' . $e->getMessage()], 500);
-		}
+			$emisiCerobong = EmisiCerobongHeader::where([
+				'no_sampel' => $request->no_sampel,
+				'parameter' => $request->parameter,
+				'is_active' => true
+			])->first();
+			$isokinetik = IsokinetikHeader::where([
+				'no_sampel' => $request->no_sampel,
+				'parameter' => $request->parameter,
+				'is_active' => true
+			])->first();
+			$emisiSubkontrak = Subkontrak::where([
+				'no_sampel' => $request->no_sampel,
+				'parameter' => $request->parameter,
+				'is_active' => true
+			])->first();
 
+			$wsQuery = WsValueEmisiCerobong::where('no_sampel', $request->no_sampel)
+				->where('is_active', true);
+			if ($emisiCerobong) {
+				$wsQuery->where('id_emisi_cerobong_header', $emisiCerobong->id);
+			} elseif ($isokinetik) {
+				$wsQuery->where('id_isokinetik', $isokinetik->id);
+			} elseif ($emisiSubkontrak) {
+				$wsQuery->where('id_subkontrak', $emisiSubkontrak->id);
+			} else {
+				DB::rollBack();
+				return response()->json([
+					'message' => 'Data emisi tidak ditemukan.'
+				], 404);
+			}
+
+			$wsValue = $wsQuery->first();
+			if (!$wsValue) {
+				DB::rollBack();
+				return response()->json([
+					'message' => 'Data C1 tidak ditemukan.',
+					'success' => false
+				], 404);
+			}
+
+			$keterangan = $request->jenis_koreksi ?? [];
+			// logic koreksi o2
+            if($faktor_koreksi > 0) {
+                $satuan = $request->filled('satuan')
+                    ? $request->satuan
+                    : ($wsValue->satuan ?? null);
+                $rawHasil = $this->resolveHasilUjiKoreksiO2($wsValue, $satuan);
+                if ($rawHasil === null) {
+                    return response()->json([
+                        'message' => 'Data hasil uji untuk koreksi tidak ditemukan.',
+                        'success' => false,
+                    ], 404);
+                }
+                $keterangan[] = 'Angka koreksi ' . $faktor_koreksi . '%';
+                $wsValue->input_koreksi = $faktor_koreksi;
+                
+                // kalau hasil nya mdl maka gunakan hasil mdl pada nil_koreksi
+                if (strpos($rawHasil, '<') !== false) {
+                    $wsValue->nil_koreksi = $rawHasil;
+                } else {
+                    $nilaiUji = $this->parseNumericHasilUji($rawHasil);
+                    if ($nilaiUji === null) {
+                        return response()->json([
+                            'message' => 'Nilai uji tidak valid untuk koreksi O2.',
+                            'success' => false,
+                        ], 422);
+                    }
+                    $o2 = (float) $dataLapangan->O2;
+                    $pembagiO2 = 21 - $o2;
+                    if (abs($pembagiO2) < 1e-9) {
+                        return response()->json([
+                            'message' => 'Nilai O2 lapangan tidak valid untuk koreksi.',
+                            'success' => false,
+                        ], 422);
+                    }
+                    $hasil = ((21 - $faktor_koreksi) / $pembagiO2) * $nilaiUji;
+                    $getSatuan = new HelperSatuan;
+                    $index = $satuan ? $getSatuan->emisi($satuan) : null;
+                    $parameterId = $request->filled('id_parameter')
+                        ? (int) $request->id_parameter
+                        : Parameter::where('nama_lab', $request->parameter)
+                            ->where('id_kategori', 5)
+                            ->where('is_active', true)
+                            ->value('id');
+                    $wsValue->nil_koreksi = $this->formatHasilKoreksiO2WithMdl(
+                        $hasil,
+                        $index ?? '',
+                        $parameterId ? (int) $parameterId : null
+                    );
+                }
+                $wsValue->keterangan_koreksi = json_encode($keterangan);
+                $wsValue->C3_persen = $dataLapangan->O2;
+                if ($satuan) {
+                    $wsValue->satuan = $satuan;
+                }
+            }else{
+                $wsValue->keterangan_koreksi = json_encode($keterangan);
+            }
+            // logic koreksi o2 end
+
+			$wsValue->is_active = true;
+			$wsValue->updated_at = Carbon::now();
+			$wsValue->updated_by = $this->karyawan;
+			$wsValue->save();
+			DB::commit();
+			return response()->json([
+				'message' => 'Data berhasil diupdate.',
+				'success' => true
+			], 200);
+		} catch (\Exception $e) {
+			DB::rollback();
+			return response()->json([
+				'message' => 'Terjadi kesalahan: ' . $e->getMessage()
+			], 500);
+		}
 	}
 
 	public function detailLapangan(Request $request)
@@ -838,6 +897,76 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 			throw $th;
 		}
 
+	}
+
+	private function resolveHasilUjiKoreksiO2(WsValueEmisiCerobong $wsValue, ?string $satuan): ?string
+	{
+		$getSatuan = new HelperSatuan;
+		$index     = $satuan ? $getSatuan->emisi($satuan) : null;
+		$ws        = $wsValue->toArray();
+
+		if ($index === null) {
+			for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
+				$key = $i === 0 ? 'f_koreksi_c' : 'f_koreksi_c' . $i;
+				if (! empty($ws[$key])) {
+					return (string) $ws[$key];
+				}
+			}
+			for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
+				$key = $i === 0 ? 'C' : 'C' . $i;
+				if ($i === 3) {
+					$nilai = ! empty($ws[$key]) ? $ws[$key] : ($ws['C3_persen'] ?? null);
+					if (! empty($nilai)) {
+						return (string) $nilai;
+					}
+				} elseif (! empty($ws[$key])) {
+					return (string) $ws[$key];
+				}
+			}
+
+			return null;
+		}
+
+		$hasilKey    = "C$index";
+		$fKoreksiKey = "f_koreksi_c$index";
+		$nilai       = $ws[$fKoreksiKey] ?? $ws[$hasilKey] ?? null;
+		if ($nilai !== null && $nilai !== '') {
+			return (string) $nilai;
+		}
+
+		$fallback = $ws['f_koreksi_c'] ?? $ws['C'] ?? null;
+
+		return $fallback !== null && $fallback !== '' ? (string) $fallback : null;
+	}
+
+	private function parseNumericHasilUji(?string $raw): ?float
+	{
+		if ($raw === null || $raw === '' || $raw === '-') {
+			return null;
+		}
+		$cleaned = str_replace(['<', ' '], '', $raw);
+		if ($cleaned === '') {
+			return null;
+		}
+
+		return is_numeric($cleaned) ? (float) $cleaned : null;
+	}
+
+	private function formatHasilKoreksiO2WithMdl(float $hasil, $index, ?int $parameterId): string
+	{
+		if ($parameterId) {
+			$colToSearch = "C$index";
+			$mdlEmisi    = MdlEmisi::where('parameter_id', $parameterId)
+				->whereNotNull($colToSearch)
+				->first();
+			if ($mdlEmisi && $mdlEmisi->$colToSearch !== null && $mdlEmisi->$colToSearch !== '') {
+				if ((float) $hasil < (float) $mdlEmisi->$colToSearch) {
+					return '<' . $mdlEmisi->$colToSearch;
+				}
+			}
+		}
+
+		return number_format($hasil, 4, '.', '');
 	}
 
 }

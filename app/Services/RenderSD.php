@@ -119,12 +119,38 @@ class RenderSD
     {
 
         try {
-            $datas = OrderDetail::where('kategori_1', 'SD')
+            // Normalisasi periode:
+            // - request 'null'/kosong → coba fallback ke sampel_diantar.periode_kontrak (kontrak)
+            // - non_kontrak biasanya tidak punya periode → ambil semua sampel order
+            $periode = ($periode === 'null' || $periode === '' || is_null($periode)) ? null : $periode;
+            if ($periode === null && !empty($data->periode_kontrak) && $data->periode_kontrak !== 'null') {
+                $periode = $data->periode_kontrak;
+            }
+
+            $datasQuery = OrderDetail::where('kategori_1', 'SD')
                 ->where('no_order', $data->no_order)
-                ->where('is_active', true)
-                ->get(['no_sampel','kategori_3']);
-                $periode = ($periode === 'null' || is_null($periode)) ? null : $periode;
-            $detailSampelDatang = SampelDiantarDetail::where('id_header',$data->id)->first();
+                ->where('is_active', true);
+
+            if ($periode !== null) {
+                // Kontrak: hanya sampel di periode yang dipilih
+                $datasQuery->where('periode', $periode);
+            }
+            // Non-kontrak (tanpa periode): ambil semua sampel order
+
+            $datas = $datasQuery->get(['no_sampel', 'kategori_3', 'periode']);
+
+            $detailQuery = SampelDiantarDetail::where('id_header', $data->id)->where('is_active', 1);
+            if ($periode !== null) {
+                $detailQuery->where('periode', $periode);
+            }
+            $detailSampelDatang = $detailQuery->first();
+            // fallback: jika filter periode tidak ketemu detail, pakai detail pertama aktif
+            if ($detailSampelDatang === null) {
+                $detailSampelDatang = SampelDiantarDetail::where('id_header', $data->id)
+                    ->where('is_active', 1)
+                    ->first();
+            }
+
             // logic
             $no_samples = array_values(array_unique(array_filter(
                 $datas->pluck('no_sampel')->toArray(),

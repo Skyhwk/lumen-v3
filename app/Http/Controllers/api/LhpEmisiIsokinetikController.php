@@ -52,6 +52,7 @@ class LhpEmisiIsokinetikController extends Controller
             ->where('status', 3)
             ->get();
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_emisi_isokinetik');
         return Datatables::of($data)
             ->editColumn('lhps_emisi_isokonetik', function ($data) {
                 if (is_null($data->lhps_emisi_isokonetik)) {

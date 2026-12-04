@@ -29,7 +29,7 @@ class LhpPadatanController extends Controller
 {
     public function index(Request $request){
         $data = OrderDetail::with('lhps_padatan','orderHeader','dataLapanganAir')->where('is_approve', true)->where('is_active', true)->where('kategori_2', '6-Padatan')->where('status', 3)->orderBy('tanggal_terima', 'desc');
-        return Datatables::of($data)->make(true);
+        return \App\Services\DraftLhpDatatableFilterService::apply(Datatables::of($data), 'lhps_padatan')->make(true);
     }
 
     public function handleReject(Request $request) {

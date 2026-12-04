@@ -27,6 +27,7 @@ class LhpUdaraPencahayaanController extends Controller
             ->where('status', 3)
             ->get();
         
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_pencahayaan');
         return Datatables::of($data)->make(true);
     }
 

@@ -16,6 +16,8 @@ use App\Services\InvestigasiAwalLogService;
 use App\Services\InvestigasiAwalWorkflowService;
 use App\Services\InvestigasiKronologiAiService;
 use App\Services\InvestigasiPengesahanService;
+use App\Services\SuratTeguranInvestigasiSpawnService;
+use App\Services\SuratPeringatanInvestigasiSpawnService;
 use App\Services\MenuDataAccessService;
 use App\Support\BeritaAcaraKejadianDokumentasiStorage;
 use App\Support\InvestigasiAwalStatus;
@@ -223,7 +225,13 @@ class InvestigasiController extends Controller
         $query = DB::table('surat_teguran_disipliner as st')
             ->leftJoin('master_karyawan as mk', 'mk.id', '=', 'st.karyawan_id')
             ->where('st.is_active', true)
-            ->whereIn('st.status', ['draft', 'issued']);
+            ->whereIn('st.status', [
+                'todo',
+                'draft',
+                'menunggu_verifikasi',
+                'menunggu_pengesahan',
+                'issued',
+            ]);
 
         if ($usedIds !== []) {
             $query->whereNotIn('st.id', $usedIds);
@@ -303,7 +311,14 @@ class InvestigasiController extends Controller
         $query = DB::table('surat_peringatan_disipliner as sp')
             ->leftJoin('master_karyawan as mk', 'mk.id', '=', 'sp.karyawan_id')
             ->where('sp.is_active', true)
-            ->whereIn('sp.status', ['draft', 'issued']);
+            ->whereIn('sp.status', [
+                'todo',
+                'draft',
+                'menunggu_verifikasi',
+                'menunggu_pengesahan',
+                'kelengkapan_dokumen',
+                'issued',
+            ]);
 
         if ($usedIds !== []) {
             $query->whereNotIn('sp.id', $usedIds);
@@ -977,6 +992,16 @@ class InvestigasiController extends Controller
             DB::beginTransaction();
             app(InvestigasiPengesahanService::class)->approveLegal($id, $actor, $g1);
             app(BakInvestigasiDocumentService::class)->issuePdf($id);
+            try {
+                app(SuratTeguranInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
+            } catch (\Throwable $spawnEx) {
+                // F1 tetap terbit bila spawn ST gagal.
+            }
+            try {
+                app(SuratPeringatanInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
+            } catch (\Throwable $spawnEx) {
+                // F1 tetap terbit bila spawn SP gagal.
+            }
             InvestigasiAwalLogService::log(
                 $id,
                 InvestigasiAwalStatus::MENUNGGU_HASIL,
@@ -1032,6 +1057,16 @@ class InvestigasiController extends Controller
                     'published_by' => $actor->nama_lengkap,
                     'updated_at' => Carbon::now(),
                 ]);
+                try {
+                    app(SuratTeguranInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
+                } catch (\Throwable $spawnEx) {
+                    // abaikan — to-do bisa dibuat manual.
+                }
+                try {
+                    app(SuratPeringatanInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
+                } catch (\Throwable $spawnEx) {
+                    // abaikan — to-do SP bisa dibuat manual.
+                }
             }
 
             $currentStatus = (string) (DB::table('bak_investigasi')->where('id', $id)->value('status')
@@ -1117,6 +1152,17 @@ class InvestigasiController extends Controller
         ]);
 
         $file = $documentService->issuePdf($id);
+
+        try {
+            app(SuratTeguranInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
+        } catch (\Throwable $spawnEx) {
+            // F1 tetap terbit; to-do ST bisa dibuat manual jika spawn gagal.
+        }
+        try {
+            app(SuratPeringatanInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
+        } catch (\Throwable $spawnEx) {
+            // F1 tetap terbit; to-do SP bisa dibuat manual jika spawn gagal.
+        }
 
         return response()->json([
             'success' => true,

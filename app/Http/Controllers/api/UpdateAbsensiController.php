@@ -203,8 +203,9 @@ class UpdateAbsensiController extends Controller
 
             $karyawan_id = $request->id_karyawan;
             $bulan = explode("-", $request->bulan);
-            $karyawanMeta = MasterKaryawan::select('id_jabatan', 'grade')->find($request->id_karyawan);
+            $karyawanMeta = MasterKaryawan::select('id_jabatan', 'id_department', 'grade')->find($request->id_karyawan);
             $idJabatan = $karyawanMeta ? (int) $karyawanMeta->id_jabatan : null;
+            $idDepartment = $karyawanMeta ? (int) $karyawanMeta->id_department : null;
             $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
 
             $rekapRows = [];
@@ -221,14 +222,16 @@ class UpdateAbsensiController extends Controller
                 $idJabatan,
                 $request->bulan,
                 (int) $request->id_karyawan,
-                $grade
+                $grade,
+                $idDepartment
             );
 
             $hariKerjaExpected = PayrollWorkingDaysService::expectedHariKerjaForKaryawan(
                 (int) $request->id_karyawan,
                 $idJabatan,
                 $request->bulan,
-                $grade
+                $grade,
+                $idDepartment
             );
 
             RekapMasukKerja::insert([

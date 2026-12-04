@@ -70,6 +70,7 @@ class DraftUdaraGetaranPersonalController extends Controller
             }
         }
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_getaran');
         return Datatables::of($data)->make(true);
     }
 

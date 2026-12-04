@@ -19,7 +19,7 @@ class DisiplinerPdfLayout
             'format' => 'A4',
             'margin_left' => 14,
             'margin_right' => 14,
-            'margin_top' => 34,
+            'margin_top' => 38,
             'margin_bottom' => 48,
             'margin_header' => 6,
             'margin_footer' => 22,

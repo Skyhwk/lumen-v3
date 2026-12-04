@@ -57,6 +57,7 @@ class LhpMikrobiologiController extends Controller
             })
             ->groupBy('cfr')
             ->get();
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_microbiologi');
         return Datatables::of($data)->make(true);
     }
 

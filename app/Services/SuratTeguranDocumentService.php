@@ -6,10 +6,15 @@ use App\Models\MasterKaryawan;
 use App\Models\QrDocument;
 use App\Models\SuratTeguranDisipliner;
 use App\Support\DisiplinerHonorific;
+use App\Support\SuratTeguranListField;
+use App\Support\SuratTeguranStatus;
+use App\Support\Terbilang;
 use App\Support\DisiplinerPdfHeader;
 use App\Support\DisiplinerPdfLayout;
 use App\Support\DokumenPageBackgroundWithNote;
+use App\Services\Greatday\DynamicApprovalChainService;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use RuntimeException;
 use SimpleSoftwareIO\QrCode\Facades\QrCode;
@@ -34,18 +39,24 @@ class SuratTeguranDocumentService
 
     public function invalidateStoredPdf(SuratTeguranDisipliner $letter): void
     {
-        $relativePath = trim((string) ($letter->file_path ?? ''));
-        if ($relativePath !== '') {
-            $fullPath = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $relativePath));
-            if (is_file($fullPath)) {
-                @unlink($fullPath);
-            }
-        }
+        $this->unlinkPublicPdf($letter->file_path ?? '');
+        $this->unlinkPublicPdf($letter->file_path_manual ?? '');
 
+        $dirty = false;
         if ($letter->file_path || $letter->nama_berkas || $letter->file_size) {
             $letter->nama_berkas = null;
             $letter->file_path = null;
             $letter->file_size = null;
+            $dirty = true;
+        }
+        if (Schema::hasColumn('surat_teguran_disipliner', 'file_path_manual')) {
+            if ($letter->file_path_manual || $letter->nama_berkas_manual) {
+                $letter->file_path_manual = null;
+                $letter->nama_berkas_manual = null;
+                $dirty = true;
+            }
+        }
+        if ($dirty) {
             $letter->timestamps = false;
             $letter->save();
             $letter->timestamps = true;
@@ -75,40 +86,62 @@ class SuratTeguranDocumentService
 
     public function generateAndStorePdf(SuratTeguranDisipliner $letter, object $detailRow): SuratTeguranDisipliner
     {
-        $previousRelativePath = trim((string) ($letter->file_path ?? ''));
+        $digital = $this->writePdfVariant(
+            $letter,
+            $this->renderPdf($letter, $detailRow, false),
+            false
+        );
+        $letter->nama_berkas = $digital['fileName'];
+        $letter->file_path = $digital['relativePath'];
+        $letter->file_size = $digital['size'];
 
-        $pdfBinary = $this->renderPdf($letter, $detailRow);
-        $directory = public_path(self::STORAGE_DIR . '/' . $letter->karyawan_id);
-
-        if (!is_dir($directory) && !mkdir($directory, 0755, true) && !is_dir($directory)) {
-            throw new RuntimeException('Folder arsip surat teguran gagal dibuat.');
+        if (
+            SuratTeguranStatus::isPostPengesahan((string) $letter->status)
+            && Schema::hasColumn('surat_teguran_disipliner', 'file_path_manual')
+        ) {
+            $manual = $this->writePdfVariant(
+                $letter,
+                $this->renderPdf($letter, $detailRow, true),
+                true
+            );
+            $letter->nama_berkas_manual = $manual['fileName'];
+            $letter->file_path_manual = $manual['relativePath'];
         }
 
-        $safeNumber = preg_replace('/[^A-Za-z0-9._-]+/', '_', $letter->nomor_surat);
-        $fileName = $safeNumber . '.pdf';
-        $fullPath = $directory . DIRECTORY_SEPARATOR . $fileName;
-
-        if (file_put_contents($fullPath, $pdfBinary) === false) {
-            throw new RuntimeException('Gagal menyimpan file PDF surat teguran.');
-        }
-
-        $relativePath = self::STORAGE_DIR . '/' . $letter->karyawan_id . '/' . $fileName;
-
-        if ($previousRelativePath !== '' && $previousRelativePath !== $relativePath) {
-            $oldFullPath = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $previousRelativePath));
-            if (is_file($oldFullPath)) {
-                @unlink($oldFullPath);
-            }
-        }
-
-        $letter->nama_berkas = $fileName;
-        $letter->file_path = $relativePath;
-        $letter->file_size = filesize($fullPath) ?: null;
         $letter->timestamps = false;
         $letter->save();
         $letter->timestamps = true;
 
         return $letter->fresh();
+    }
+
+    public function hasStoredManualPdf(SuratTeguranDisipliner $letter): bool
+    {
+        $relativePath = trim((string) ($letter->file_path_manual ?? ''));
+        if ($relativePath === '') {
+            return false;
+        }
+        $fullPath = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $relativePath));
+
+        return is_file($fullPath) && filesize($fullPath) > 0;
+    }
+
+    public function resolveManualPdfBinary(SuratTeguranDisipliner $letter, object $detailRow): string
+    {
+        if (!SuratTeguranStatus::isPostPengesahan((string) $letter->status)) {
+            throw new RuntimeException('Versi TTD basah hanya tersedia setelah dokumen disahkan.');
+        }
+        if ($this->hasStoredManualPdf($letter)) {
+            return $this->readPdfAtPath((string) $letter->file_path_manual);
+        }
+
+        $this->generateAndStorePdf($letter, $detailRow);
+        $fresh = $letter->fresh();
+        if (!$this->hasStoredManualPdf($fresh)) {
+            throw new RuntimeException('File versi TTD basah gagal dibuat.');
+        }
+
+        return $this->readPdfAtPath((string) $fresh->file_path_manual);
     }
 
     public function readPdfBinary(SuratTeguranDisipliner $letter): string
@@ -117,17 +150,10 @@ class SuratTeguranDocumentService
             throw new RuntimeException('File surat teguran belum tersedia di server.');
         }
 
-        $fullPath = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, (string) $letter->file_path));
-        $binary = file_get_contents($fullPath);
-
-        if ($binary === false || $binary === '') {
-            throw new RuntimeException('File surat teguran tidak dapat dibaca.');
-        }
-
-        return $binary;
+        return $this->readPdfAtPath((string) $letter->file_path);
     }
 
-    public function renderPdf(SuratTeguranDisipliner $letter, object $detailRow): string
+    public function renderPdf(SuratTeguranDisipliner $letter, object $detailRow, bool $wetSignature = false): string
     {
         Carbon::setLocale('id');
 
@@ -158,11 +184,10 @@ class SuratTeguranDocumentService
             : $divisi;
 
         $positionName = trim((string) ($detailRow->jabatan ?? '')) ?: '-';
-        $perihal = trim((string) $letter->perihal) ?: '-';
-        $tanggalKejadian = $this->formatDateOnly($letter->tanggal_kejadian);
+        $perihal = SuratTeguranListField::displayPerihal($letter->perihal ?? '') ?: '-';
         $violationHtml = $this->buildViolationHtml(
             (string) $letter->uraian_pelanggaran,
-            $tanggalKejadian,
+            null,
             $honorific
         );
 
@@ -170,21 +195,47 @@ class SuratTeguranDocumentService
         $headerTitle = 'SURAT TEGURAN';
         $headerRef = 'No. : ' . $refNumber;
 
-        $qrImagePath = $this->resolveQrImageForPdf(trim((string) ($letter->file_qr ?? '')));
+        $qrImagePath = $wetSignature
+            ? null
+            : $this->resolveQrImageForPdf(trim((string) ($letter->file_qr ?? '')));
 
         $signatoryName = trim((string) ($letter->nama_penandatangan ?? ''));
         $signatoryTitle = trim((string) ($letter->jabatan_penandatangan ?? ''));
+        $knowing = $wetSignature ? $this->resolveRecipientKnowingParty($employeeRow) : ['nama' => '', 'jabatan' => ''];
+
+        $denganSanksi = (bool) ($letter->dengan_sanksi ?? false);
+        $jenisSanksi = strtolower(trim((string) ($letter->jenis_sanksi ?? '')));
+        $sanksiHtml = '';
+        if ($denganSanksi && $jenisSanksi === 'ganti_rugi') {
+            $nominal = (float) ($letter->nominal_ganti_rugi ?? 0);
+            $sanksiHtml = $honorific
+                . ' diwajibkan untuk mengganti kerugian atas biaya yang timbul akibat kelalaian tersebut yaitu sebesar '
+                . Terbilang::formatRp($nominal)
+                . ' (' . Terbilang::rupiah($nominal) . ').';
+        } elseif ($denganSanksi && $jenisSanksi === 'lainnya') {
+            $sanksiHtml = htmlspecialchars(trim((string) ($letter->sanksi_lainnya_text ?? '')), ENT_QUOTES, 'UTF-8');
+        }
 
         $html = view('disipliner.surat-teguran', [
             'perihal' => $perihal,
             'employeeNameNik' => $employeeNameNik,
+            'employeeName' => $nama,
             'divisionName' => $divisionName,
             'positionName' => $positionName,
             'placementName' => $placement,
             'violationHtml' => $violationHtml,
             'honorific' => $honorific,
+            'denganSanksi' => $denganSanksi,
+            'sanksiHtml' => $sanksiHtml,
             'issueDateLong' => $issueDate->translatedFormat('d F Y'),
             'qrImagePath' => $qrImagePath,
+            'wetSignature' => $wetSignature,
+            'signerName' => $signatoryName,
+            'signerTitle' => $signatoryTitle,
+            'recipientName' => $nama,
+            'recipientTitle' => $positionName !== '-' ? $positionName : '',
+            'knowingName' => $knowing['nama'],
+            'knowingTitle' => $knowing['jabatan'],
             'signatoryName' => $signatoryName,
             'signatoryTitle' => $signatoryTitle,
         ])->render();
@@ -261,25 +312,97 @@ class SuratTeguranDocumentService
         }
 
         $tanggalKejadian = trim((string) $tanggalKejadian);
-        if ($tanggalKejadian !== '' && !preg_match('/^Pada tanggal\s/i', $items[0])) {
+        $first = preg_replace('/^-\s*/', '', trim($items[0]));
+        if ($tanggalKejadian !== '' && !preg_match('/^Pada tanggal\s/i', $first)) {
             $dateLong = $this->parseDateOnlyCarbon($tanggalKejadian)->locale('id')->translatedFormat('d F Y');
-            $first = preg_replace('/^-\s*/', '', $items[0]);
-            $first = preg_replace('/^(Saudara|Saudari)\s+/iu', '', trim($first));
+            $first = preg_replace('/^(Saudara|Saudari)\s+/iu', '', $first);
             $items[0] = "Pada tanggal {$dateLong}, {$honorific} {$first}";
+        } else {
+            $items[0] = $first;
         }
 
         $out = '';
         foreach ($items as $line) {
             $line = preg_replace('/^-\s*/', '', trim($line));
-            $out .= '<p>- ' . htmlspecialchars($line, ENT_QUOTES, 'UTF-8') . '</p>';
+            $bodyHtml = $this->formatViolationItemBodyHtml($line);
+            $out .= '<table class="dash-item" width="100%" cellpadding="0" cellspacing="0">'
+                . '<tr>'
+                . '<td class="dash-mark">-</td>'
+                . '<td class="dash-text">' . $bodyHtml . '</td>'
+                . '</tr>'
+                . '</table>';
         }
 
         return $out;
     }
 
+    /**
+     * Satu poin dasar: baris pembuka + sub-poin • (tabel agar wrap & indent rapi di mPDF).
+     */
+    private function formatViolationItemBodyHtml(string $line): string
+    {
+        $line = trim($line);
+        if ($line === '') {
+            return '';
+        }
+
+        $parts = preg_split('/\r\n|\r|\n/', $line);
+        $intro = [];
+        $bullets = [];
+
+        foreach ($parts as $part) {
+            $part = trim($part);
+            if ($part === '') {
+                continue;
+            }
+
+            if (preg_match('/^(?:[•\x{2022}\x{00B7}]|-|–)\s*(.*)$/u', $part, $m)) {
+                $text = trim((string) ($m[1] ?? ''));
+                if ($text !== '') {
+                    $bullets[] = $text;
+                }
+                continue;
+            }
+
+            if ($bullets === []) {
+                $intro[] = $part;
+            } elseif ($bullets !== []) {
+                $bullets[count($bullets) - 1] .= ' ' . $part;
+            }
+        }
+
+        if ($bullets === []) {
+            return nl2br(htmlspecialchars($line, ENT_QUOTES, 'UTF-8'), false);
+        }
+
+        $html = '';
+        if ($intro !== []) {
+            $html .= '<p class="dash-intro">'
+                . htmlspecialchars(implode(' ', $intro), ENT_QUOTES, 'UTF-8')
+                . '</p>';
+        }
+
+        $html .= '<table class="dash-sublist" width="100%" cellpadding="0" cellspacing="0">';
+        foreach ($bullets as $bulletText) {
+            $safe = htmlspecialchars($bulletText, ENT_QUOTES, 'UTF-8');
+            $html .= '<tr>'
+                . '<td class="dash-sub-mark">•</td>'
+                . '<td class="dash-sub-text">' . $safe . '</td>'
+                . '</tr>';
+        }
+        $html .= '</table>';
+
+        return $html;
+    }
+
     /** @return list<string> */
     private function extractViolationItems(string $html): array
     {
+        $fromJson = SuratTeguranListField::decode($html);
+        if ($fromJson !== []) {
+            return $fromJson;
+        }
+
         if (preg_match_all('/<li[^>]*>(.*?)<\/li>/is', $html, $matches) && !empty($matches[1])) {
             $items = [];
             foreach ($matches[1] as $chunk) {
@@ -314,19 +437,113 @@ class SuratTeguranDocumentService
         return $items;
     }
 
-    /** Tanggal di blok tanda tangan: hari pengesahan (terbit) atau hari ini untuk draf. */
+    /** Tanggal di blok tanda tangan: tanggal terbit yang dipilih saat pengesahan, atau hari ini. */
     private function resolveSignatureDate(SuratTeguranDisipliner $letter): Carbon
     {
         $tz = 'Asia/Jakarta';
+        $terbit = $this->formatDateOnly($letter->tanggal_terbit);
+        if ($terbit) {
+            return $this->parseDateOnlyCarbon($terbit)->locale('id');
+        }
 
         if (
-            $letter->status === SuratTeguranDisipliner::STATUS_ISSUED
+            SuratTeguranStatus::isPostPengesahan((string) $letter->status)
             && !empty($letter->updated_at)
         ) {
             return Carbon::parse($letter->updated_at)->timezone($tz)->locale('id');
         }
 
         return Carbon::now($tz)->locale('id');
+    }
+
+    /**
+     * @return array{fileName: string, relativePath: string, size: int|null}
+     */
+    private function writePdfVariant(SuratTeguranDisipliner $letter, string $pdfBinary, bool $manual): array
+    {
+        $directory = public_path(self::STORAGE_DIR . '/' . $letter->karyawan_id);
+        if (!is_dir($directory) && !mkdir($directory, 0755, true) && !is_dir($directory)) {
+            throw new RuntimeException('Folder arsip surat teguran gagal dibuat.');
+        }
+
+        $safeNumber = preg_replace('/[^A-Za-z0-9._-]+/', '_', (string) $letter->nomor_surat);
+        $fileName = $manual ? $safeNumber . '-TTD-BASAH.pdf' : $safeNumber . '.pdf';
+        $fullPath = $directory . DIRECTORY_SEPARATOR . $fileName;
+        $relativePath = self::STORAGE_DIR . '/' . $letter->karyawan_id . '/' . $fileName;
+
+        $previous = trim((string) ($manual ? ($letter->file_path_manual ?? '') : ($letter->file_path ?? '')));
+        if ($previous !== '' && $previous !== $relativePath) {
+            $this->unlinkPublicPdf($previous);
+        }
+
+        if (file_put_contents($fullPath, $pdfBinary) === false) {
+            throw new RuntimeException('Gagal menyimpan file PDF surat teguran.');
+        }
+
+        return [
+            'fileName' => $fileName,
+            'relativePath' => $relativePath,
+            'size' => filesize($fullPath) ?: null,
+        ];
+    }
+
+    private function unlinkPublicPdf($relativePath): void
+    {
+        $relativePath = trim((string) $relativePath);
+        if ($relativePath === '') {
+            return;
+        }
+        $fullPath = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $relativePath));
+        if (is_file($fullPath)) {
+            @unlink($fullPath);
+        }
+    }
+
+    private function readPdfAtPath(string $relativePath): string
+    {
+        $fullPath = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $relativePath));
+        $binary = is_file($fullPath) ? file_get_contents($fullPath) : false;
+        if ($binary === false || $binary === '') {
+            throw new RuntimeException('File surat teguran tidak dapat dibaca.');
+        }
+
+        return $binary;
+    }
+
+    /** @return array{nama: string, jabatan: string} */
+    private function resolveRecipientKnowingParty(?MasterKaryawan $employee): array
+    {
+        if ($employee === null) {
+            return ['nama' => '', 'jabatan' => ''];
+        }
+
+        $ids = app(DynamicApprovalChainService::class)->orderedApproverIds($employee);
+        $picked = null;
+        foreach ($ids as $id) {
+            $person = MasterKaryawan::query()->where('id', (int) $id)->where('is_active', true)->first();
+            if ($person === null) {
+                continue;
+            }
+            $grade = strtoupper(str_replace('_', ' ', trim((string) ($person->grade ?? ''))));
+            if (in_array($grade, ['MANAGER', 'SENIOR MANAGER', 'DIRECTOR'], true)) {
+                $picked = $person;
+                break;
+            }
+            if ($picked === null) {
+                $picked = $person;
+            }
+        }
+
+        if ($picked === null) {
+            return ['nama' => '', 'jabatan' => ''];
+        }
+
+        $namaRaw = trim((string) ($picked->nama_lengkap ?? ''));
+
+        return [
+            'nama' => $namaRaw !== '' ? Str::title(mb_strtolower($namaRaw, 'UTF-8')) : '',
+            'jabatan' => trim((string) ($picked->jabatan ?? '')),
+        ];
     }
 
     private function formatDateOnly($value): ?string

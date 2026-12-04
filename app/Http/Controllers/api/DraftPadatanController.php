@@ -59,7 +59,10 @@ class DraftPadatanController extends Controller
             ->where('status', 2)
             ->orderBy('tanggal_terima', 'desc');
 
-        return Datatables::of($data)->make(true);
+        return \App\Services\DraftLhpDatatableFilterService::apply(
+            Datatables::of($data),
+            'lhps_padatan'
+        )->make(true);
     }
 
     public function getRegulasi(Request $request)

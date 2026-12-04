@@ -54,6 +54,7 @@ class LhpGelombangMikroController extends Controller
             ->groupBy('cfr')
             ->get();
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_medanlm');
         return Datatables::of($data)->make(true);
     }
 
