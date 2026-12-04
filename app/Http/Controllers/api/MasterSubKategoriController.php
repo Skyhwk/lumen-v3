@@ -98,6 +98,33 @@ class MasterSubKategoriController extends Controller
         $data = MasterKategori::where('is_active', true)->select('id', 'nama_kategori')->get();
         return response()->json(['message' => 'Data hasbeen show', 'data'=>$data], 201);
     }
+
+    /**
+     * Opsi Sub Kategori untuk filter Select2 (Draft/LHP).
+     * Filter by nama_kategori dan/atau id_kategori.
+     */
+    public function getByKategori(Request $request)
+    {
+        $query = MasterSubKategori::where('is_active', true)
+            ->select('id', 'nama_sub_kategori', 'nama_kategori', 'id_kategori');
+
+        if ($request->filled('id_kategori')) {
+            $query->where('id_kategori', $request->id_kategori);
+        }
+
+        if ($request->filled('nama_kategori')) {
+            $nama = strtoupper(trim((string) $request->nama_kategori));
+            $query->whereRaw('UPPER(nama_kategori) = ?', [$nama]);
+        }
+
+        $data = $query->orderBy('nama_sub_kategori')->get();
+
+        return response()->json([
+            'message' => 'OK',
+            'data' => $data,
+            'code' => 200,
+        ], 200);
+    }
 }
 
 

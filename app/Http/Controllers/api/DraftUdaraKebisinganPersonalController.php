@@ -63,6 +63,7 @@ class DraftUdaraKebisinganPersonalController extends Controller
             ->where('status', 2)
             ->get();
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_kebisingan_personal');
         return Datatables::of($data)->make(true);
     }
 

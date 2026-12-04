@@ -59,7 +59,7 @@ class DraftEmisiController extends Controller
         //         ->where('kategori_2', '5-Emisi')
         //         ->where('kategori_3', '34-Emisi Sumber Tidak Bergerak');
         // }
-        return Datatables::of($data1)->make(true);
+        return \App\Services\DraftLhpDatatableFilterService::apply(Datatables::of($data1), 'lhps_emisi')->make(true);
     }
 
     public function handleSubmitDraft(Request $request)
