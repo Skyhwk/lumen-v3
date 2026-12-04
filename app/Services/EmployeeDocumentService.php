@@ -72,8 +72,91 @@ class EmployeeDocumentService
                 $row->ukuran_file = $row->file_size;
                 $row->is_image = $this->isImageMime($row->mime_type, $row->file_path);
                 $row->is_pdf = $this->isPdfMime($row->mime_type, $row->file_path);
+                $row->category = $this->resolveEmployeeDocumentCategory($row->document_type);
+                $row->source = 'employee_document';
+                $row->can_delete = true;
                 return $row;
             });
+    }
+
+    /**
+     * Dokumen disipliner dari Surat Teguran (ST) + Surat Peringatan (SP).
+     * Digital PDF dan TTD basah (manual) ditampilkan sebagai kartu terpisah bila ada.
+     */
+    public function listDisiplinerByKaryawan($karyawanId)
+    {
+        $items = collect();
+        $karyawanId = (int) $karyawanId;
+
+        if (Schema::hasTable('surat_teguran_disipliner')) {
+            $query = DB::table('surat_teguran_disipliner')
+                ->where('karyawan_id', $karyawanId)
+                ->where('is_active', 1)
+                ->whereNotIn('status', ['void', 'cancelled', 'todo']);
+
+            $hasManual = Schema::hasColumn('surat_teguran_disipliner', 'file_path_manual');
+            $select = [
+                'id',
+                'nomor_surat',
+                'status',
+                'nama_berkas',
+                'file_path',
+                'file_size',
+                'tanggal_terbit',
+                'created_at',
+            ];
+            if ($hasManual) {
+                $select[] = 'nama_berkas_manual';
+                $select[] = 'file_path_manual';
+            }
+
+            $rows = $query->orderByDesc('id')->get($select);
+            foreach ($rows as $row) {
+                if (trim((string) ($row->file_path ?? '')) !== '') {
+                    $items->push($this->mapDisiplinerLetter($row, 'surat_teguran', 'ST', 'digital'));
+                }
+                if ($hasManual && trim((string) ($row->file_path_manual ?? '')) !== '') {
+                    $items->push($this->mapDisiplinerLetter($row, 'surat_teguran', 'ST', 'manual'));
+                }
+            }
+        }
+
+        if (Schema::hasTable('surat_peringatan_disipliner')) {
+            $query = DB::table('surat_peringatan_disipliner')
+                ->where('karyawan_id', $karyawanId)
+                ->where('is_active', 1)
+                ->whereNotIn('status', ['void', 'cancelled', 'todo']);
+
+            $hasManual = Schema::hasColumn('surat_peringatan_disipliner', 'file_path_manual');
+            $select = [
+                'id',
+                'jenis_peringatan',
+                'nomor_surat',
+                'status',
+                'nama_berkas',
+                'file_path',
+                'file_size',
+                'tanggal_terbit',
+                'created_at',
+            ];
+            if ($hasManual) {
+                $select[] = 'nama_berkas_manual';
+                $select[] = 'file_path_manual';
+            }
+
+            $rows = $query->orderByDesc('id')->get($select);
+            foreach ($rows as $row) {
+                $type = strtoupper(trim((string) ($row->jenis_peringatan ?? 'SP1'))) ?: 'SP1';
+                if (trim((string) ($row->file_path ?? '')) !== '') {
+                    $items->push($this->mapDisiplinerLetter($row, 'surat_peringatan', $type, 'digital'));
+                }
+                if ($hasManual && trim((string) ($row->file_path_manual ?? '')) !== '') {
+                    $items->push($this->mapDisiplinerLetter($row, 'surat_peringatan', $type, 'manual'));
+                }
+            }
+        }
+
+        return $items->values();
     }
 
     public function storeUploadedFile($karyawanId, UploadedFile $file, $documentType, $createdBy = null)
@@ -96,16 +179,30 @@ class EmployeeDocumentService
         $mimeType = $file->getClientMimeType();
         $directory = $this->ensureDirectory($karyawanId);
 
-        $documentType = strtoupper(trim((string) $documentType));
-        $manualWithoutNumbering = $documentType === '';
+        $rawDocumentType = $this->normalizeUploadedDocumentType($documentType);
+        $systemCodes = [
+            'SPRJ', 'COC', 'PKKP', 'SPKB', 'SPNY', 'NDA', 'NDA-SPV',
+            'PKPP', 'PKPP-S', 'SPPA', 'DISIPLINER', 'CLEARANCE', 'MANUAL',
+        ];
+        $upperType = strtoupper($rawDocumentType);
+        $isSystemCode = $rawDocumentType !== '' && in_array($upperType, $systemCodes, true);
+        // Label panjang / custom title: simpan apa adanya sebagai title, tanpa nomor urut sistem.
+        $useTitleAsType = $rawDocumentType !== '' && !$isSystemCode;
 
-        if ($manualWithoutNumbering) {
+        if ($rawDocumentType === '') {
             $documentType = 'MANUAL';
             $documentNumber = null;
             $year = null;
             $sequenceNumber = null;
             $fileName = $this->uniqueStoredFileName($directory, $originalName, $extension);
+        } elseif ($useTitleAsType) {
+            $documentType = mb_substr($rawDocumentType, 0, 255);
+            $documentNumber = null;
+            $year = null;
+            $sequenceNumber = null;
+            $fileName = $this->uniqueStoredFileName($directory, $originalName, $extension);
         } else {
+            $documentType = $upperType;
             [$documentNumber, $year, $sequenceNumber] = $this->nextDocumentNumber($documentType);
             $safeNumber = preg_replace('/[^a-zA-Z0-9._-]+/', '-', $documentNumber);
             $fileName = $safeNumber . '.' . $extension;
@@ -172,7 +269,8 @@ class EmployeeDocumentService
     public function buildZip($karyawanId, $karyawanName = null)
     {
         $documents = $this->listByKaryawan($karyawanId);
-        if ($documents->isEmpty()) {
+        $disipliner = $this->listDisiplinerByKaryawan($karyawanId);
+        if ($documents->isEmpty() && $disipliner->isEmpty()) {
             throw new \RuntimeException('Tidak ada dokumen untuk diunduh.');
         }
 
@@ -186,13 +284,28 @@ class EmployeeDocumentService
         }
 
         $added = 0;
+        $usedNames = [];
+
         foreach ($documents as $doc) {
             $path = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $doc->file_path));
             if (!is_file($path)) {
                 continue;
             }
 
-            $entry = ($doc->document_number ?: 'dokumen') . '_' . ($doc->file_name ?: basename($path));
+            $entry = 'Recruitment/' . ($doc->document_number ?: 'dokumen') . '_' . ($doc->file_name ?: basename($path));
+            $entry = $this->uniqueZipEntry($entry, $usedNames);
+            $zip->addFile($path, $entry);
+            $added++;
+        }
+
+        foreach ($disipliner as $doc) {
+            $path = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $doc->file_path));
+            if (!is_file($path)) {
+                continue;
+            }
+
+            $entry = 'Disipliner/' . ($doc->document_number ?: 'dokumen') . '_' . ($doc->file_name ?: basename($path));
+            $entry = $this->uniqueZipEntry($entry, $usedNames);
             $zip->addFile($path, $entry);
             $added++;
         }
@@ -324,6 +437,121 @@ class EmployeeDocumentService
 
             return [$number, $year, $next];
         });
+    }
+
+    /**
+     * Map label panjang (UI) ke kode sistem lama, supaya upload tidak bikin document_type baru.
+     * Tipe custom yang belum dikenal tetap dikembalikan apa adanya.
+     */
+    private function normalizeUploadedDocumentType($documentType)
+    {
+        $raw = trim((string) $documentType);
+        if ($raw === '') {
+            return '';
+        }
+
+        $labelToCode = [
+            'Master Perjanjian Masa Pelatihan' => 'SPRJ',
+            'Code of Conduct' => 'COC',
+            'Pernyataan Pelaksanaan Kewajiban terkait Kerahasiaan Perusahaan' => 'PKKP',
+            'Surat Pernyataan Karyawan Baru' => 'SPKB',
+            'Komitmen Terhadap Kebijakan Anti Korupsi, Kolusi, Nepotisme, dan Gratifikasi' => 'SPNY',
+            'Perjanjian Kerahasiaan dan Non-Kompetisi (Staff tanpa Jangka Waktu)' => 'NDA',
+            'Perjanjian Kerahasiaan dan Non-Kompetisi (Supervisor dan Manager)' => 'NDA-SPV',
+            'Pernyataan Kepatuhan Peraturan Perusahaan - Non Sampling' => 'PKPP',
+            'Pernyataan Kepatuhan Peraturan Perusahaan - Sampling' => 'PKPP-S',
+            'Penerimaan Aset Perusahaan' => 'SPPA',
+        ];
+
+        foreach ($labelToCode as $label => $code) {
+            if (strcasecmp($raw, $label) === 0) {
+                return $code;
+            }
+        }
+
+        return $raw;
+    }
+
+    private function resolveEmployeeDocumentCategory($documentType)
+    {
+        $type = strtoupper(trim((string) $documentType));
+        if ($type === '') {
+            return 'recruitment';
+        }
+        if (preg_match('/^(DISIPLINER|SP[123]|ST|SURAT[_\s-]?PERINGATAN|SURAT[_\s-]?TEGURAN)/', $type)) {
+            return 'disipliner';
+        }
+        if (preg_match('/^(CLEARANCE|EXIT[_\s-]?CLEARANCE|SURAT[_\s-]?CLEARANCE)/', $type)) {
+            return 'clearance';
+        }
+
+        return 'recruitment';
+    }
+
+    private function mapDisiplinerLetter($row, $source, $documentType, $variant)
+    {
+        $isManual = $variant === 'manual';
+        $filePath = $isManual
+            ? trim((string) ($row->file_path_manual ?? ''))
+            : trim((string) ($row->file_path ?? ''));
+        $fileName = $isManual
+            ? trim((string) ($row->nama_berkas_manual ?? ''))
+            : trim((string) ($row->nama_berkas ?? ''));
+        $nomor = trim((string) ($row->nomor_surat ?? ''));
+        if ($fileName === '') {
+            $fileName = $nomor !== ''
+                ? ($nomor . ($isManual ? '-TTD-BASAH.pdf' : '.pdf'))
+                : ($documentType . ($isManual ? '-TTD-BASAH.pdf' : '.pdf'));
+        }
+
+        $titleType = $isManual ? ($documentType . ' TTD Basah') : $documentType;
+        $syntheticId = ($source === 'surat_teguran' ? 'st' : 'sp') . '-' . $variant . '-' . (int) $row->id;
+
+        return (object) [
+            'id' => $syntheticId,
+            'source_id' => (int) $row->id,
+            'source' => $source,
+            'variant' => $variant,
+            'category' => 'disipliner',
+            'can_delete' => false,
+            'document_type' => $titleType,
+            'jenis_dokumen' => $titleType,
+            'document_number' => $nomor !== '' ? $nomor : null,
+            'file_name' => $fileName,
+            'nama_file' => $fileName,
+            'file_path' => $filePath,
+            'path_file' => $filePath,
+            'mime_type' => $this->isPdfMime('', $filePath) ? 'application/pdf' : 'application/octet-stream',
+            'file_size' => $isManual ? null : ($row->file_size ?? null),
+            'ukuran_file' => $isManual ? null : ($row->file_size ?? null),
+            'status' => 'generated',
+            'is_active' => 1,
+            'is_image' => $this->isImageMime('', $filePath),
+            'is_pdf' => $this->isPdfMime('', $filePath),
+            'letter_status' => $row->status ?? null,
+            'generated_at' => $row->tanggal_terbit ?? $row->created_at ?? null,
+        ];
+    }
+
+    private function uniqueZipEntry($entry, array &$usedNames)
+    {
+        $entry = preg_replace('/\\\\+/', '/', (string) $entry);
+        if (!isset($usedNames[$entry])) {
+            $usedNames[$entry] = true;
+            return $entry;
+        }
+
+        $dir = dirname($entry);
+        $base = pathinfo($entry, PATHINFO_FILENAME);
+        $ext = pathinfo($entry, PATHINFO_EXTENSION);
+        $counter = 1;
+        do {
+            $candidate = ($dir !== '.' ? $dir . '/' : '') . $base . '-' . $counter . ($ext !== '' ? '.' . $ext : '');
+            $counter++;
+        } while (isset($usedNames[$candidate]));
+
+        $usedNames[$candidate] = true;
+        return $candidate;
     }
 
     private function isImageMime($mime, $path)
