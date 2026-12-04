@@ -12,6 +12,7 @@ use App\Services\BakInvestigasiService;
 use App\Services\SuratTeguranWorkflowService;
 use App\Support\QrDocumentsStorage;
 use App\Services\SuratGantiRugiSpawnService;
+use App\Support\DisiplinerSanksiJenis;
 use App\Support\SuratTeguranListField;
 use App\Support\SuratTeguranStatus;
 use App\Support\Terbilang;
@@ -1431,22 +1432,24 @@ class SuratTeguranController extends Controller
             return true;
         }
 
-        $jenis = strtolower(trim((string) $request->input('jenis_sanksi', '')));
-        if (!in_array($jenis, ['ganti_rugi', 'lainnya'], true)) {
+        $jenisList = DisiplinerSanksiJenis::decode($request->input('jenis_sanksi'));
+        if ($jenisList === []) {
             return response()->json([
                 'success' => false,
-                'message' => 'Pilih jenis sanksi: Ganti rugi atau Lainnya.',
+                'message' => 'Pilih jenis sanksi: Ganti rugi dan/atau Lainnya.',
             ], 422);
         }
 
-        if ($jenis === 'lainnya' && trim((string) $request->input('sanksi_lainnya_text', '')) === '') {
+        if (DisiplinerSanksiJenis::hasLainnya($jenisList)
+            && trim((string) $request->input('sanksi_lainnya_text', '')) === ''
+        ) {
             return response()->json([
                 'success' => false,
                 'message' => 'Isian sanksi lainnya wajib diisi.',
             ], 422);
         }
 
-        if ($jenis === 'ganti_rugi') {
+        if (DisiplinerSanksiJenis::hasGantiRugi($jenisList)) {
             $harga = $this->parseMoneyInput($request->input('harga_dasar_barang'));
             $persen = (float) str_replace(',', '.', (string) $request->input('persentase_ganti_rugi', 0));
             if ($harga <= 0) {
@@ -1455,10 +1458,10 @@ class SuratTeguranController extends Controller
                     'message' => 'Harga dasar barang wajib diisi.',
                 ], 422);
             }
-            if ($persen <= 0 || $persen > 100) {
+            if ($persen < 0) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Persentase ganti rugi harus antara 0 dan 100.',
+                    'message' => 'Persentase ganti rugi tidak boleh negatif.',
                 ], 422);
             }
         }
@@ -1473,17 +1476,19 @@ class SuratTeguranController extends Controller
         }
 
         $denganSanksi = $this->requestFlag($request, 'dengan_sanksi');
-        $jenis = $denganSanksi ? strtolower(trim((string) $request->input('jenis_sanksi', ''))) : null;
-        $harga = $jenis === 'ganti_rugi' ? $this->parseMoneyInput($request->input('harga_dasar_barang')) : null;
-        $persen = $jenis === 'ganti_rugi'
+        $jenis = $denganSanksi ? DisiplinerSanksiJenis::encode($request->input('jenis_sanksi')) : null;
+        $hasGantiRugi = $denganSanksi && DisiplinerSanksiJenis::hasGantiRugi($jenis);
+        $hasLainnya = $denganSanksi && DisiplinerSanksiJenis::hasLainnya($jenis);
+        $harga = $hasGantiRugi ? $this->parseMoneyInput($request->input('harga_dasar_barang')) : null;
+        $persen = $hasGantiRugi
             ? (float) str_replace(',', '.', (string) $request->input('persentase_ganti_rugi', 0))
             : null;
         $nominal = ($harga && $persen) ? round($harga * $persen / 100, 0) : null;
 
         return [
             'dengan_sanksi' => $denganSanksi,
-            'jenis_sanksi' => $jenis ?: null,
-            'sanksi_lainnya_text' => $jenis === 'lainnya'
+            'jenis_sanksi' => $jenis,
+            'sanksi_lainnya_text' => $hasLainnya
                 ? trim((string) $request->input('sanksi_lainnya_text', ''))
                 : null,
             'harga_dasar_barang' => $harga,

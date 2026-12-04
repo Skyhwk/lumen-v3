@@ -6,6 +6,7 @@ use App\Models\MasterKaryawan;
 use App\Models\QrDocument;
 use App\Models\SuratPeringatanDisipliner;
 use App\Support\DisiplinerHonorific;
+use App\Support\DisiplinerSanksiJenis;
 use App\Support\SuratPeringatanListField;
 use App\Support\SuratPeringatanStatus;
 use App\Support\Terbilang;
@@ -191,9 +192,9 @@ class SuratPeringatanDocumentService
         if ($rawDasar === '') {
             $rawDasar = trim((string) ($letter->jenis_pelanggaran ?? ''));
         }
-        $dasarHtml = $this->buildDashListHtml($rawDasar);
-        $violationHtml = $this->buildDashListHtml((string) ($letter->uraian_pelanggaran ?? ''));
-        $catatanHtml = trim((string) ($letter->catatan_hrd ?? ''));
+        $dasarHtml = $this->buildNumberedListHtml($rawDasar);
+        $violationHtml = $this->buildNumberedListHtml((string) ($letter->uraian_pelanggaran ?? ''));
+        $catatanHtml = $this->buildCatatanHtml((string) ($letter->catatan_hrd ?? ''), $honorific);
 
         $validityMonths = (int) ($letter->masa_berlaku_bulan ?: self::DEFAULT_MASA_BERLAKU_BULAN);
         $validity = self::computeValidityRange(
@@ -220,19 +221,28 @@ class SuratPeringatanDocumentService
         $knowing = $wetSignature ? $this->resolveRecipientKnowingParty($employeeRow) : ['nama' => '', 'jabatan' => ''];
 
         $denganSanksi = (bool) ($letter->dengan_sanksi ?? false);
-        $jenisSanksi = strtolower(trim((string) ($letter->jenis_sanksi ?? '')));
-        $sanksiHtml = '';
-        if ($denganSanksi && $jenisSanksi === 'ganti_rugi') {
+        $sanksiParts = [];
+        if ($denganSanksi && DisiplinerSanksiJenis::hasGantiRugi($letter->jenis_sanksi ?? '')) {
             $nominal = (float) ($letter->nominal_ganti_rugi ?? 0);
-            $sanksiHtml = $honorific
+            $sanksiParts[] = $honorific
                 . ' diwajibkan untuk mengganti kerugian atas biaya yang timbul akibat kelalaian tersebut yaitu sebesar '
                 . Terbilang::formatRp($nominal)
                 . ' (' . Terbilang::rupiah($nominal) . ').';
-        } elseif ($denganSanksi && $jenisSanksi === 'lainnya') {
-            $sanksiHtml = nl2br(htmlspecialchars(trim((string) ($letter->sanksi_lainnya_text ?? '')), ENT_QUOTES, 'UTF-8'), false);
-        } elseif (!$denganSanksi && trim((string) ($letter->bentuk_sanksi ?? '')) !== '') {
-            $sanksiHtml = nl2br(htmlspecialchars(trim((string) $letter->bentuk_sanksi), ENT_QUOTES, 'UTF-8'), false);
-            $denganSanksi = $sanksiHtml !== '';
+        }
+        if ($denganSanksi && DisiplinerSanksiJenis::hasLainnya($letter->jenis_sanksi ?? '')) {
+            $lainnya = trim((string) ($letter->sanksi_lainnya_text ?? ''));
+            if ($lainnya !== '') {
+                $sanksiParts[] = nl2br(htmlspecialchars($lainnya, ENT_QUOTES, 'UTF-8'), false);
+            }
+        }
+        if ($sanksiParts === [] && !$denganSanksi && trim((string) ($letter->bentuk_sanksi ?? '')) !== '') {
+            $legacy = trim((string) $letter->bentuk_sanksi);
+            $sanksiParts[] = nl2br(htmlspecialchars($legacy, ENT_QUOTES, 'UTF-8'), false);
+            $denganSanksi = true;
+        }
+        $sanksiHtml = '';
+        foreach ($sanksiParts as $idx => $part) {
+            $sanksiHtml .= $this->numberedItemHtml(($idx + 1) . '.', $part, true);
         }
 
         $html = view('disipliner.surat-peringatan', [
@@ -323,31 +333,86 @@ class SuratPeringatanDocumentService
         return $output;
     }
 
-    private function buildDashListHtml(string $raw): string
+    /**
+     * Catatan mengikuti template master:
+     * 1. Perusahaan berharap {Saudara/i} dapat {isian improvement plan}.
+     * 2. Evaluasi akan dilakukan secara berkala setiap bulan selama masa berlaku Surat Peringatan ini.
+     */
+    private function buildCatatanHtml(string $raw, string $honorific): string
+    {
+        $point1 = $this->formatCatatanPoint1($raw, $honorific);
+        $point2 = 'Evaluasi akan dilakukan secara berkala setiap bulan selama masa berlaku Surat Peringatan ini.';
+
+        return $this->numberedItemHtml('1.', $point1)
+            . $this->numberedItemHtml('2.', $point2);
+    }
+
+    private function formatCatatanPoint1(string $raw, string $honorific): string
+    {
+        $plain = trim(html_entity_decode(strip_tags($raw), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+        $plain = preg_replace('/[ \t]+/u', ' ', $plain) ?? $plain;
+        $plain = preg_replace('/\s*\n\s*/u', ' ', $plain) ?? $plain;
+        $plain = trim((string) $plain);
+
+        $plain = preg_replace('/\s*2\.\s*Evaluasi akan dilakukan.*$/iu', '', $plain) ?? $plain;
+        $plain = preg_replace('/^\s*1\.\s*/u', '', $plain) ?? $plain;
+        $plain = trim((string) $plain);
+
+        $honorific = trim($honorific) !== '' ? trim($honorific) : 'Saudara/i';
+        $defaultPlan = 'memperbaiki kinerja dan tidak mengulangi pelanggaran yang sama';
+
+        if ($plain === '') {
+            $plain = $defaultPlan;
+        }
+
+        if (preg_match('/^Perusahaan berharap\b/iu', $plain) === 1) {
+            return $plain;
+        }
+
+        if (preg_match('/^dapat\s+/iu', $plain) === 1) {
+            return 'Perusahaan berharap ' . $honorific . ' ' . $plain;
+        }
+
+        return 'Perusahaan berharap ' . $honorific . ' dapat ' . $plain;
+    }
+
+    private function numberedItemHtml(string $mark, string $text, bool $alreadyHtml = false): string
+    {
+        $body = $alreadyHtml ? $text : htmlspecialchars($text, ENT_QUOTES, 'UTF-8');
+
+        return '<p class="num-line">'
+            . htmlspecialchars($mark, ENT_QUOTES, 'UTF-8')
+            . '&nbsp;'
+            . $body
+            . '</p>';
+    }
+
+    private function buildNumberedListHtml(string $raw): string
     {
         $raw = trim($raw);
         if ($raw === '') {
-            return '<p>-</p>';
+            return $this->numberedItemHtml('1.', '-');
         }
 
         $items = $this->extractViolationItems($raw);
         if ($items === []) {
-            return '<p>-</p>';
+            return $this->numberedItemHtml('1.', '-');
         }
 
         $out = '';
+        $n = 1;
         foreach ($items as $line) {
             $line = preg_replace('/^-\s*/', '', trim($line));
+            $line = preg_replace('/^\d+\.\s*/', '', (string) $line);
             $bodyHtml = $this->formatViolationItemBodyHtml($line);
-            $out .= '<table class="dash-item" width="100%" cellpadding="0" cellspacing="0">'
-                . '<tr>'
-                . '<td class="dash-mark">-</td>'
-                . '<td class="dash-text">' . $bodyHtml . '</td>'
-                . '</tr>'
-                . '</table>';
+            if ($bodyHtml === '') {
+                continue;
+            }
+            $out .= $this->numberedItemHtml($n . '.', $bodyHtml, true);
+            $n++;
         }
 
-        return $out;
+        return $out !== '' ? $out : $this->numberedItemHtml('1.', '-');
     }
 
     /**
@@ -389,24 +454,15 @@ class SuratPeringatanDocumentService
             return nl2br(htmlspecialchars($line, ENT_QUOTES, 'UTF-8'), false);
         }
 
-        $html = '';
+        $chunks = [];
         if ($intro !== []) {
-            $html .= '<p class="dash-intro">'
-                . htmlspecialchars(implode(' ', $intro), ENT_QUOTES, 'UTF-8')
-                . '</p>';
+            $chunks[] = htmlspecialchars(implode(' ', $intro), ENT_QUOTES, 'UTF-8');
         }
-
-        $html .= '<table class="dash-sublist" width="100%" cellpadding="0" cellspacing="0">';
         foreach ($bullets as $bulletText) {
-            $safe = htmlspecialchars($bulletText, ENT_QUOTES, 'UTF-8');
-            $html .= '<tr>'
-                . '<td class="dash-sub-mark">•</td>'
-                . '<td class="dash-sub-text">' . $safe . '</td>'
-                . '</tr>';
+            $chunks[] = '•&nbsp;' . htmlspecialchars($bulletText, ENT_QUOTES, 'UTF-8');
         }
-        $html .= '</table>';
 
-        return $html;
+        return implode('<br>', $chunks);
     }
 
     /** @return list<string> */

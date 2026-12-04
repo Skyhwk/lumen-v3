@@ -78,6 +78,7 @@ final class InvestigasiAwalPdfPresenter
             'kronologi' => self::kronologiRows($row),
             'kronologiCatatan' => self::field($row->kronologi_catatan_khusus, true),
             'penyebabRows' => self::penyebabRows($analisis),
+            'penyebabCatatan' => self::field($analisis['penyebab']['catatan_khusus'] ?? null, true),
             'dampakMaster' => self::dampakMasterBlock($analisis),
             'dampakCatatan' => self::field($analisis['dampak']['catatan_khusus'] ?? null, true),
             'tindakRows' => self::padTindakRows(self::mapTindakRows($tindak), 2),

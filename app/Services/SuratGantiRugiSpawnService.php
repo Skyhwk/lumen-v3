@@ -6,6 +6,7 @@ use App\Models\SuratPernyataanGantiRugiDisipliner;
 use App\Models\SuratPeringatanDisipliner;
 use App\Models\SuratTeguranDisipliner;
 use App\Support\DisiplinerCalendarDate;
+use App\Support\DisiplinerSanksiJenis;
 use App\Support\SuratGantiRugiReference;
 use App\Support\SuratGantiRugiStatus;
 use Carbon\Carbon;
@@ -25,7 +26,7 @@ class SuratGantiRugiSpawnService
         }
 
         $isGantiRugi = (bool) $letter->dengan_sanksi
-            && strtolower(trim((string) $letter->jenis_sanksi)) === 'ganti_rugi';
+            && DisiplinerSanksiJenis::hasGantiRugi($letter->jenis_sanksi);
 
         $existing = $this->findBySuratTeguran((int) $letter->id);
 
@@ -152,7 +153,7 @@ class SuratGantiRugiSpawnService
         }
 
         $isGantiRugi = (bool) $letter->dengan_sanksi
-            && strtolower(trim((string) $letter->jenis_sanksi)) === 'ganti_rugi';
+            && DisiplinerSanksiJenis::hasGantiRugi($letter->jenis_sanksi);
 
         $existing = $this->findBySuratPeringatan((int) $letter->id);
 

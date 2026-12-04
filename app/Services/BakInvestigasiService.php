@@ -669,6 +669,7 @@ final class BakInvestigasiService
                 'tec' => ['on' => self::inputBoolValue($get('penyebab_tec')), 'note' => $get('penyebab_tec_keterangan')],
                 'ext' => ['on' => self::inputBoolValue($get('penyebab_ext')), 'note' => $get('penyebab_ext_keterangan')],
                 'lainnya' => ['on' => self::inputBoolValue($get('penyebab_lainnya')), 'note' => $get('penyebab_lainnya_keterangan')],
+                'catatan_khusus' => $get('penyebab_catatan_khusus'),
             ],
             'dampak' => [
                 'fin' => ['on' => self::inputBoolValue($get('dampak_fin')), 'aset' => self::inputBoolValue($get('dampak_fin_aset'))],

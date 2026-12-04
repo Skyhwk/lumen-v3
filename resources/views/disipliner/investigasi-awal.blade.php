@@ -286,6 +286,19 @@
     @endforeach
 </table>
 
+<table class="form-lines" style="margin-bottom:1.8mm;">
+    <colgroup>
+        <col style="width:28mm;">
+        <col style="width:3.5mm;">
+        <col>
+    </colgroup>
+    <tr>
+        <td style="padding-left:2mm;">Catatan Tambahan</td>
+        <td class="fl-sep">:</td>
+        <td class="fl-dot">{!! $valOrNbsp($penyebabCatatan ?? '') !!}</td>
+    </tr>
+</table>
+
 <p class="sec-title">
     E. DAMPAK KEJADIAN
     <span class="sec-hint">&nbsp;(Beri checklist pada kategori &amp; rincian dampak yang teridentifikasi)</span>
@@ -404,7 +417,7 @@
         <col>
     </colgroup>
     <tr>
-        <td style="padding-left:2mm;">Catatan Khusus</td>
+        <td style="padding-left:2mm;">Catatan Tambahan</td>
         <td class="fl-sep">:</td>
         <td class="fl-dot">{!! $valOrNbsp($dampakCatatan) !!}</td>
     </tr>

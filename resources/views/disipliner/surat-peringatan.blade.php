@@ -6,59 +6,37 @@
         line-height: 1.35;
         text-align: justify;
     }
-    p { margin: 0 0 3mm; }
+    p { margin: 0 0 1.2mm; }
     .field-line {
         width: 100%;
         border-collapse: collapse;
-        margin-bottom: 4mm;
+        margin-bottom: 2mm;
     }
-    .field-line td { padding: 0.5mm 0; vertical-align: top; }
+    .field-line td { padding: 0.4mm 0; vertical-align: top; }
     .field-label { width: 38mm; white-space: nowrap; }
     .field-sep { width: 4mm; }
-    .sp-gap-sm td { height: 4mm; padding: 0; font-size: 1pt; line-height: 1pt; }
-    .sp-gap td { height: 6mm; padding: 0; font-size: 1pt; line-height: 1pt; }
-    .sp-gap-lg td { height: 8mm; padding: 0; font-size: 1pt; line-height: 1pt; }
     .section-title {
         font-weight: bold;
         text-decoration: underline;
-        margin: 0 0 2mm 0;
+        margin: 0;
+        color: #111;
     }
-    .section-title.red { color: #c00000; }
-    .list-block {
-        margin: 2mm 0 2mm 6mm;
-        padding-left: 0;
-    }
-    .list-block p { margin-bottom: 2mm; }
-    .dash-item {
-        width: 100%;
-        border-collapse: collapse;
-        margin: 0 0 2mm 0;
-    }
-    .dash-item td {
+    .sec-line {
+        margin: 2.2mm 0 0.6mm 0;
         padding: 0;
-        vertical-align: top;
+        text-align: left;
+    }
+    .sec-line.first { margin-top: 4mm; }
+    .sec-n { font-weight: bold; }
+    .lead-line { margin: 0 0 0.6mm 0; padding: 0; }
+    .num-line {
+        margin: 0 0 0.5mm 8mm;
+        padding: 0;
+        text-indent: -6mm;
         text-align: justify;
         line-height: 1.35;
     }
-    .dash-mark { width: 5mm; white-space: nowrap; }
-    .dash-text { width: auto; }
-    .dash-intro { margin: 0 0 1.5mm 0; padding: 0; }
-    .dash-sublist {
-        width: 100%;
-        border-collapse: collapse;
-        margin: 1mm 0 0 4mm;
-    }
-    .dash-sublist td {
-        padding: 0 0 1.2mm 0;
-        vertical-align: top;
-        text-align: justify;
-        line-height: 1.35;
-    }
-    .dash-sublist tr:last-child td { padding-bottom: 0; }
-    .dash-sub-mark { width: 5mm; white-space: nowrap; padding-right: 1mm; }
-    .uraian-block { margin: 2mm 0 3mm 6mm; }
-    .uraian-block p { margin-bottom: 2mm; }
-    .closing { margin: 0 0 3mm 0; }
+    .closing { margin: 2.2mm 0 1.2mm 0; }
     .sign-block { width: 100%; page-break-inside: avoid; }
     .sign-date { margin: 0 0 4mm 0; text-align: left; }
     .sign-qr-row {
@@ -134,68 +112,36 @@
     </tr>
 </table>
 
-<table class="sp-gap-sm" width="100%" cellpadding="0" cellspacing="0"><tr><td>&nbsp;</td></tr></table>
+@php
+    $spRomans = ['I', 'II', 'III', 'IV', 'V', 'VI'];
+    $spSec = 0;
+@endphp
 
-<div class="section-title">Dasar Penerbitan Surat Peringatan</div>
-<div class="list-block">
-    @if(!empty($dasarHtml))
-        {!! $dasarHtml !!}
-    @else
-        <p>-</p>
-    @endif
-</div>
+<p class="sec-line first"><span class="sec-n">{{ $spRomans[$spSec++] }}.</span> <span class="section-title">Dasar Penerbitan Surat Peringatan</span></p>
+{!! $dasarHtml !!}
 
-<table class="sp-gap" width="100%" cellpadding="0" cellspacing="0"><tr><td>&nbsp;</td></tr></table>
-
-<div class="section-title">Uraian Pelanggaran</div>
-<p>Bahwa karyawan dengan data dan informasi di atas, telah melakukan pelanggaran berupa :</p>
-<div class="list-block">
-    @if(!empty($violationHtml))
-        {!! $violationHtml !!}
-    @else
-        <p>-</p>
-    @endif
-</div>
+<p class="sec-line"><span class="sec-n">{{ $spRomans[$spSec++] }}.</span> <span class="section-title">Uraian Pelanggaran</span></p>
+<p class="lead-line">Bahwa karyawan dengan data dan informasi di atas, telah melakukan pelanggaran berupa :</p>
+{!! $violationHtml !!}
 
 @if(!empty($denganSanksi) && !empty($sanksiHtml))
-<table class="sp-gap" width="100%" cellpadding="0" cellspacing="0"><tr><td>&nbsp;</td></tr></table>
-<div class="section-title red">Bentuk Sanksi</div>
-<p class="closing">{!! $sanksiHtml !!}</p>
+<p class="sec-line"><span class="sec-n">{{ $spRomans[$spSec++] }}.</span> <span class="section-title">Bentuk Sanksi</span></p>
+{!! $sanksiHtml !!}
 @endif
 
-<table class="sp-gap" width="100%" cellpadding="0" cellspacing="0"><tr><td>&nbsp;</td></tr></table>
-<div class="section-title">Catatan</div>
-<div class="uraian-block">
-    @if(!empty($catatanHtml))
-        {!! $catatanHtml !!}
-    @else
-        <p>Perusahaan berharap {{ $honorific }} dapat memperbaiki kinerja dan tidak mengulangi pelanggaran yang sama.</p>
-    @endif
-    <p>Evaluasi akan dilakukan secara berkala setiap bulan selama masa berlaku Surat Peringatan ini.</p>
-</div>
+<p class="sec-line"><span class="sec-n">{{ $spRomans[$spSec++] }}.</span> <span class="section-title">Catatan</span></p>
+{!! $catatanHtml !!}
 
-<table class="sp-gap" width="100%" cellpadding="0" cellspacing="0"><tr><td>&nbsp;</td></tr></table>
-<div class="section-title">Masa Berlaku Surat Peringatan</div>
-<p class="closing">
-    Surat Peringatan ini berlaku selama {{ $validityMonths }} ({{ $validityMonthsTerbilang }}) bulan,
+<p class="sec-line"><span class="sec-n">{{ $spRomans[$spSec++] }}.</span> <span class="section-title">Masa Berlaku Surat Peringatan</span></p>
+<p class="num-line">
+    1.&nbsp;Surat Peringatan ini berlaku selama {{ $validityMonths }} ({{ $validityMonthsTerbilang }}) bulan,
     terhitung sejak tanggal {{ $validityStartLabel }} sampai dengan tanggal {{ $validityEndLabel }}.
 </p>
-<p class="closing">
-    Apabila selama masa berlaku Surat Peringatan ini, {{ $honorific }} tidak mengulangi pelanggaran dan memperbaiki kinerja,
+<p class="num-line">
+    2.&nbsp;Apabila selama masa berlaku Surat Peringatan ini, {{ $honorific }} tidak mengulangi pelanggaran dan memperbaiki kinerja,
     maka Surat Peringatan ini akan dianggap selesai dan tidak berlaku.
 </p>
-@if(!empty($isSp3))
-<p class="closing">
-    Apabila selama masa berlaku Surat Peringatan ini, {{ $honorific }} masih mengulangi pelanggaran, tidak memperbaiki kinerja,
-    dan/atau melakukan pelanggaran lain, maka Perusahaan berhak melakukan pengakhiran hubungan kerja kepada {{ $honorific }}.
-</p>
-@else
-<p class="closing">
-    Apabila selama masa berlaku Surat Peringatan ini, {{ $honorific }} masih mengulangi pelanggaran, tidak memperbaiki kinerja,
-    dan/atau melakukan pelanggaran lain, maka Perusahaan berhak memberikan Surat Peringatan berikutnya
-    (SP-{{ $nextSpLabel }}) hingga melakukan pengakhiran hubungan kerja kepada {{ $honorific }}.
-</p>
-@endif
+<p class="num-line">3.&nbsp;@if(!empty($isSp3))Apabila selama masa berlaku Surat Peringatan ini, {{ $honorific }} masih mengulangi pelanggaran, tidak memperbaiki kinerja, dan/atau melakukan pelanggaran lain, maka Perusahaan berhak melakukan pengakhiran hubungan kerja kepada {{ $honorific }}.@else Apabila selama masa berlaku Surat Peringatan ini, {{ $honorific }} masih mengulangi pelanggaran, tidak memperbaiki kinerja, dan/atau melakukan pelanggaran lain, maka Perusahaan berhak memberikan Surat Peringatan berikutnya (SP-{{ $nextSpLabel }}) hingga melakukan pengakhiran hubungan kerja kepada {{ $honorific }}.@endif</p>
 
 <p class="closing">
     Demikian Surat Peringatan {{ $spLevelNumber }} ini dibuat agar dapat diperhatikan dan ditaati dengan sebaik-baiknya oleh {{ $honorific }}.

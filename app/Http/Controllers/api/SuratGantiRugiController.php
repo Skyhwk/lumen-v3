@@ -1322,10 +1322,10 @@ class SuratGantiRugiController extends Controller
                 'message' => 'Harga dasar barang wajib diisi.',
             ], 422);
         }
-        if ($persen <= 0 || $persen > 100) {
+        if ($persen < 0) {
             return response()->json([
                 'success' => false,
-                'message' => 'Persentase ganti rugi harus antara 1 dan 100.',
+                'message' => 'Persentase ganti rugi tidak boleh negatif.',
             ], 422);
         }
 
