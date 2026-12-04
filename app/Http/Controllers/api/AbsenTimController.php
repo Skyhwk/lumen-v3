@@ -6,25 +6,31 @@ use App\Http\Controllers\Controller;
 use App\Models\MasterKaryawan;
 use App\Models\MasterShiftKaryawan;
 use App\Models\ShiftKaryawan;
+use App\Services\GetBawahan;
 use App\Services\Hr\MonthlyAbsensiDataBuilder;
 use App\Services\Hr\RekapLiburKalenderService;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Yajra\DataTables\Facades\DataTables;
 
 class AbsenTimController extends Controller
 {
+    private const GRADE_LEVELS = [
+        'STAFF' => 1,
+        'SUPERVISOR' => 2,
+        'MANAGER' => 3,
+        'SENIOR MANAGER' => 4,
+    ];
+
     public function SelectUserbyDivisi(Request $request)
     {
-        $denied = $this->denyUnlessSupervisor();
-        if ($denied) {
-            return $denied;
+        $employees = $this->visibleEmployees();
+        if ($employees === null) {
+            return $this->denyPageAccess();
         }
 
-        $karyawan = MasterKaryawan::query()
-            ->where('is_active', true)
-            ->where('id', '!=', (int) $this->user_id)
-            ->whereJsonContains('atasan_langsung', (string) $this->user_id)
+        $karyawan = $employees
             ->select('id', 'nik_karyawan', 'nama_lengkap')
             ->orderBy('nama_lengkap')
             ->get();
@@ -34,9 +40,9 @@ class AbsenTimController extends Controller
 
     public function generateAbsen(Request $request)
     {
-        $denied = $this->denyUnlessSupervisor();
-        if ($denied) {
-            return $denied;
+        $employees = $this->visibleEmployees();
+        if ($employees === null) {
+            return $this->denyPageAccess();
         }
 
         $periode = $this->periodeFromRequest($request);
@@ -46,12 +52,9 @@ class AbsenTimController extends Controller
             ], 422);
         }
 
-        $karyawan = MasterKaryawan::query()
-            ->where('id', (int) $request->id)
-            ->where('is_active', true)
-            ->first();
+        $karyawan = $employees->find((int) $request->id);
 
-        if (!$karyawan || !$this->isDirectSubordinate($karyawan)) {
+        if (!$karyawan) {
             return response()->json([
                 'message' => 'Anda tidak memiliki akses ke karyawan ini',
             ], 403);
@@ -75,34 +78,56 @@ class AbsenTimController extends Controller
         ]);
     }
 
-    private function denyUnlessSupervisor()
+    private function visibleEmployees(): ?Builder
     {
-        $grade = strtoupper(trim((string) $this->grade));
-
-        if ($grade === 'SPV') {
-            $grade = 'SUPERVISOR';
+        $viewerId = (int) $this->user_id;
+        if ($viewerId <= 0) {
+            return null;
         }
 
-        if ($grade !== 'SUPERVISOR') {
-            return response()->json([
-                'message' => 'Anda tidak memiliki akses ke halaman ini',
-            ], 403);
+        $employees = MasterKaryawan::query()->where('is_active', true);
+        $viewer = (clone $employees)->find($viewerId, ['id', 'grade']);
+        if (!$viewer) {
+            return null;
         }
 
-        return null;
+        $grade = $this->normalizeGrade($viewer);
+        if ($grade === 'STAFF') {
+            return $employees->whereKey($viewerId);
+        }
+
+        if (!isset(self::GRADE_LEVELS[$grade]) && $grade !== 'DIRECTOR') {
+            return null;
+        }
+
+        $teamIds = GetBawahan::where('id', $viewerId)
+            ->get(function (MasterKaryawan $supervisor, MasterKaryawan $subordinate) use ($grade, $viewerId) {
+                if ($grade === 'DIRECTOR') {
+                    return (int) $supervisor->id === $viewerId;
+                }
+
+                $supervisorLevel = self::GRADE_LEVELS[$this->normalizeGrade($supervisor)] ?? 0;
+                $subordinateLevel = self::GRADE_LEVELS[$this->normalizeGrade($subordinate)] ?? 0;
+
+                return $subordinateLevel > 0 && $subordinateLevel < $supervisorLevel;
+            })
+            ->pluck('id');
+
+        return $employees->whereIn('id', $teamIds)->where('id', '!=', $viewerId);
     }
 
-    private function isDirectSubordinate(MasterKaryawan $karyawan): bool
+    private function normalizeGrade(MasterKaryawan $employee): string
     {
-        if ((int) $karyawan->id === (int) $this->user_id) {
-            return false;
-        }
+        $grade = strtoupper(trim(str_replace('_', ' ', (string) $employee->grade)));
 
-        return MasterKaryawan::query()
-            ->where('id', $karyawan->id)
-            ->where('is_active', true)
-            ->whereJsonContains('atasan_langsung', (string) $this->user_id)
-            ->exists();
+        return $grade === 'SPV' ? 'SUPERVISOR' : $grade;
+    }
+
+    private function denyPageAccess()
+    {
+        return response()->json([
+            'message' => 'Anda tidak memiliki akses ke halaman ini',
+        ], 403);
     }
 
     private function periodeFromRequest(Request $request): ?string
