@@ -150,6 +150,7 @@ class SelfRegistrasiCustomerController extends Controller
 
         $dupUser = DB::table($portalDb . '.users')
             ->where('email', $email)
+            ->where('is_active', 1)
             ->when($row->user_id, function ($q) use ($row) {
                 $q->where('id', '!=', $row->user_id);
             })
