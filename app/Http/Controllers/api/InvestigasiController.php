@@ -16,6 +16,7 @@ use App\Services\InvestigasiAwalLogService;
 use App\Services\InvestigasiAwalWorkflowService;
 use App\Services\InvestigasiKronologiAiService;
 use App\Services\InvestigasiPengesahanService;
+use App\Services\InvestigasiSanksiSpawnService;
 use App\Services\SuratTeguranInvestigasiSpawnService;
 use App\Services\SuratPeringatanInvestigasiSpawnService;
 use App\Services\MenuDataAccessService;
@@ -35,6 +36,9 @@ use Illuminate\Support\Str;
  */
 class InvestigasiController extends Controller
 {
+    /** @var bool|null */
+    private $cachedIsLegalManager;
+
     public function index(Request $request)
     {
         if (!Schema::hasTable('bak_investigasi')) {
@@ -181,6 +185,11 @@ class InvestigasiController extends Controller
 
         $sanksiStIds = BakInvestigasiService::getLinkedSuratIds($id, BakInvestigasiService::JENIS_ST, $row);
         $sanksiSpIds = BakInvestigasiService::getLinkedSuratIds($id, BakInvestigasiService::JENIS_SP, $row);
+        $sanksiStKaryawanIds = BakInvestigasiService::resolveSanksiKaryawanIds($row, BakInvestigasiService::JENIS_ST);
+        $sanksiSpKaryawanIds = BakInvestigasiService::resolveSanksiKaryawanIds($row, BakInvestigasiService::JENIS_SP);
+        $sanksiGrKaryawanIds = BakInvestigasiService::resolveSanksiKaryawanIds($row, BakInvestigasiService::JENIS_GR);
+        $sanksiGrStKaryawanIds = BakInvestigasiService::normalizeSuratIds($row->sanksi_gr_st_karyawan_ids ?? null);
+        $sanksiGrSpKaryawanIds = BakInvestigasiService::normalizeSuratIds($row->sanksi_gr_sp_karyawan_ids ?? null);
 
         return response()->json([
             'success' => true,
@@ -192,6 +201,13 @@ class InvestigasiController extends Controller
                 'bak_ids' => $bakIds,
                 'linked_bak' => $linkedBak,
                 'bukti_pendukung' => $buktiPendukung,
+                'sanksi_st_karyawan_ids' => $sanksiStKaryawanIds,
+                'sanksi_sp_karyawan_ids' => $sanksiSpKaryawanIds,
+                'sanksi_gr_karyawan_ids' => $sanksiGrKaryawanIds,
+                'sanksi_gr_st_karyawan_ids' => $sanksiGrStKaryawanIds,
+                'sanksi_gr_sp_karyawan_ids' => $sanksiGrSpKaryawanIds,
+                'sanksi_gr_harga_dasar_barang' => $row->sanksi_gr_harga_dasar_barang ?? null,
+                'sanksi_gr_persentase' => $row->sanksi_gr_persentase ?? null,
                 'sanksi_surat_teguran_ids' => $sanksiStIds,
                 'sanksi_surat_peringatan_ids' => $sanksiSpIds,
                 'sanksi_surat_teguran_items' => $this->loadSuratTeguranItemsByIds($sanksiStIds),
@@ -924,7 +940,7 @@ class InvestigasiController extends Controller
     public function saveHasilInvestigasi(Request $request)
     {
         if (!$this->viewerIsLegalManager($request)) {
-            return response()->json(['success' => false, 'message' => 'Akses Legal diperlukan.'], 403);
+            return response()->json(['success' => false, 'message' => 'Akses Manager ke atas diperlukan.'], 403);
         }
 
         $this->validate($request, ['id' => 'required|integer']);
@@ -945,6 +961,9 @@ class InvestigasiController extends Controller
             BakInvestigasiService::applyG1Fields($id, $g1);
 
             $actor = $this->resolveActorKaryawan();
+            $actorName = $actor ? (string) $actor->nama_lengkap : 'Sistem (Investigasi Awal)';
+            app(InvestigasiSanksiSpawnService::class)->syncFromG1($id, $g1, $actorName);
+
             InvestigasiAwalLogService::log(
                 $id,
                 InvestigasiAwalStatus::MENUNGGU_HASIL,
@@ -963,15 +982,74 @@ class InvestigasiController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Hasil investigasi (G.1) disimpan.',
+            'message' => 'Hasil investigasi (G.1) disimpan. Surat sanksi masuk antrian to-do.',
             'data' => $this->formatInvestigasiRow(DB::table('bak_investigasi')->where('id', $id)->first()),
+        ], 200);
+    }
+
+    public function rilis(Request $request)
+    {
+        if (!$this->viewerIsLegalManager($request)) {
+            return response()->json(['success' => false, 'message' => 'Akses Manager ke atas diperlukan.'], 403);
+        }
+
+        $this->validate($request, ['id' => 'required|integer']);
+        $id = (int) $request->input('id');
+        $row = DB::table('bak_investigasi')->where('id', $id)->first();
+        if ($row === null || ($row->status ?? '') !== InvestigasiAwalStatus::MENUNGGU_HASIL) {
+            return response()->json(['success' => false, 'message' => 'Status tidak valid.'], 422);
+        }
+        if (trim((string) ($row->status_case ?? '')) === '') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Simpan hasil G.1 terlebih dahulu sebelum merilis dokumen F1.',
+            ], 422);
+        }
+
+        $actor = $this->resolveActorKaryawan();
+        if ($actor === null) {
+            return response()->json(['success' => false, 'message' => 'Data karyawan tidak ditemukan.'], 403);
+        }
+
+        $g1 = BakInvestigasiService::g1FromRow($row);
+        $err = BakInvestigasiService::validateG1($g1, $id);
+        if ($err !== null) {
+            return response()->json(['success' => false, 'message' => $err], 422);
+        }
+
+        try {
+            DB::beginTransaction();
+            app(InvestigasiPengesahanService::class)->approveLegal($id, $actor, $g1);
+            app(BakInvestigasiDocumentService::class)->issuePdf($id);
+            InvestigasiAwalLogService::log(
+                $id,
+                InvestigasiAwalStatus::MENUNGGU_HASIL,
+                InvestigasiAwalStatus::ISSUED,
+                'rilis',
+                (int) $actor->id,
+                $actor->nama_lengkap,
+                null
+            );
+            DB::commit();
+        } catch (\Throwable $ex) {
+            DB::rollBack();
+
+            return response()->json(['success' => false, 'message' => $ex->getMessage()], 500);
+        }
+
+        $fresh = DB::table('bak_investigasi')->where('id', $id)->first();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Dokumen F1 dirilis.',
+            'data' => $this->formatInvestigasiRow($fresh),
         ], 200);
     }
 
     public function approveLegal(Request $request)
     {
         if (!$this->viewerIsLegalManager($request)) {
-            return response()->json(['success' => false, 'message' => 'Akses Legal diperlukan.'], 403);
+            return response()->json(['success' => false, 'message' => 'Akses Manager ke atas diperlukan.'], 403);
         }
 
         $this->validate($request, ['id' => 'required|integer']);
@@ -982,7 +1060,14 @@ class InvestigasiController extends Controller
             return response()->json(['success' => false, 'message' => 'Data karyawan tidak ditemukan.'], 403);
         }
 
-        $g1 = $request->all();
+        $row = DB::table('bak_investigasi')->where('id', $id)->first();
+        if ($row === null || ($row->status ?? '') !== InvestigasiAwalStatus::MENUNGGU_HASIL) {
+            return response()->json(['success' => false, 'message' => 'Status tidak valid.'], 422);
+        }
+
+        $g1 = trim((string) ($request->input('status_case') ?? '')) !== ''
+            ? $request->all()
+            : BakInvestigasiService::g1FromRow($row);
         $err = BakInvestigasiService::validateG1($g1, $id);
         if ($err !== null) {
             return response()->json(['success' => false, 'message' => $err], 422);
@@ -992,16 +1077,6 @@ class InvestigasiController extends Controller
             DB::beginTransaction();
             app(InvestigasiPengesahanService::class)->approveLegal($id, $actor, $g1);
             app(BakInvestigasiDocumentService::class)->issuePdf($id);
-            try {
-                app(SuratTeguranInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
-            } catch (\Throwable $spawnEx) {
-                // F1 tetap terbit bila spawn ST gagal.
-            }
-            try {
-                app(SuratPeringatanInvestigasiSpawnService::class)->spawnAfterInvestigasiIssued($id);
-            } catch (\Throwable $spawnEx) {
-                // F1 tetap terbit bila spawn SP gagal.
-            }
             InvestigasiAwalLogService::log(
                 $id,
                 InvestigasiAwalStatus::MENUNGGU_HASIL,
@@ -1103,7 +1178,7 @@ class InvestigasiController extends Controller
         ]);
 
         if (!$this->viewerIsLegalManager($request)) {
-            return response()->json(['success' => false, 'message' => 'Akses Legal diperlukan.'], 403);
+            return response()->json(['success' => false, 'message' => 'Akses Manager ke atas diperlukan.'], 403);
         }
 
         $id = (int) $request->input('id');
@@ -1130,13 +1205,95 @@ class InvestigasiController extends Controller
         return response()->json(['success' => true, 'message' => 'Dikembalikan ke pembuat.'], 200);
     }
 
+    public function void(Request $request)
+    {
+        $this->validate($request, [
+            'id' => 'required|integer',
+            'reason' => 'nullable|string|max:500',
+        ]);
+
+        if (!$this->viewerIsLegalManager($request)) {
+            return response()->json(['success' => false, 'message' => 'Akses Manager ke atas diperlukan untuk void.'], 403);
+        }
+
+        $id = (int) $request->input('id');
+        $reason = trim((string) ($request->input('reason') ?? $request->input('notes') ?? ''));
+        if ($reason === '') {
+            return response()->json(['success' => false, 'message' => 'Alasan void wajib diisi.'], 422);
+        }
+
+        $row = DB::table('bak_investigasi')->where('id', $id)->where('is_active', true)->first();
+        if ($row === null) {
+            return response()->json(['success' => false, 'message' => 'Data tidak ditemukan.'], 404);
+        }
+
+        $status = (string) ($row->status ?? '');
+        if ($status !== InvestigasiAwalStatus::MENUNGGU_HASIL) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Investigasi hanya dapat di-void pada tahap Hasil Investigasi (G.1).',
+            ], 422);
+        }
+
+        $actor = $this->resolveActorKaryawan();
+        if ($actor === null) {
+            return response()->json(['success' => false, 'message' => 'Data karyawan tidak ditemukan.'], 403);
+        }
+
+        try {
+            DB::beginTransaction();
+
+            $now = Carbon::now();
+            $payload = [
+                'status' => InvestigasiAwalStatus::VOID,
+                'is_active' => false,
+                'updated_by' => $actor->nama_lengkap,
+                'updated_at' => $now,
+            ];
+            if (Schema::hasColumn('bak_investigasi', 'void_reason')) {
+                $payload['void_reason'] = $reason;
+            }
+            if (Schema::hasColumn('bak_investigasi', 'void_by')) {
+                $payload['void_by'] = $actor->nama_lengkap;
+            }
+            if (Schema::hasColumn('bak_investigasi', 'void_at')) {
+                $payload['void_at'] = $now;
+            }
+
+            DB::table('bak_investigasi')->where('id', $id)->update($payload);
+
+            BakLaporanService::syncBeritaAcaraProsesForInvestigasi($id);
+
+            InvestigasiAwalLogService::log(
+                $id,
+                InvestigasiAwalStatus::MENUNGGU_HASIL,
+                InvestigasiAwalStatus::VOID,
+                'void',
+                (int) $actor->id,
+                $actor->nama_lengkap,
+                $reason
+            );
+
+            DB::commit();
+        } catch (\Throwable $ex) {
+            DB::rollBack();
+
+            return response()->json(['success' => false, 'message' => $ex->getMessage()], 500);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Investigasi di-void. BAK terkait kembali ke antrian belum diproses.',
+        ], 200);
+    }
+
     public function issue(Request $request, BakInvestigasiDocumentService $documentService)
     {
         $this->validate($request, ['id' => 'required|integer']);
         $id = (int) $request->input('id');
 
         if (!$this->viewerIsLegalManager($request)) {
-            return response()->json(['success' => false, 'message' => 'Akses Legal diperlukan.'], 403);
+            return response()->json(['success' => false, 'message' => 'Akses Manager ke atas diperlukan.'], 403);
         }
 
         $pengesahan = app(InvestigasiPengesahanService::class);
@@ -1459,6 +1616,14 @@ class InvestigasiController extends Controller
             'created_at' => $row->created_at,
             'updated_at' => $row->updated_at,
             'file_path' => $row->file_path ?? null,
+            'is_legal_manager' => $this->viewerIsLegalManager(),
+            'can_isi_hasil' => $this->viewerIsLegalManager()
+                && ((string) ($row->status ?? '')) === InvestigasiAwalStatus::MENUNGGU_HASIL,
+            'can_rilis' => $this->viewerIsLegalManager()
+                && ((string) ($row->status ?? '')) === InvestigasiAwalStatus::MENUNGGU_HASIL
+                && trim((string) ($row->status_case ?? '')) !== '',
+            'can_void' => $this->viewerIsLegalManager()
+                && ((string) ($row->status ?? '')) === InvestigasiAwalStatus::MENUNGGU_HASIL,
             'can_approve_diketahui' => ((string) ($row->status ?? '')) === InvestigasiAwalStatus::MENUNGGU_PENGESAHAN
                 && $this->user_id
                 ? app(InvestigasiPengesahanService::class)->viewerCanApproveDiketahui(
@@ -1480,6 +1645,8 @@ class InvestigasiController extends Controller
                 return 'Terbit';
             case InvestigasiAwalStatus::CANCELLED:
                 return 'Dibatalkan';
+            case InvestigasiAwalStatus::VOID:
+                return 'Void';
             default:
                 return 'Draft';
         }
@@ -1547,12 +1714,17 @@ class InvestigasiController extends Controller
         return $formatted;
     }
 
-    private function viewerIsLegalManager(Request $request): bool
+    private function viewerIsLegalManager(?Request $request = null): bool
     {
+        if ($this->cachedIsLegalManager !== null) {
+            return $this->cachedIsLegalManager;
+        }
+
+        $request = $request ?? request();
         $jabatan = null;
         $idJabatan = null;
 
-        if ($request->attributes->has('user')) {
+        if ($request instanceof Request && $request->attributes->has('user')) {
             $karyawan = $request->attributes->get('user')->karyawan ?? null;
             if ($karyawan !== null) {
                 $jabatan = $karyawan->jabatan ?? null;
@@ -1570,11 +1742,13 @@ class InvestigasiController extends Controller
             }
         }
 
-        return InvestigasiAccessService::viewerCanActAsLegalManager(
+        $this->cachedIsLegalManager = InvestigasiAccessService::viewerCanActAsLegalManager(
             $this->grade,
             $jabatan,
             $idJabatan
         );
+
+        return $this->cachedIsLegalManager;
     }
 
     /**

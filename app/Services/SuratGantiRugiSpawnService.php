@@ -28,9 +28,18 @@ class SuratGantiRugiSpawnService
         $isGantiRugi = (bool) $letter->dengan_sanksi
             && DisiplinerSanksiJenis::hasGantiRugi($letter->jenis_sanksi);
 
-        $existing = $this->findBySuratTeguran((int) $letter->id);
+        $existing = $this->findBySuratTeguran((int) $letter->id)
+            ?? $this->findByInvestigasi((int) ($letter->bak_investigasi_id ?? 0));
 
         if (!$isGantiRugi) {
+            if ($existing && (string) ($existing->source ?? '') === 'investigasi') {
+                if (Schema::hasColumn('surat_teguran_disipliner', 'surat_ganti_rugi_id')) {
+                    $letter->surat_ganti_rugi_id = null;
+                    $letter->save();
+                }
+
+                return $existing;
+            }
             if ($existing && (int) ($existing->denda_karyawan_id ?? 0) === 0) {
                 $existing->status = SuratGantiRugiStatus::VOID;
                 $existing->is_active = false;
@@ -46,6 +55,12 @@ class SuratGantiRugiSpawnService
 
         $now = Carbon::now('Asia/Jakarta');
         $caseCode = SuratGantiRugiReference::caseCodeFromInvestigasiId((int) ($letter->bak_investigasi_id ?? 0));
+
+        if ($isGantiRugi && $existing !== null && $this->isInvestigasiManagedGr($existing)) {
+            $this->attachLetterToInvestigasiGr($letter, $existing);
+
+            return $existing;
+        }
 
         if ($existing === null) {
             $issueYmd = $this->letterIssueDateYmd($letter);
@@ -131,6 +146,9 @@ class SuratGantiRugiSpawnService
         if ($row === null || (int) ($row->denda_karyawan_id ?? 0) > 0) {
             return;
         }
+        if ((string) ($row->source ?? '') === 'investigasi') {
+            return;
+        }
 
         $row->status = SuratGantiRugiStatus::VOID;
         $row->is_active = false;
@@ -155,9 +173,18 @@ class SuratGantiRugiSpawnService
         $isGantiRugi = (bool) $letter->dengan_sanksi
             && DisiplinerSanksiJenis::hasGantiRugi($letter->jenis_sanksi);
 
-        $existing = $this->findBySuratPeringatan((int) $letter->id);
+        $existing = $this->findBySuratPeringatan((int) $letter->id)
+            ?? $this->findByInvestigasi((int) ($letter->bak_investigasi_id ?? 0));
 
         if (!$isGantiRugi) {
+            if ($existing && (string) ($existing->source ?? '') === 'investigasi') {
+                if (Schema::hasColumn('surat_peringatan_disipliner', 'surat_ganti_rugi_id')) {
+                    $letter->surat_ganti_rugi_id = null;
+                    $letter->save();
+                }
+
+                return $existing;
+            }
             if ($existing && (int) ($existing->denda_karyawan_id ?? 0) === 0) {
                 $existing->status = SuratGantiRugiStatus::VOID;
                 $existing->is_active = false;
@@ -175,6 +202,12 @@ class SuratGantiRugiSpawnService
 
         $now = Carbon::now('Asia/Jakarta');
         $caseCode = SuratGantiRugiReference::caseCodeFromInvestigasiId((int) ($letter->bak_investigasi_id ?? 0));
+
+        if ($isGantiRugi && $existing !== null && $this->isInvestigasiManagedGr($existing)) {
+            $this->attachLetterToInvestigasiGr($letter, $existing);
+
+            return $existing;
+        }
 
         if ($existing === null) {
             $issueYmd = $this->letterIssueDateYmd($letter);
@@ -237,12 +270,251 @@ class SuratGantiRugiSpawnService
         if ($row === null || (int) ($row->denda_karyawan_id ?? 0) > 0) {
             return;
         }
+        if ((string) ($row->source ?? '') === 'investigasi') {
+            return;
+        }
 
         $row->status = SuratGantiRugiStatus::VOID;
         $row->is_active = false;
         $row->updated_by = $actor;
         $row->updated_at = Carbon::now('Asia/Jakarta');
         $row->save();
+    }
+
+    /**
+     * Satu dokumen GR per investigasi — menampilkan nomor ST/SP + case code.
+     *
+     * @param  list<int>  $stIds
+     * @param  list<int>  $spIds
+     * @param  list<int>  $grKaryawanIds
+     */
+    public function syncFromInvestigasi(
+        int $investigasiId,
+        array $stIds,
+        array $spIds,
+        string $actor,
+        array $grKaryawanIds = [],
+        ?float $hargaDasar = null,
+        ?float $persentase = null
+    ): ?SuratPernyataanGantiRugiDisipliner {
+        if ($investigasiId <= 0 || !Schema::hasTable('surat_pernyataan_ganti_rugi_disipliner')) {
+            return null;
+        }
+
+        $inv = DB::table('bak_investigasi')->where('id', $investigasiId)->first();
+        if ($inv === null) {
+            return null;
+        }
+
+        $now = Carbon::now('Asia/Jakarta');
+        $issueYmd = $now->format('Y-m-d');
+        $caseCode = SuratGantiRugiReference::caseCodeFromInvestigasiId($investigasiId);
+        $karyawanId = $this->resolveInvestigasiGrKaryawanId($investigasiId, $stIds, $spIds, $grKaryawanIds);
+        $existing = $this->findByInvestigasi($investigasiId, true);
+
+        if ($existing === null && $karyawanId <= 0) {
+            return null;
+        }
+
+        if ($existing === null) {
+            $issueDate = DisiplinerCalendarDate::startOfDayJakarta($issueYmd) ?? $now;
+            $lockRows = DB::transactionLevel() > 0;
+            $nomorData = $this->generateNextNomor($issueDate, $lockRows);
+            $existing = new SuratPernyataanGantiRugiDisipliner();
+            $fill = [
+                'karyawan_id' => $karyawanId,
+                'tanggal_terbit' => $issueYmd,
+                'nomor_surat' => $nomorData['nomor_surat'],
+                'tahun_nomor' => $nomorData['tahun_nomor'],
+                'urutan_nomor' => $nomorData['urutan_nomor'],
+                'surat_teguran_id' => $stIds[0] ?? null,
+                'bak_investigasi_id' => $investigasiId,
+                'nomor_bak' => null,
+                'case_code' => $caseCode,
+                'harga_dasar_barang' => $hargaDasar,
+                'persentase_ganti_rugi' => $persentase,
+                'nominal_ganti_rugi' => ($hargaDasar && $persentase)
+                    ? round($hargaDasar * $persentase / 100)
+                    : null,
+                'status' => SuratGantiRugiStatus::TODO,
+                'source' => 'investigasi',
+                'created_by' => $actor,
+                'is_active' => true,
+                'created_at' => $now,
+            ];
+            if (Schema::hasColumn('surat_pernyataan_ganti_rugi_disipliner', 'surat_peringatan_id')) {
+                $fill['surat_peringatan_id'] = $spIds[0] ?? null;
+            }
+            $existing->fill($fill);
+        }
+
+        if ((int) ($existing->denda_karyawan_id ?? 0) === 0
+            && $existing->status !== SuratGantiRugiStatus::DENDA_TERBIT
+        ) {
+            if ($karyawanId > 0) {
+                $existing->karyawan_id = $karyawanId;
+            }
+            $existing->bak_investigasi_id = $investigasiId;
+            $existing->nomor_bak = null;
+            $existing->case_code = $caseCode;
+            $existing->source = 'investigasi';
+            $existing->is_active = true;
+            if ($existing->status === SuratGantiRugiStatus::VOID) {
+                $existing->status = SuratGantiRugiStatus::TODO;
+            }
+            $existing->surat_teguran_id = $stIds !== [] ? ($stIds[0] ?? null) : null;
+            if (Schema::hasColumn('surat_pernyataan_ganti_rugi_disipliner', 'surat_peringatan_id')) {
+                $existing->surat_peringatan_id = $spIds !== [] ? ($spIds[0] ?? null) : null;
+            }
+            if ($hargaDasar !== null && $persentase !== null) {
+                $existing->harga_dasar_barang = $hargaDasar;
+                $existing->persentase_ganti_rugi = $persentase;
+                $existing->nominal_ganti_rugi = $hargaDasar > 0 && $persentase > 0
+                    ? round($hargaDasar * $persentase / 100)
+                    : null;
+            }
+            $existing->updated_by = $actor;
+            $existing->updated_at = $now;
+            $existing->save();
+        }
+
+        $this->linkLettersToGantiRugi($investigasiId, $stIds, $spIds, (int) $existing->id);
+
+        return $existing;
+    }
+
+    public function voidFromInvestigasiIfTodo(int $investigasiId, string $actor): void
+    {
+        $row = $this->findByInvestigasi($investigasiId, true);
+        if ($row === null || (int) ($row->denda_karyawan_id ?? 0) > 0) {
+            return;
+        }
+        if ($row->status === SuratGantiRugiStatus::DENDA_TERBIT
+            || $row->status === SuratGantiRugiStatus::MENUNGGU_KESANGGUPAN
+            || $row->status === SuratGantiRugiStatus::KESANGGUPAN_DIISI
+        ) {
+            return;
+        }
+        if ((string) ($row->status ?? '') !== SuratGantiRugiStatus::TODO
+            && (string) ($row->status ?? '') !== SuratGantiRugiStatus::VOID
+        ) {
+            return;
+        }
+
+        $row->status = SuratGantiRugiStatus::VOID;
+        $row->is_active = false;
+        $row->updated_by = $actor;
+        $row->updated_at = Carbon::now('Asia/Jakarta');
+        $row->save();
+
+        if (Schema::hasColumn('surat_teguran_disipliner', 'surat_ganti_rugi_id')) {
+            DB::table('surat_teguran_disipliner')
+                ->where('surat_ganti_rugi_id', $row->id)
+                ->update(['surat_ganti_rugi_id' => null]);
+        }
+        if (Schema::hasTable('surat_peringatan_disipliner')
+            && Schema::hasColumn('surat_peringatan_disipliner', 'surat_ganti_rugi_id')
+        ) {
+            DB::table('surat_peringatan_disipliner')
+                ->where('surat_ganti_rugi_id', $row->id)
+                ->update(['surat_ganti_rugi_id' => null]);
+        }
+    }
+
+    /**
+     * @param  list<int>  $stIds
+     * @param  list<int>  $spIds
+     * @param  list<int>  $grKaryawanIds
+     */
+    private function resolveInvestigasiGrKaryawanId(
+        int $investigasiId,
+        array $stIds,
+        array $spIds,
+        array $grKaryawanIds = []
+    ): int {
+        foreach ($grKaryawanIds as $id) {
+            if ((int) $id > 0) {
+                return (int) $id;
+            }
+        }
+
+        if ($stIds !== [] && Schema::hasTable('surat_teguran_disipliner')) {
+            $id = (int) DB::table('surat_teguran_disipliner')->whereIn('id', $stIds)->orderBy('id')->value('karyawan_id');
+            if ($id > 0) {
+                return $id;
+            }
+        }
+        if ($spIds !== [] && Schema::hasTable('surat_peringatan_disipliner')) {
+            $id = (int) DB::table('surat_peringatan_disipliner')->whereIn('id', $spIds)->orderBy('id')->value('karyawan_id');
+            if ($id > 0) {
+                return $id;
+            }
+        }
+
+        $pihak = BakInvestigasiService::pihakKaryawanIds($investigasiId);
+
+        return $pihak[0] ?? 0;
+    }
+
+    /**
+     * @param  list<int>  $stIds
+     * @param  list<int>  $spIds
+     */
+    private function linkLettersToGantiRugi(int $investigasiId, array $stIds, array $spIds, int $grId): void
+    {
+        if ($grId <= 0) {
+            return;
+        }
+        if (Schema::hasColumn('surat_teguran_disipliner', 'surat_ganti_rugi_id')
+            && Schema::hasColumn('surat_teguran_disipliner', 'bak_investigasi_id')
+        ) {
+            $clearSt = DB::table('surat_teguran_disipliner')
+                ->where('bak_investigasi_id', $investigasiId)
+                ->where('surat_ganti_rugi_id', $grId);
+            if ($stIds !== []) {
+                $clearSt->whereNotIn('id', $stIds);
+            }
+            $clearSt->update(['surat_ganti_rugi_id' => null]);
+            if ($stIds !== []) {
+                DB::table('surat_teguran_disipliner')->whereIn('id', $stIds)->update([
+                    'surat_ganti_rugi_id' => $grId,
+                ]);
+            }
+        }
+        if (Schema::hasTable('surat_peringatan_disipliner')
+            && Schema::hasColumn('surat_peringatan_disipliner', 'surat_ganti_rugi_id')
+            && Schema::hasColumn('surat_peringatan_disipliner', 'bak_investigasi_id')
+        ) {
+            $clearSp = DB::table('surat_peringatan_disipliner')
+                ->where('bak_investigasi_id', $investigasiId)
+                ->where('surat_ganti_rugi_id', $grId);
+            if ($spIds !== []) {
+                $clearSp->whereNotIn('id', $spIds);
+            }
+            $clearSp->update(['surat_ganti_rugi_id' => null]);
+            if ($spIds !== []) {
+                DB::table('surat_peringatan_disipliner')->whereIn('id', $spIds)->update([
+                    'surat_ganti_rugi_id' => $grId,
+                ]);
+            }
+        }
+    }
+
+    private function findByInvestigasi(int $investigasiId, bool $includeInactive = false): ?SuratPernyataanGantiRugiDisipliner
+    {
+        if ($investigasiId <= 0) {
+            return null;
+        }
+
+        $query = SuratPernyataanGantiRugiDisipliner::query()
+            ->where('bak_investigasi_id', $investigasiId)
+            ->orderByDesc('id');
+        if (!$includeInactive) {
+            $query->where('is_active', true)
+                ->where('status', '!=', SuratGantiRugiStatus::VOID);
+        }
+
+        return $query->first();
     }
 
     private function findBySuratPeringatan(int $spId): ?SuratPernyataanGantiRugiDisipliner
@@ -267,6 +539,36 @@ class SuratGantiRugiSpawnService
             ->where('surat_teguran_id', $stId)
             ->orderByDesc('id')
             ->first();
+    }
+
+    private function isInvestigasiManagedGr(SuratPernyataanGantiRugiDisipliner $gr): bool
+    {
+        return (string) ($gr->source ?? '') === 'investigasi'
+            && (int) ($gr->bak_investigasi_id ?? 0) > 0;
+    }
+
+    /**
+     * GR dari G.1 tidak ditimpa nominal/karyawan oleh sync ST/SP — hanya tautkan surat.
+     *
+     * @param  SuratTeguranDisipliner|SuratPeringatanDisipliner  $letter
+     */
+    private function attachLetterToInvestigasiGr(object $letter, SuratPernyataanGantiRugiDisipliner $gr): void
+    {
+        if ($letter instanceof SuratTeguranDisipliner
+            && Schema::hasColumn('surat_teguran_disipliner', 'surat_ganti_rugi_id')
+        ) {
+            $letter->surat_ganti_rugi_id = (int) $gr->id;
+            $letter->save();
+
+            return;
+        }
+
+        if ($letter instanceof SuratPeringatanDisipliner
+            && Schema::hasColumn('surat_peringatan_disipliner', 'surat_ganti_rugi_id')
+        ) {
+            $letter->surat_ganti_rugi_id = (int) $gr->id;
+            $letter->save();
+        }
     }
 
     /**

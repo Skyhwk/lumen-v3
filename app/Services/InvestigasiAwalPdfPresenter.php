@@ -429,13 +429,49 @@ final class InvestigasiAwalPdfPresenter
 
     private static function field($value, bool $multiline = false): string
     {
-        $raw = trim(strip_tags((string) ($value ?? '')));
-        $raw = html_entity_decode($raw, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $raw = self::normalizeRichTextToPlain((string) ($value ?? ''));
+        if ($raw === '') {
+            return '';
+        }
         if ($multiline) {
-            $raw = preg_replace("/\r\n|\r|\n/", ' ', $raw) ?? $raw;
+            return $raw;
         }
 
-        return $raw;
+        return preg_replace('/\s+/', ' ', $raw) ?? $raw;
+    }
+
+    /**
+     * HTML editor / teks dengan newline → plain text; bullet gabung satu baris dipisah enter.
+     */
+    private static function normalizeRichTextToPlain(string $value): string
+    {
+        $raw = trim($value);
+        if ($raw === '') {
+            return '';
+        }
+
+        if (preg_match('/<[^>]+>/', $raw)) {
+            $raw = preg_replace('/<br\s*\/?>/i', "\n", $raw) ?? $raw;
+            $raw = preg_replace('/<\/p>\s*<p[^>]*>/i', "\n\n", $raw) ?? $raw;
+            $raw = preg_replace('/<\/p>/i', "\n", $raw) ?? $raw;
+            $raw = preg_replace('/<\/div>\s*<div[^>]*>/i', "\n\n", $raw) ?? $raw;
+            $raw = strip_tags($raw);
+        }
+
+        $raw = html_entity_decode($raw, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $raw = str_replace(["\r\n", "\r"], "\n", $raw);
+
+        if (str_contains($raw, '\n') && !str_contains($raw, "\n")) {
+            $raw = str_replace('\n', "\n", $raw);
+        }
+
+        if (str_contains($raw, '•')) {
+            $raw = preg_replace('/(?<!^)\s+•\s+/u', "\n\n• ", $raw) ?? $raw;
+        }
+
+        $raw = preg_replace("/\n{3,}/u", "\n\n", $raw) ?? $raw;
+
+        return trim($raw);
     }
 
     private static function formatHariTanggal($value): string
