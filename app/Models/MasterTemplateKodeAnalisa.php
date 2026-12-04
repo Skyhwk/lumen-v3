@@ -2,11 +2,10 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\SoftDeletes;
-
 class MasterTemplateKodeAnalisa extends Sector
 {
-    use SoftDeletes;
+    public const STATUS_ACTIVE = 1;
+    public const STATUS_DELETED = 0;
 
     protected $table = 'master_template_kode_analisa';
 
@@ -16,5 +15,11 @@ class MasterTemplateKodeAnalisa extends Sector
 
     protected $casts = [
         'nama_parameter' => 'array',
+        'is_active' => 'integer',
     ];
+
+    public function scopeActive($query)
+    {
+        return $query->where('is_active', self::STATUS_ACTIVE);
+    }
 }

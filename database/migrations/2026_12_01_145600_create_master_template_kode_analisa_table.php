@@ -8,24 +8,22 @@ return new class extends Migration
 {
     public function up(): void
     {
-        if (Schema::hasTable('master_template_kode_analisa')) {
-            return;
-        }
-
         Schema::create('master_template_kode_analisa', function (Blueprint $table) {
             $table->bigIncrements('id');
             $table->char('kode_analisa', 3);
             $table->string('nama_kategori', 255);
             $table->json('nama_parameter')->nullable();
             $table->text('keterangan')->nullable();
+            $table->boolean('is_active')->default(true);
             $table->string('created_by', 255)->nullable();
             $table->dateTime('created_at')->nullable();
             $table->string('updated_by', 255)->nullable();
             $table->dateTime('updated_at')->nullable();
-            $table->string('deleted_by', 255)->nullable();
-            $table->dateTime('deleted_at')->nullable();
 
-            $table->unique('kode_analisa', 'master_template_kode_analisa_kode_unique');
+            $table->char('kode_analisa_aktif', 3)
+                ->nullable()
+                ->storedAs('IF(`is_active` = 1, `kode_analisa`, NULL)');
+            $table->unique('kode_analisa_aktif', 'master_template_kode_analisa_kode_aktif_unique');
         });
     }
 

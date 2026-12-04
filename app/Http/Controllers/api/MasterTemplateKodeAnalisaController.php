@@ -17,9 +17,7 @@ class MasterTemplateKodeAnalisaController extends Controller
 {
     public function index()
     {
-        $data = ModelsMasterTemplateKodeAnalisa::query()
-            ->whereNull('deleted_at')
-            ->whereNull('deleted_by')
+        $data = ModelsMasterTemplateKodeAnalisa::active()
             ->orderBy('kode_analisa');
         return DataTables::of($data)
             ->filterColumn('created_at', DateColumnFilterService::datatablesFilter('created_at'))
@@ -68,9 +66,7 @@ class MasterTemplateKodeAnalisaController extends Controller
     {
         $id = $request->id;
         $kodeRule = Rule::unique('master_template_kode_analisa', 'kode_analisa')
-            ->where(function ($query) {
-                $query->whereNull('deleted_at')->whereNull('deleted_by');
-            });
+            ->where('is_active', ModelsMasterTemplateKodeAnalisa::STATUS_ACTIVE);
         if ($id) {
             $kodeRule->ignore($id);
         }
@@ -147,7 +143,7 @@ class MasterTemplateKodeAnalisaController extends Controller
             ];
 
             if ($id) {
-                $masterTemplateKodeAnalisa = ModelsMasterTemplateKodeAnalisa::find($id);
+                $masterTemplateKodeAnalisa = ModelsMasterTemplateKodeAnalisa::active()->lockForUpdate()->find($id);
                 if (!$masterTemplateKodeAnalisa) {
                     DB::rollBack();
                     return response()->json(['message' => 'Data tidak ditemukan'], 404);
@@ -185,14 +181,13 @@ class MasterTemplateKodeAnalisaController extends Controller
 
         DB::beginTransaction();
         try {
-            $masterTemplateKodeAnalisa = ModelsMasterTemplateKodeAnalisa::find($request->id);
+            $masterTemplateKodeAnalisa = ModelsMasterTemplateKodeAnalisa::active()->lockForUpdate()->find($request->id);
             if (!$masterTemplateKodeAnalisa) {
                 DB::rollBack();
                 return response()->json(['message' => 'Data tidak ditemukan'], 404);
             }
 
-            $masterTemplateKodeAnalisa->deleted_by = $this->karyawan;
-            $masterTemplateKodeAnalisa->delete();
+            $masterTemplateKodeAnalisa->update(['is_active' => ModelsMasterTemplateKodeAnalisa::STATUS_DELETED]);
 
             DB::commit();
             return response()->json(['message' => 'Data berhasil dihapus', 'data' => $masterTemplateKodeAnalisa], 200);
