@@ -179,16 +179,30 @@ class EmployeeDocumentService
         $mimeType = $file->getClientMimeType();
         $directory = $this->ensureDirectory($karyawanId);
 
-        $documentType = strtoupper(trim((string) $documentType));
-        $manualWithoutNumbering = $documentType === '';
+        $rawDocumentType = trim((string) $documentType);
+        $systemCodes = [
+            'SPRJ', 'COC', 'PKKP', 'SPKB', 'SPNY', 'NDA', 'NDA-SPV',
+            'PKPP', 'PKPP-S', 'SPPA', 'DISIPLINER', 'CLEARANCE', 'MANUAL',
+        ];
+        $upperType = strtoupper($rawDocumentType);
+        $isSystemCode = $rawDocumentType !== '' && in_array($upperType, $systemCodes, true);
+        // Label panjang / custom title: simpan apa adanya sebagai title, tanpa nomor urut sistem.
+        $useTitleAsType = $rawDocumentType !== '' && !$isSystemCode;
 
-        if ($manualWithoutNumbering) {
+        if ($rawDocumentType === '') {
             $documentType = 'MANUAL';
             $documentNumber = null;
             $year = null;
             $sequenceNumber = null;
             $fileName = $this->uniqueStoredFileName($directory, $originalName, $extension);
+        } elseif ($useTitleAsType) {
+            $documentType = mb_substr($rawDocumentType, 0, 255);
+            $documentNumber = null;
+            $year = null;
+            $sequenceNumber = null;
+            $fileName = $this->uniqueStoredFileName($directory, $originalName, $extension);
         } else {
+            $documentType = $upperType;
             [$documentNumber, $year, $sequenceNumber] = $this->nextDocumentNumber($documentType);
             $safeNumber = preg_replace('/[^a-zA-Z0-9._-]+/', '-', $documentNumber);
             $fileName = $safeNumber . '.' . $extension;
