@@ -7,6 +7,7 @@ use App\Models\MasterKaryawan;
 use App\Models\MasterShiftKaryawan;
 use App\Models\ShiftKaryawan;
 use App\Services\Hr\MonthlyAbsensiDataBuilder;
+use App\Services\Hr\RekapLiburKalenderService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Yajra\DataTables\Facades\DataTables;
@@ -68,6 +69,7 @@ class AbsenTimController extends Controller
             'nama' => $karyawan->nama_lengkap,
             'nik_karyawan' => $karyawan->nik_karyawan,
             'periode' => $periode,
+            'today' => $ringkasan['today'],
             'ringkasan' => $ringkasan['counts'],
             'data' => $ringkasan['rows'],
         ]);
@@ -115,13 +117,20 @@ class AbsenTimController extends Controller
 
     /**
      * @param  array<int, array<string, mixed>>  $rows
-     * @return array{counts: array<string, int>, rows: array<int, array<string, mixed>>}
+     * @return array{today: string, counts: array<string, int>, rows: array<int, array<string, mixed>>}
      */
-    private function summarize(array $rows, MasterKaryawan $karyawan, string $periode): array
+    private function summarize(
+        array $rows,
+        MasterKaryawan $karyawan,
+        string $periode,
+        ?RekapLiburKalenderService $rekapLibur = null,
+        ?Carbon $now = null
+    ): array
     {
         $start = $periode . '-01';
         $end = Carbon::parse($start, 'Asia/Jakarta')->endOfMonth()->toDateString();
-        $now = Carbon::now('Asia/Jakarta');
+        $now = $now ? $now->copy()->timezone('Asia/Jakarta') : Carbon::now('Asia/Jakarta');
+        $rekapLibur = $rekapLibur ?? new RekapLiburKalenderService();
 
         $shifts = ShiftKaryawan::query()
             ->select('tanggal', 'shift', 'time_in', 'time_out')
@@ -132,6 +141,7 @@ class AbsenTimController extends Controller
 
         $terlambat = 0;
         $cuti = 0;
+        $izin = 0;
         $tidakMasuk = 0;
         $tidakPulang = 0;
 
@@ -140,24 +150,38 @@ class AbsenTimController extends Controller
             $shiftRow = $shifts->get($tanggal);
             $isRest = !empty($row['is_rest_day'])
                 || MonthlyAbsensiDataBuilder::isRestDayShift($shiftRow->shift ?? null);
-            $hasSchedule = $shiftRow !== null && !$isRest;
+            $isDefaultRegularDay = $shiftRow === null
+                && !$isRest
+                && $tanggal !== ''
+                && $rekapLibur->isWorkingDay($tanggal);
+            $hasSchedule = ($shiftRow !== null && !$isRest) || $isDefaultRegularDay;
 
             if (!$hasSchedule && !$isRest) {
                 $row['shift'] = '';
                 $row['selisih'] = '';
+            } elseif ($isDefaultRegularDay && trim((string) ($row['shift'] ?? '')) === '') {
+                $row['shift'] = 'SHREGULAR';
             }
 
-            $isCuti = $this->isApprovedLeaveLabel((string) ($row['keterangan'] ?? ''));
+            $keterangan = (string) ($row['keterangan'] ?? '');
+            $excuseKind = $this->resolveApprovedExcuseKind($keterangan);
+            $isCuti = $excuseKind === 'cuti';
+            $isIzin = $excuseKind === 'izin';
+            $row['excuse_kind'] = $excuseKind;
+
             $masuk = trim((string) ($row['masuk'] ?? ''));
             $keluar = trim((string) ($row['keluar'] ?? ''));
             $statuses = [];
 
             if ($isCuti) {
                 $cuti++;
-                $statuses[] = (string) $row['keterangan'];
+                $statuses[] = $keterangan;
+            } elseif ($isIzin) {
+                $izin++;
+                $statuses[] = $keterangan;
             }
 
-            if ($hasSchedule && !$isCuti) {
+            if ($hasSchedule && !$isCuti && !$isIzin) {
                 $masukLewat = $now->gt($this->checkInDeadline($tanggal, $shiftRow));
                 $pulangLewat = $now->gt($this->checkOutDeadline($tanggal, $shiftRow));
 
@@ -179,14 +203,16 @@ class AbsenTimController extends Controller
 
             $row['status'] = $statuses !== []
                 ? implode(' / ', $statuses)
-                : (string) ($row['keterangan'] ?? '');
+                : $keterangan;
         }
         unset($row);
 
         return [
+            'today' => $now->toDateString(),
             'counts' => [
                 'terlambat' => $terlambat,
                 'cuti' => $cuti,
+                'izin' => $izin,
                 'tidak_absen_masuk' => $tidakMasuk,
                 'tidak_absen_pulang' => $tidakPulang,
             ],
@@ -194,37 +220,52 @@ class AbsenTimController extends Controller
         ];
     }
 
-    private function isApprovedLeaveLabel(string $label): bool
+    private function resolveApprovedExcuseKind(string $label): ?string
     {
         $label = trim($label);
-        if ($label === '' || stripos($label, 'Menunggu HRD') !== false) {
-            return false;
+        if ($label === '') {
+            return null;
         }
+
+        $hasIzin = false;
 
         foreach (preg_split('/\s*\/\s*/', $label) ?: [] as $part) {
-            if (stripos(trim($part), 'Cuti') === 0) {
-                return true;
+            $part = trim($part);
+            if ($part === '' || stripos($part, 'Menunggu HRD') !== false) {
+                continue;
             }
+
+            if (stripos($part, 'Cuti') === 0 || stripos($part, 'Pengganti Hari Libur') === 0) {
+                return 'cuti';
+            }
+
+            if (stripos($part, 'Masuk pengganti hari libur') === 0) {
+                continue;
+            }
+
+            $hasIzin = true;
         }
 
-        return false;
+        return $hasIzin ? 'izin' : null;
     }
 
-    private function checkInDeadline(string $tanggal, $shiftRow): Carbon
+    private function checkInDeadline(string $tanggal, ?object $shiftRow): Carbon
     {
-        $times = MasterShiftKaryawan::getShiftTimes((string) $shiftRow->shift);
+        $shiftCode = ($shiftRow && !empty($shiftRow->shift)) ? (string) $shiftRow->shift : 'SHREGULAR';
+        $times = MasterShiftKaryawan::getShiftTimes($shiftCode);
         $jam = $this->toHms($shiftRow->time_in ?? null, $times['in_hms']);
 
         return Carbon::parse($tanggal . ' ' . $jam, 'Asia/Jakarta');
     }
 
-    private function checkOutDeadline(string $tanggal, $shiftRow): Carbon
+    private function checkOutDeadline(string $tanggal, ?object $shiftRow): Carbon
     {
-        $times = MasterShiftKaryawan::getShiftTimes((string) $shiftRow->shift);
+        $shiftCode = ($shiftRow && !empty($shiftRow->shift)) ? (string) $shiftRow->shift : 'SHREGULAR';
+        $times = MasterShiftKaryawan::getShiftTimes($shiftCode);
         $jam = $this->toHms($shiftRow->time_out ?? null, $times['out_hms']);
         $date = $tanggal;
 
-        if (MasterShiftKaryawan::isOvernight(
+        if ($shiftRow && MasterShiftKaryawan::isOvernight(
             $shiftRow->shift ?? null,
             $shiftRow->time_in ?? null,
             $shiftRow->time_out ?? null
