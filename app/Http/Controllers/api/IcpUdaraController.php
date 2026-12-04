@@ -14,12 +14,17 @@ use Yajra\Datatables\Datatables;
 
 class IcpUdaraController extends Controller
 {
-    public function index(Request $request){
+    public function index(Request $request)
+    {
         $data = LingkunganHeader::with('ws_udara', 'order_detail', 'ws_value')
             ->where('lingkungan_header.is_approved', $request->approve)
             ->where('lingkungan_header.is_active', true)
             ->where('lingkungan_header.template_stp', $request->template_stp)
-            ->select('lingkungan_header.*')
+            ->leftJoin('data_kode_analisa as dka', function ($join) {
+                $join->on('dka.no_sampel', '=', 'lingkungan_header.no_sampel')
+                    ->on('dka.nama_parameter', '=', 'lingkungan_header.parameter');
+            })
+            ->select('lingkungan_header.*', 'dka.kode_analisa')
             ->orderByRaw("
                 CASE 
                     WHEN lingkungan_header.tanggal_terima IS NULL THEN 1
@@ -37,11 +42,14 @@ class IcpUdaraController extends Controller
             ->addColumn('tanggal_terima', function ($item) {
                 return $item->order_detail->tanggal_terima ?? '-';
             })
+            ->addColumn('kode_analisa', function ($item) {
+                return $item->kode_analisa ?? '-';
+            })
             ->addColumn('kategori_3', function ($item) {
                 return $item->order_detail->kategori_3 ?? '-';
             })
             ->addColumn('type_fdl', function ($item) {
-                if(optional($item->order_detail)->kategori_3 == "27-Udara Lingkungan Kerja")
+                if (optional($item->order_detail)->kategori_3 == "27-Udara Lingkungan Kerja")
                     return "ulk";
                 else {
                     return "ambient";
@@ -51,6 +59,9 @@ class IcpUdaraController extends Controller
                 $query->whereHas('order_detail', function ($query) use ($keyword) {
                     $query->where('tanggal_terima', 'like', "%{$keyword}%");
                 });
+            })
+            ->filterColumn('kode_analisa', function ($query, $keyword) {
+                $query->where('dka.kode_analisa', 'like', "%{$keyword}%");
             })
             ->filterColumn('kategori_3', function ($query, $keyword) {
                 $query->whereHas('order_detail', function ($query) use ($keyword) {
@@ -94,16 +105,42 @@ class IcpUdaraController extends Controller
             ->make(true);
     }
 
-    public function approveData(Request $request){
+    public function tabCounts(Request $request)
+    {
+        try {
+            $row = LingkunganHeader::query()
+                ->where('is_active', true)
+                ->where('template_stp', $request->template_stp)
+                ->selectRaw('SUM(is_approved = 0) as not_approved, SUM(is_approved = 1) as approved')
+                ->first();
+
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'not_approved' => (int) ($row->not_approved ?? 0),
+                    'approved' => (int) ($row->approved ?? 0),
+                ],
+            ], 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+                'data' => [],
+            ], 500);
+        }
+    }
+
+    public function approveData(Request $request)
+    {
 
         DB::beginTransaction();
         try {
             $data = LingkunganHeader::where('id', $request->id)->where('is_active', true)->first();
-            if($data->is_approved == 1){
+            if ($data->is_approved == 1) {
                 return response()->json([
                     'status' => false,
                     'message' => 'Data udara ICP no sample ' . $data->no_sampel . ' sudah di approve'
-                ],401);
+                ], 401);
             }
             $data->is_approved = 1;
             $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
@@ -119,19 +156,19 @@ class IcpUdaraController extends Controller
             return response()->json([
                 'status' => true,
                 'message' => 'Data Udara ICP no sample ' . $data->no_sampel . ' berhasil di approve'
-            ],200);
-
+            ], 200);
         } catch (\Throwable $th) {
             DB::rollBack();
             dd($th);
             return response()->json([
                 'status' => false,
                 'message' => 'Terjadi kesalahan! ' . $th->getMessage()
-            ],401);
+            ], 401);
         }
     }
 
-    public function deleteData(Request $request){
+    public function deleteData(Request $request)
+    {
         DB::beginTransaction();
         try {
             $data = LingkunganHeader::where('id', $request->id)->first();
@@ -141,7 +178,7 @@ class IcpUdaraController extends Controller
             $data->save();
 
             $ws_value = WsValueLingkungan::where('lingkungan_header_id', $request->id)->where('is_active', true)->first();
-            if($ws_value){
+            if ($ws_value) {
                 $ws_value->is_active = false;
                 $ws_value->save();
             }
@@ -151,14 +188,13 @@ class IcpUdaraController extends Controller
             return response()->json([
                 'status' => true,
                 'message' => 'Data Udara ICP no sample ' . $data->no_sampel . ' berhasil dihapus .!'
-            ],200);
-
+            ], 200);
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
                 'status' => false,
                 'message' => 'Terjadi kesalahan! ' . $th->getMessage()
-            ],401);
+            ], 401);
         }
     }
 }

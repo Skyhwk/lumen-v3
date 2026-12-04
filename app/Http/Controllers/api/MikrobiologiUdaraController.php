@@ -15,11 +15,17 @@ use Yajra\Datatables\Datatables;
 
 class MikrobiologiUdaraController extends Controller
 {
-    public function index(Request $request){
+    public function index(Request $request)
+    {
         $data = MicrobioHeader::with('ws_value', 'order_detail')
             ->where('is_approved', $request->is_approved)
             ->where('is_active', true)
             ->where('template_stp', 32)
+            ->leftJoin('data_kode_analisa as dka', function ($join) {
+                $join->on('dka.no_sampel', '=', 'microbio_header.no_sampel')
+                    ->on('dka.nama_parameter', '=', 'microbio_header.parameter');
+            })
+            ->select('microbio_header.*', 'dka.kode_analisa')
             ->orderByRaw("
                 CASE 
                     WHEN tanggal_terima IS NULL THEN 1
@@ -42,6 +48,9 @@ class MikrobiologiUdaraController extends Controller
             ->addColumn('tanggal_terima', function ($item) {
                 return $item->order_detail->tanggal_terima ?? '-';
             })
+            ->addColumn('kode_analisa', function ($item) {
+                return $item->kode_analisa ?? '-';
+            })
             ->addColumn('hasil_dinamis', function ($data) use ($satuanUdaraMap) {
                 $hasil = [];
                 if ($data->ws_value) {
@@ -59,7 +68,7 @@ class MikrobiologiUdaraController extends Controller
                             }
                         }
                     }
-                    usort($hasil, function($a, $b) {
+                    usort($hasil, function ($a, $b) {
                         return $a['index'] <=> $b['index'];
                     });
                 }
@@ -74,7 +83,9 @@ class MikrobiologiUdaraController extends Controller
                     $query->where('tanggal_terima', 'like', "%{$keyword}%");
                 });
             })
-
+            ->filterColumn('kode_analisa', function ($query, $keyword) {
+                $query->where('dka.kode_analisa', 'like', "%{$keyword}%");
+            })
             ->filterColumn('kategori_3', function ($query, $keyword) {
                 $query->whereHas('order_detail', function ($query) use ($keyword) {
                     $query->where('kategori_3', 'like', "%{$keyword}%");
@@ -92,6 +103,11 @@ class MikrobiologiUdaraController extends Controller
                             $columnName = $column['name'] ?: $column['data'];
                             $searchValue = $column['search']['value'];
 
+                            if ($columnName === 'kode_analisa') {
+                                $query->where('dka.kode_analisa', 'like', "%{$searchValue}%");
+                                continue;
+                            }
+
                             // HANYA BOLEH FILTER KOLOM colorimetri
                             if (in_array($columnName, [
                                 'no_sampel',
@@ -106,24 +122,49 @@ class MikrobiologiUdaraController extends Controller
                             ])) {
                                 $query->where("microbio_header.$columnName", 'like', "%{$searchValue}%");
                             }
-
                         }
                     }
                 }
             })
-        ->make(true);
+            ->make(true);
     }
 
-    public function approveData(Request $request){
+    public function tabCounts(Request $request)
+    {
+        try {
+            $row = MicrobioHeader::query()
+                ->where('is_active', true)
+                ->where('template_stp', $request->template_stp)
+                ->selectRaw('SUM(is_approved = 0) as not_approved, SUM(is_approved = 1) as approved')
+                ->first();
+
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'not_approved' => (int) ($row->not_approved ?? 0),
+                    'approved' => (int) ($row->approved ?? 0),
+                ],
+            ], 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+                'data' => [],
+            ], 500);
+        }
+    }
+
+    public function approveData(Request $request)
+    {
 
         DB::beginTransaction();
         try {
             $data = MicrobioHeader::where('id', $request->id)->where('is_active', true)->first();
-            if($data->is_approved == 1){
+            if ($data->is_approved == 1) {
                 return response()->json([
                     'status' => false,
                     'message' => 'Data Lingkungan no sample ' . $data->no_sampel . ' sudah di approve'
-                ],401);
+                ], 401);
             }
             $data->is_approved = 1;
             $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
@@ -139,19 +180,19 @@ class MikrobiologiUdaraController extends Controller
             return response()->json([
                 'status' => true,
                 'message' => 'Data Lingkungan no sample ' . $data->no_sampel . ' berhasil di approve'
-            ],200);
-
+            ], 200);
         } catch (\Throwable $th) {
             DB::rollBack();
             dd($th);
             return response()->json([
                 'status' => false,
                 'message' => 'Terjadi kesalahan! ' . $th->getMessage()
-            ],401);
+            ], 401);
         }
     }
 
-    public function deleteData(Request $request){
+    public function deleteData(Request $request)
+    {
         DB::beginTransaction();
         try {
             $data = MicrobioHeader::where('id', $request->id)->first();
@@ -161,7 +202,7 @@ class MikrobiologiUdaraController extends Controller
             $data->save();
 
             $ws_value = WsValueUdara::where('id_microbiologi_header', $request->id)->where('is_active', true)->first();
-            if($ws_value){
+            if ($ws_value) {
                 $ws_value->is_active = false;
                 $ws_value->save();
             }
@@ -171,14 +212,13 @@ class MikrobiologiUdaraController extends Controller
             return response()->json([
                 'status' => true,
                 'message' => 'Data Lingkungan no sample ' . $data->no_sampel . ' berhasil dihapus .!'
-            ],200);
-
+            ], 200);
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
                 'status' => false,
                 'message' => 'Terjadi kesalahan! ' . $th->getMessage()
-            ],401);
+            ], 401);
         }
     }
 }

@@ -24,13 +24,18 @@ class MercuryAnalyzerAirController extends Controller
     // }
 
     // 20-03-2025
-    public function index(Request $request){
+    public function index(Request $request)
+    {
         $data = Colorimetri::with('ws_value', 'order_detail')
             ->where('colorimetri.is_approved', $request->approve)
             ->where('colorimetri.is_active', true)
             ->where('colorimetri.is_total', false)
             ->where('colorimetri.template_stp', $request->template_stp)
-            ->select('colorimetri.*')
+            ->leftJoin('data_kode_analisa as dka', function ($join) {
+                $join->on('dka.no_sampel', '=', 'colorimetri.no_sampel')
+                    ->on('dka.nama_parameter', '=', 'colorimetri.parameter');
+            })
+            ->select('colorimetri.*', 'dka.kode_analisa')
             ->orderByRaw("
                 CASE 
                     WHEN colorimetri.tanggal_terima IS NULL THEN 1
@@ -47,10 +52,18 @@ class MercuryAnalyzerAirController extends Controller
                 return $item->order_detail->kategori_3 ?? '-';
             })
 
+            ->addColumn('kode_analisa', function ($item) {
+                return $item->kode_analisa ?? '-';
+            })
+
             ->filterColumn('tanggal_terima', function ($query, $keyword) {
                 $query->whereHas('order_detail', function ($query) use ($keyword) {
                     $query->where('tanggal_terima', 'like', "%{$keyword}%");
                 });
+            })
+
+            ->filterColumn('kode_analisa', function ($query, $keyword) {
+                $query->where('dka.kode_analisa', 'like', "%{$keyword}%");
             })
 
             ->filterColumn('kategori_3', function ($query, $keyword) {
@@ -83,6 +96,11 @@ class MercuryAnalyzerAirController extends Controller
                             $columnName = $column['name'] ?: $column['data'];
                             $searchValue = $column['search']['value'];
 
+                            if ($columnName === 'kode_analisa') {
+                                $query->where('dka.kode_analisa', 'like', "%{$searchValue}%");
+                                continue;
+                            }
+
                             // HANYA BOLEH FILTER KOLOM colorimetri
                             if (in_array($columnName, [
                                 'no_sampel',
@@ -97,23 +115,49 @@ class MercuryAnalyzerAirController extends Controller
                             ])) {
                                 $query->where("colorimetri.$columnName", 'like', "%{$searchValue}%");
                             }
-
                         }
                     }
                 }
             })
-        ->make(true);
+            ->make(true);
     }
 
-    public function approveData(Request $request){
+    public function tabCounts(Request $request)
+    {
+        try {
+            $row = Colorimetri::query()
+                ->where('is_active', true)
+                ->where('is_total', false)
+                ->where('template_stp', $request->template_stp)
+                ->selectRaw('SUM(is_approved = 0) as not_approved, SUM(is_approved = 1) as approved')
+                ->first();
+
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'not_approved' => (int) ($row->not_approved ?? 0),
+                    'approved' => (int) ($row->approved ?? 0),
+                ],
+            ], 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+                'data' => [],
+            ], 500);
+        }
+    }
+
+    public function approveData(Request $request)
+    {
         DB::beginTransaction();
         try {
             $data = Colorimetri::where('id', $request->id)->where('is_active', true)->first();
-            if($data->is_approved == 1){
+            if ($data->is_approved == 1) {
                 return response()->json([
                     'status' => false,
                     'message' => 'Data colorimetri no sample ' . $data->no_sampel . ' sudah di approve'
-                ],401);
+                ], 401);
             }
             $data->is_approved = 1;
             $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
@@ -129,18 +173,18 @@ class MercuryAnalyzerAirController extends Controller
             return response()->json([
                 'status' => true,
                 'message' => 'Data colorimetri no sample ' . $data->no_sampel . ' berhasil di approve'
-            ],200);
-
+            ], 200);
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
                 'status' => false,
                 'message' => 'Terjadi kesalahan! ' . $th->getMessage()
-            ],401);
+            ], 401);
         }
     }
 
-    public function deleteData(Request $request){
+    public function deleteData(Request $request)
+    {
         DB::beginTransaction();
         try {
             $data = Colorimetri::where('id', $request->id)->first();
@@ -152,7 +196,7 @@ class MercuryAnalyzerAirController extends Controller
             $data->save();
 
             $ws_value = WsValueAir::where('id_colorimetri', $request->id)->where('is_active', true)->first();
-            if($ws_value){
+            if ($ws_value) {
                 $ws_value->is_active = false;
                 $ws_value->save();
             }
@@ -163,14 +207,13 @@ class MercuryAnalyzerAirController extends Controller
                 'status' => true,
                 "success" => true,
                 'message' => 'Data colorimetri no sample ' . $data->no_sampel . ' berhasil dihapus .!'
-            ],200);
-
+            ], 200);
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
                 'status' => false,
                 'message' => 'Terjadi kesalahan! ' . $th->getMessage()
-            ],401);
+            ], 401);
         }
     }
 }

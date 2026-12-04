@@ -30,8 +30,11 @@ class GravimetriController extends Controller
             ->where('gravimetri.is_approved', $request->approve)
             ->where('gravimetri.is_active', true)
             ->where('gravimetri.is_total', false)
-            ->where('gravimetri.template_stp', $request->template_stp)
-            ->select('gravimetri.*')
+            ->where('gravimetri.template_stp', $request->template_stp)->leftJoin('data_kode_analisa as dka', function ($join) {
+                $join->on('dka.no_sampel', '=', 'gravimetri.no_sampel')
+                    ->on('dka.nama_parameter', '=', 'gravimetri.parameter');
+            })
+            ->select('gravimetri.*', 'dka.kode_analisa')
             ->orderByRaw("
                 CASE 
                     WHEN gravimetri.tanggal_terima IS NULL THEN 1
@@ -48,6 +51,10 @@ class GravimetriController extends Controller
                 return $item->order_detail->kategori_3 ?? '-';
             })
 
+            ->addColumn('kode_analisa', function ($item) {
+                return $item->kode_analisa ?? '-';
+            })
+
             ->filterColumn('tanggal_terima', function ($query, $keyword) {
                 $query->whereHas('order_detail', function ($query) use ($keyword) {
                     $query->where('tanggal_terima', 'like', "%{$keyword}%");
@@ -58,6 +65,10 @@ class GravimetriController extends Controller
                 $query->whereHas('order_detail', function ($query) use ($keyword) {
                     $query->where('kategori_3', 'like', "%{$keyword}%");
                 });
+            })
+
+            ->filterColumn('kode_analisa', function ($query, $keyword) {
+                $query->where('dka.kode_analisa', 'like', "%{$keyword}%");
             })
 
             ->filterColumn('hasil', function ($query, $keyword) {
@@ -84,6 +95,11 @@ class GravimetriController extends Controller
                             $columnName = $column['name'] ?: $column['data'];
                             $searchValue = $column['search']['value'];
 
+                            if ($columnName === 'kode_analisa') {
+                                $query->where('dka.kode_analisa', 'like', "%{$searchValue}%");
+                                continue;
+                            }
+
                             // HANYA BOLEH FILTER KOLOM colorimetri
                             if (in_array($columnName, [
                                 'no_sampel',
@@ -98,12 +114,37 @@ class GravimetriController extends Controller
                             ])) {
                                 $query->where("gravimetri.$columnName", 'like', "%{$searchValue}%");
                             }
-
                         }
                     }
                 }
             })
             ->make(true);
+    }
+
+    public function tabCounts(Request $request)
+    {
+        try {
+            $row = Gravimetri::query()
+                ->where('is_active', true)
+                ->where('is_total', false)
+                ->where('template_stp', $request->template_stp)
+                ->selectRaw('SUM(is_approved = 0) as not_approved, SUM(is_approved = 1) as approved')
+                ->first();
+
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'not_approved' => (int) ($row->not_approved ?? 0),
+                    'approved' => (int) ($row->approved ?? 0),
+                ],
+            ], 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+                'data' => [],
+            ], 500);
+        }
     }
 
     public function approveData(Request $request)
@@ -132,7 +173,6 @@ class GravimetriController extends Controller
                 'status' => true,
                 'message' => 'Data gravimetri no sample ' . $data->no_sampel . ' berhasil di approve'
             ], 200);
-
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
@@ -167,7 +207,6 @@ class GravimetriController extends Controller
                 'success' => true,
                 'message' => 'Data gravimetri no sample ' . $data->no_sampel . ' berhasil dihapus .!'
             ], 200);
-
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([

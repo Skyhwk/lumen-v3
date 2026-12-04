@@ -26,11 +26,17 @@ class GravimetriUdaraController extends Controller
     // }
 
     // 20-03-2025
-    public function index(Request $request){
+    public function index(Request $request)
+    {
         $dataLingkungan = LingkunganHeader::with('ws_udara', 'order_detail', 'ws_value')
             ->where('is_approved', $request->approve)
             ->where('is_active', true)
             ->where('template_stp', $request->template_stp)
+            ->leftJoin('data_kode_analisa as dka', function ($join) {
+                $join->on('dka.no_sampel', '=', 'lingkungan_header.no_sampel')
+                    ->on('dka.nama_parameter', '=', 'lingkungan_header.parameter');
+            })
+            ->select('lingkungan_header.*', 'dka.kode_analisa')
             ->orderByRaw("
                 CASE 
                     WHEN lingkungan_header.tanggal_terima IS NULL THEN 1
@@ -44,6 +50,11 @@ class GravimetriUdaraController extends Controller
             ->where('is_approved', $request->approve)
             ->where('is_active', true)
             ->where('template_stp', $request->template_stp)
+            ->leftJoin('data_kode_analisa as dka', function ($join) {
+                $join->on('dka.no_sampel', '=', 'dustfall_header.no_sampel')
+                    ->on('dka.nama_parameter', '=', 'dustfall_header.parameter');
+            })
+            ->select('dustfall_header.*', 'dka.kode_analisa')
             ->orderByRaw("
                 CASE 
                     WHEN dustfall_header.tanggal_terima IS NULL THEN 1
@@ -57,6 +68,11 @@ class GravimetriUdaraController extends Controller
             ->where('is_approved', $request->approve)
             ->where('is_active', true)
             ->where('template_stp', $request->template_stp)
+            ->leftJoin('data_kode_analisa as dka', function ($join) {
+                $join->on('dka.no_sampel', '=', 'debu_personal_header.no_sampel')
+                    ->on('dka.nama_parameter', '=', 'debu_personal_header.parameter');
+            })
+            ->select('debu_personal_header.*', 'dka.kode_analisa')
             ->orderByRaw("
                 CASE 
                     WHEN debu_personal_header.tanggal_terima IS NULL THEN 1
@@ -71,10 +87,13 @@ class GravimetriUdaraController extends Controller
             ->concat($dataDustfall)
             ->concat($dataDebu)
             ->values();
-            
+
         return Datatables::of($data)
             ->addColumn('tanggal_terima', function ($item) {
                 return $item->order_detail->tanggal_terima ?? '-';
+            })
+            ->addColumn('kode_analisa', function ($item) {
+                return $item->kode_analisa ?? '-';
             })
             ->addColumn('kategori_3', function ($item) {
                 return $item->order_detail->kategori_3 ?? '-';
@@ -135,25 +154,59 @@ class GravimetriUdaraController extends Controller
             //         }
             //     }
             // })
-        ->make(true);
+            ->make(true);
     }
 
-    public function approveData(Request $request){
+    public function tabCounts(Request $request)
+    {
+        try {
+            $notApproved = 0;
+            $approved = 0;
+
+            foreach ([LingkunganHeader::class, DustFallHeader::class, DebuPersonalHeader::class] as $model) {
+                $row = $model::query()
+                    ->where('is_active', true)
+                    ->where('template_stp', $request->template_stp)
+                    ->selectRaw('SUM(is_approved = 0) as not_approved, SUM(is_approved = 1) as approved')
+                    ->first();
+
+                $notApproved += (int) ($row->not_approved ?? 0);
+                $approved += (int) ($row->approved ?? 0);
+            }
+
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'not_approved' => $notApproved,
+                    'approved' => $approved,
+                ],
+            ], 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+                'data' => [],
+            ], 500);
+        }
+    }
+
+    public function approveData(Request $request)
+    {
 
         DB::beginTransaction();
         try {
             $data = LingkunganHeader::where('id', $request->id)->where('is_active', true)->first();
-            if(is_null($data) || $data->is_approved == 1){
+            if (is_null($data) || $data->is_approved == 1) {
                 $data = DebuPersonalHeader::where('id', $request->id)->where('is_active', true)->first();
             }
-            if(is_null($data) || $data->is_approved == 1){
+            if (is_null($data) || $data->is_approved == 1) {
                 $data = DustFallHeader::where('id', $request->id)->where('is_active', true)->first();
             }
-            if($data->is_approved == 1){
+            if ($data->is_approved == 1) {
                 return response()->json([
                     'status' => false,
                     'message' => 'Data udara gravimetri no sample ' . $data->no_sampel . ' sudah di approve'
-                ],401);
+                ], 401);
             }
             $data->is_approved = 1;
             $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
@@ -169,27 +222,26 @@ class GravimetriUdaraController extends Controller
             return response()->json([
                 'status' => true,
                 'message' => 'Data Udara gravimetri no sample ' . $data->no_sampel . ' berhasil di approve'
-            ],200);
-
+            ], 200);
         } catch (\Throwable $th) {
             DB::rollBack();
             // dd($th);
             return response()->json([
                 'status' => false,
                 'message' => 'Terjadi kesalahan! ' . $th->getMessage()
-            ],401);
+            ], 401);
         }
     }
 
-    public function deleteData(Request $request){
+    public function deleteData(Request $request)
+    {
         DB::beginTransaction();
         try {
             $data = LingkunganHeader::where('id', $request->id)->where('is_active', true)->first();
-            if(is_null($data)){
+            if (is_null($data)) {
                 $data = DebuPersonalHeader::where('id', $request->id)->where('is_active', true)->first();
-
             }
-            if(is_null($data)){
+            if (is_null($data)) {
                 $data = DustFallHeader::where('id', $request->id)->where('is_active', true)->first();
             }
             $data->is_active = false;
@@ -198,7 +250,7 @@ class GravimetriUdaraController extends Controller
             $data->save();
 
             $ws_value = WsValueLingkungan::where('lingkungan_header_id', $request->id)->where('is_active', true)->first();
-            if($ws_value){
+            if ($ws_value) {
                 $ws_value->is_active = false;
                 $ws_value->save();
             }
@@ -208,14 +260,13 @@ class GravimetriUdaraController extends Controller
             return response()->json([
                 'status' => true,
                 'message' => 'Data Udara gravimetri no sample ' . $data->no_sampel . ' berhasil dihapus .!'
-            ],200);
-
+            ], 200);
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
                 'status' => false,
                 'message' => 'Terjadi kesalahan! ' . $th->getMessage()
-            ],401);
+            ], 401);
         }
     }
 }

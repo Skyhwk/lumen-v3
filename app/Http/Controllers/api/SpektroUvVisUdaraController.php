@@ -30,7 +30,11 @@ class SpektroUvVisUdaraController extends Controller
             ->where('lingkungan_header.is_approved', $request->approve)
             ->where('lingkungan_header.is_active', true)
             ->where('lingkungan_header.template_stp', $request->template_stp)
-            ->select('lingkungan_header.*')
+            ->leftJoin('data_kode_analisa as dka', function ($join) {
+                $join->on('dka.no_sampel', '=', 'lingkungan_header.no_sampel')
+                    ->on('dka.nama_parameter', '=', 'lingkungan_header.parameter');
+            })
+            ->select('lingkungan_header.*', 'dka.kode_analisa')
             ->orderByRaw("
                 CASE 
                     WHEN lingkungan_header.tanggal_terima IS NULL THEN 1
@@ -50,6 +54,10 @@ class SpektroUvVisUdaraController extends Controller
                 return $item->order_detail->tanggal_terima ?? '-';
             })
 
+            ->addColumn('kode_analisa', function ($item) {
+                return $item->kode_analisa ?? '-';
+            })
+
             ->addColumn('kategori_3', function ($item) {
                 return $item->order_detail->kategori_3 ?? '-';
             })
@@ -58,6 +66,10 @@ class SpektroUvVisUdaraController extends Controller
                 $query->whereHas('order_detail', function ($query) use ($keyword) {
                     $query->where('tanggal_terima', 'like', "%{$keyword}%");
                 });
+            })
+
+            ->filterColumn('kode_analisa', function ($query, $keyword) {
+                $query->where('dka.kode_analisa', 'like', "%{$keyword}%");
             })
 
             ->filterColumn('kategori_3', function ($query, $keyword) {
@@ -90,6 +102,11 @@ class SpektroUvVisUdaraController extends Controller
                             $columnName = $column['name'] ?: $column['data'];
                             $searchValue = $column['search']['value'];
 
+                            if ($columnName === 'kode_analisa') {
+                                $query->where('dka.kode_analisa', 'like', "%{$searchValue}%");
+                                continue;
+                            }
+
                             // HANYA BOLEH FILTER KOLOM colorimetri
                             if (in_array($columnName, [
                                 'no_sampel',
@@ -104,12 +121,37 @@ class SpektroUvVisUdaraController extends Controller
                             ])) {
                                 $query->where("lingkungan_header.$columnName", 'like', "%{$searchValue}%");
                             }
-
                         }
                     }
                 }
             })
             ->make(true);
+    }
+
+    public function tabCounts(Request $request)
+    {
+        try {
+            $row = LingkunganHeader::query()
+                ->where('is_active', true)
+                ->where('template_stp', $request->template_stp)
+                ->selectRaw('SUM(is_approved = 0) as not_approved, SUM(is_approved = 1) as approved')
+                ->first();
+
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'not_approved' => (int) ($row->not_approved ?? 0),
+                    'approved' => (int) ($row->approved ?? 0),
+                ],
+            ], 200);
+        } catch (\Exception $e) {
+
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+                'data' => [],
+            ], 500);
+        }
     }
 
     public function approveData(Request $request)
