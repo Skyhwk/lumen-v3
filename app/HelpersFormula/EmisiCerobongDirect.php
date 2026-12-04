@@ -129,9 +129,14 @@ class EmisiCerobongDirect {
             $satuan = 'ppm';
 
         } else if (in_array($id_parameter, $paramEffisiensiPembakaran)) {
-            $co2 = $data->CO2;
-            $co = $data->CO / 10000;
-            $c6 = ($co2 / ($co2 + $co)) * 100;
+            // Effisiensi = (%CO2 / (%CO2 + %CO)) × 100; CO raw → % sama seperti isokinetik (÷ 10000)
+            $co2 = floatval($data->CO2);
+            $co = floatval($data->CO) / 10000;
+            if ($co2 == 0.0 && $co == 0.0) {
+                $c6 = '-';
+            } else {
+                $c6 = ($co2 / ($co2 + $co)) * 100;
+            }
             $satuan = '%';
 
         } else if (in_array($id_parameter, $paramNO)) {
