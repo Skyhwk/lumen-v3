@@ -96,6 +96,7 @@ class DraftUlkMedanMagnetController extends Controller
             $item->regulasi_all = array_values($unique); // hasil array unik, rapi
         }
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_medanlm');
         return Datatables::of($data)->make(true);
     }
 

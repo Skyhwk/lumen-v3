@@ -24,12 +24,20 @@ use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 
 use App\Helpers\DraftLhpRejectHelper;
+use App\Services\DraftLhpDatatableFilterService;
 
 class LhpAirController extends Controller
 {
     public function index(Request $request){
-        $data = OrderDetail::with('lhps_air','orderHeader','dataLapanganAir')->where('is_approve', true)->where('is_active', true)->where('kategori_2', '1-Air')->where('status', 3)->orderBy('tanggal_terima', 'desc');
-        return Datatables::of($data)->make(true);
+        $data = OrderDetail::with('lhps_air','orderHeader','dataLapanganAir')
+            ->where('is_approve', true)
+            ->where('is_active', true)
+            ->where('kategori_2', '1-Air')
+            ->where('status', 3)
+            ->orderBy('tanggal_terima', 'desc');
+
+        return DraftLhpDatatableFilterService::apply(Datatables::of($data), 'lhps_air')
+            ->make(true);
     }
 
     public function handleReject(Request $request) {

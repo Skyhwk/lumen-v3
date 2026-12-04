@@ -39,7 +39,7 @@ class LhpEmisiController extends Controller
             ->groupBy('nama_perusahaan', 'no_order', 'cfr', 'kategori_3', 'tanggal_sampling', 'tanggal_terima')
             ->orderBy('tanggal_terima', 'desc');
 
-        return Datatables::of($data)->make(true);
+        return \App\Services\DraftLhpDatatableFilterService::apply(Datatables::of($data), 'lhps_emisi')->make(true);
     }
 
 

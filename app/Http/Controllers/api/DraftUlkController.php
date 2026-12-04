@@ -365,6 +365,7 @@ class DraftUlkController extends Controller
             return $item;
         });
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_ling');
         return Datatables::of($data)->make(true);
     }
 

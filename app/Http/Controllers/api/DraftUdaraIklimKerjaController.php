@@ -88,6 +88,7 @@ class DraftUdaraIklimKerjaController extends Controller
         }
 
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_iklim');
         return Datatables::of($data)->make(true);
     }
 

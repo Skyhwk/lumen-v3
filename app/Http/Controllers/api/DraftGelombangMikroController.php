@@ -121,6 +121,7 @@ class DraftGelombangMikroController extends Controller
 
             return $item;
         });
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_medanlm');
         return Datatables::of($data)->make(true);
     }
 
