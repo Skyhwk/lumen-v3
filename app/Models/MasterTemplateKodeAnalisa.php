@@ -4,7 +4,15 @@ namespace App\Models;
 
 class MasterTemplateKodeAnalisa extends Sector
 {
+    
+    public const STATUS_ACTIVE = 1;
+    public const STATUS_DELETED = 0;
+
     protected $table = 'master_template_kode_analisa';
+
+    protected $guarded = ['id'];
+
+    public $timestamps = false;
 
     protected $fillable = [
         'kode_analisa',
@@ -19,7 +27,10 @@ class MasterTemplateKodeAnalisa extends Sector
         'deleted_at',
     ];
 
-    public $timestamps = false;
+    protected $casts = [
+        'nama_parameter' => 'array',
+        'is_active' => 'integer',
+    ];
 
     public function scopeActive($query)
     {

@@ -13,8 +13,6 @@ use App\Models\User;
 use App\Models\Usertoken;
 use App\Models\Requestlog;
 use App\Models\OrderDetail;
-use App\Models\DataKodeAnalisa;
-use App\Services\KodeAnalisaService;
 use App\Models\AnalisParameter;
 use App\Models\AnalystFormula as Formula;
 use App\Models\KuotaAnalisaParameter;
@@ -4642,35 +4640,8 @@ class InputParameterController extends Controller
         try {
             $data = OrderDetail::where('no_sampel', $request->no_sample)->where('kategori_2', $request->category)->where('is_active', true)->first();
             // $data = OrderDetail::where('no_sampel', $request->no_sample)->where('is_active', true)->first();
-            $kodeAnalisa = [];
-            $kodeLengkap = null;
-            if ($data) {
-                $rows = DataKodeAnalisa::where('no_sampel', $data->no_sampel)->orderBy('id')->get();
-                $kodeAnalisa = $rows->map(function ($row) {
-                    return [
-                        'jenis_botol' => $row->jenis_botol,
-                        'id_parameter' => (int) $row->id_parameter,
-                        'nama_parameter' => $row->nama_parameter,
-                        'kode_analisa' => $row->kode_analisa,
-                        'no_urut' => $row->no_urut,
-                        'kode_lengkap' => $row->kode_lengkap,
-                    ];
-                })->values()->all();
-
-                if ($request->filled('parameter')) {
-                    $kodeLengkap = (new KodeAnalisaService())->resolveKodeLengkap(
-                        $data->no_sampel,
-                        $request->id_parameter,
-                        $request->jenis_botol,
-                        $request->parameter
-                    );
-                }
-            }
-
             return response()->json([
-                'data' => $data,
-                'kode_analisa' => $kodeAnalisa,
-                'kode_lengkap' => $kodeLengkap,
+                'data' => $data
             ], 200);
         }catch (\Exception $e) {
             return response()->json([

@@ -9,10 +9,8 @@ use Illuminate\Http\Request;
 use Yajra\Datatables\Datatables;
 use App\Http\Controllers\Controller;
 use App\Models\{QcLapangan, OrderDetail, Ftc, ScanSampelTc, ScanBotol, PersiapanSampelDetail, DataLapanganAir};
-use App\Services\KodeAnalisaService;
 use Exception;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
 
 class VerifikasiBotolController extends Controller
 {
@@ -468,24 +466,9 @@ class VerifikasiBotolController extends Controller
                 }
             }
 
-            $targetNoSampel = isset($scanSampelTc) ? $scanSampelTc->no_sampel : null;
-            $kodeService = new KodeAnalisaService();
-            if ($targetNoSampel) {
-                // Validasi template sync; pembentukan nomor urut lewat job.
-                $kodeService->validateForSample($targetNoSampel);
-            }
-
             DB::commit();
 
-            if ($targetNoSampel) {
-                $kodeService->dispatchRecordForSample($targetNoSampel, null, 'verifikasi_botol_save');
-            }
-
             return response()->json(["message" => "Berhasil disimpan", "code" => 200], 200);
-        } catch (ValidationException $th) {
-            DB::rollBack();
-            $message = collect($th->errors())->flatten()->first() ?: $th->getMessage();
-            return response()->json(["message" => $message, "code" => 422], 422);
         } catch (\Exception $th) {
             DB::rollBack();
             return response()->json(["message" => $th->getMessage(), 'getLine' => $th->getLine(), 'getFile' => $th->getFile(), "code" => 500], 500);

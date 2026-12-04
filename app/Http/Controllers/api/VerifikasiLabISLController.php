@@ -11,7 +11,7 @@ use Carbon\Carbon;
 
 Carbon::setLocale('id');
 
-use App\Models\{Ftc, ScanSampelAnalis, ScanSampelTc, OrderDetail, DataKodeAnalisa};
+use App\Models\{Ftc, ScanSampelAnalis, ScanSampelTc, OrderDetail};
 use App\Services\KodeAnalisaService;
 use Illuminate\Validation\ValidationException;
 
@@ -267,28 +267,6 @@ class VerifikasiLabISLController extends Controller
             }
         }
 
-        $kodeAnalisa = [];
-        if (!empty($scan->no_sampel)) {
-            $kodeAnalisa = DataKodeAnalisa::where('no_sampel', $scan->no_sampel)
-                ->orderBy('id')
-                ->get()
-                ->map(function ($row) {
-                    return [
-                        'id' => (int) $row->id,
-                        'no_sampel' => $row->no_sampel,
-                        'jenis_botol' => $row->jenis_botol,
-                        'id_parameter' => (int) $row->id_parameter,
-                        'nama_parameter' => $row->nama_parameter,
-                        'kode_analisa' => $row->kode_analisa,
-                        'no_urut' => $row->no_urut,
-                        'kode_lengkap' => $row->kode_lengkap,
-                        'tanggal_scanned' => $row->tanggal_scanned,
-                    ];
-                })
-                ->values()
-                ->all();
-        }
-
         return response()->json([
             'message' => 'Botol dengan no sampel tersebut berhasil di dapatkan',
             'status' => '200',
@@ -297,7 +275,6 @@ class VerifikasiLabISLController extends Controller
             'penamaan_titik' => $orderDetail ? $orderDetail->keterangan_1 : null,
             'total_parameter' => $totalParameter,
             'data_scan' => $data_scanned_analis,
-            'kode_analisa' => $kodeAnalisa,
         ], 200);
     }
 
