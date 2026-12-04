@@ -92,7 +92,7 @@ trait EnqueuesPersistJadwal
             case 'failed':
                 return 'Gagal menyimpan jadwal. Silakan coba lagi.';
             default:
-                return 'Sedang memproses jadwal...';
+                return 'Sedang menyimpan jadwal...';
         }
     }
 }

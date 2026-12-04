@@ -173,7 +173,7 @@ class PersistJadwalOrchestrator
 
         return [
             'status' => self::RESULT_DONE,
-            'message' => 'Berhasil menambah jadwal sampling.',
+            'message' => 'Jadwal berhasil disimpan.',
             'side_effects' => [
                 'type' => 'render_sampling_plan',
                 'quotation_id' => $data->quotation_id ?? null,
@@ -255,7 +255,7 @@ class PersistJadwalOrchestrator
 
         return [
             'status' => self::RESULT_DONE,
-            'message' => 'Berhasil melakukan insert Jadwal Parsial.',
+            'message' => 'Jadwal parsial berhasil disimpan.',
             'side_effects' => [
                 'type' => 'generate_document_sampling',
                 'no_quotation' => $data->no_quotation,
