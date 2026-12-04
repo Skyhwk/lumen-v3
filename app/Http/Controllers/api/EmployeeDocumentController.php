@@ -103,6 +103,7 @@ class EmployeeDocumentController extends Controller
                     'department' => $karyawan->department,
                 ],
                 'documents' => $this->service->listByKaryawan($karyawan->id),
+                'disipliner_documents' => $this->service->listDisiplinerByKaryawan($karyawan->id),
             ],
         ], 200);
     }
@@ -111,7 +112,7 @@ class EmployeeDocumentController extends Controller
     {
         $this->validate($request, [
             'karyawan_id' => 'required|integer',
-            'document_type' => 'nullable|string|max:50',
+            'document_type' => 'nullable|string|max:255',
         ]);
 
         if (!$request->hasFile('file')) {
