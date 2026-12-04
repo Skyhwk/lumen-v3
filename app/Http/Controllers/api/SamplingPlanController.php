@@ -34,6 +34,7 @@ use Yajra\Datatables\Datatables;
 
 class SamplingPlanController extends Controller
 {
+    use \App\Http\Controllers\Concerns\EnqueuesPersistJadwal;
 
     /*  */
     public function index(Request $request)
@@ -749,11 +750,10 @@ class SamplingPlanController extends Controller
     public function updateJadwal(Request $request)
     {
         try {
-            // ========================================================
-            // 1. SNAPSHOT BEFORE: Tarik data sebelum ada perubahan apa-apa
-            // ========================================================
-            $dataBefore = JadwalServices::getSnapshotData($request->no_quotation, $request->tanggal_lama, $request->tipe_parsial,$request->batch_id);
-            //code...
+            if (empty($request->no_quotation) || empty($request->tanggal) || empty($request->sampler) || empty($request->batch_id)) {
+                return response()->json(['message' => 'Data update jadwal tidak lengkap.', 'status' => 'error'], 422);
+            }
+
             $dataObject = (object) [
                 'no_quotation'    => $request->no_quotation,
                 'nama_perusahaan' => $request->nama_perusahaan,
@@ -789,85 +789,26 @@ class SamplingPlanController extends Controller
                 'rute_perjalanan' => $request->rute_perjalanan,
                 'keterangan_operasional' => $request->keterangan_operasional,
                 'peralatan_sampling' => $request->peralatan_sampling,
-                // 'fee_sampler_id' => $request->fee_sampler_id,
+                'notify_sales'    => $request->boolean('notify_sales'),
             ];
 
-            $type = explode('/', $request->no_quotation)[1];
-            if ($request->durasi_lama == $request->durasi) {
-                if ($type == 'QTC') {
-                    $dataObject->periode = $request->periode;
-                }
-
-                $jadwal = JadwalServices::on('updateJadwal', $dataObject)->updateJadwalSP();
-            } else {
-                if ($type == 'QTC') {
-                    $dataObject->periode = $request->periode;
-                }
-                $jadwal = JadwalServices::on('updateJadwalKategori', $dataObject)->updateJadwalSPKategori();
+            $type = explode('/', $request->no_quotation)[1] ?? '';
+            if ($type == 'QTC') {
+                $dataObject->periode = JadwalServices::normalizePeriodeFilter($request->periode);
             }
 
-            // Update order detail now handled inside JadwalServices
-            // ========================================================
-            // 2. SNAPSHOT AFTER: Tarik data setelah SP dieksekusi
-            // ========================================================
-            // Catatan: Jika ada kemungkinan no_quotation berubah, sesuaikan query ini.
-            // Jika hanya tanggal/sampler yang berubah, ini sudah aman.
-            $dataAfter = JadwalServices::getSnapshotData($request->no_quotation, $request->tanggal, $request->tipe_parsial);
-
-            JadwalServices::notifperubahan($dataBefore, $dataAfter,$request->boolean('notify_sales'));
-
-            switch ($type) {
-                case 'QT':
-                    $quotation = QuotationNonKontrak::where('no_document', $request->no_quotation)->first();
-                    $jobTaskId = JobTask::insert([
-                            'job'         => 'GenerateDocumentSampling',
-                            'status'      => 'processing',
-                            'no_document' => $quotation->no_document,
-                            'timestamp'   => Carbon::now()->format('Y-m-d H:i:s'),
-                    ]);
-                    $job = new GenerateDocumentSamplingJob('QT',$quotation->id,null,$this->karyawan);
-                    $this->dispatch($job); 
-                    break;
-
-                case 'QTC':
-                    $quotation = QuotationKontrakH::where('no_document', $request->no_quotation)->first();
-                    $jobTaskId = JobTask::insert([
-                        'job'         => 'GenerateDocumentSampling',
-                        'status'      => 'processing',
-                        'no_document' => $quotation->no_document,
-                        'timestamp'   => Carbon::now()->format('Y-m-d H:i:s'),
-                    ]);
-                    $job = new GenerateDocumentSamplingJob('QTC', $quotation->id, $request->periode, $this->karyawan);
-                    $this->dispatch($job);
-                    break;
-
-                default:
-                    Log::info('Render GenerateDocumentSamplingJob Gagal. No Quotation: ' . $request->no_quotation);
-                    break;
-            }
-
-            if ($jadwal) {
-                // Tracking is reconciled atomically inside JadwalServices.
-
-                return response()->json([
-                    'message' => 'Berhasil melakukan update Jadwal.!',
-                    'status'  => '200',
-                ], 200);
-            } else {
-                return response()->json([
-                    'message' => 'Gagal melakukan update Jadwal.!',
-                    'status'  => '400',
-                ], 400);
-            }
+            return $this->enqueuePersistJadwal(
+                \App\Services\PersistJadwalOrchestrator::ACTION_UPDATE,
+                $dataObject,
+                $request->no_quotation
+            );
         } catch (\Exception $ex) {
-            //throw $th;
             $logData = [
                 'message' => $ex->getMessage(),
                 'line' => $ex->getLine(),
-                'status'  => $ex->getCode(),
                 'status'  => '401',
             ];
-            Log::channel('sampling')->error("=== updateJadwal ===", $logData);
+            Log::channel('sampling')->error("=== updateJadwal enqueue ===", $logData);
             return response()->json([
                 'message' => $ex->getMessage(),
                 'line'    => $ex->getLine(),
@@ -879,6 +820,10 @@ class SamplingPlanController extends Controller
     public function insertParsial(Request $request)
     {
         try {
+            if (empty($request->no_quotation) || empty($request->tanggal) || empty($request->kategori) || empty($request->sampler)) {
+                return response()->json(['message' => 'Data jadwal parsial tidak lengkap.', 'status' => 'error'], 422);
+            }
+
             $dataObject = (object) [
                 'id'              => $request->id,
                 'id_sampling'     => $request->id_sampling,
@@ -912,69 +857,25 @@ class SamplingPlanController extends Controller
                 'rute_perjalanan' => $request->rute_perjalanan,
                 'keterangan_operasional' => $request->keterangan_operasional,
                 'peralatan_sampling' => $request->peralatan_sampling,
-                // 'fee_sampler_id' => $request->fee_sampler_id,
             ];
 
-            $type = explode('/', $request->no_quotation)[1];
+            $type = explode('/', $request->no_quotation)[1] ?? '';
             if ($type == 'QTC') {
-                $dataObject->periode = $request->periode;
-                $jadwal              = JadwalServices::on('insertParsialKontrak', $dataObject)->insertParsialKontrak();
-            } else {
-                $jadwal = JadwalServices::on('insertParsial', $dataObject)->insertParsial();
+                $dataObject->periode = JadwalServices::normalizePeriodeFilter($request->periode);
             }
 
-            // Update order detail now handled inside JadwalServices
-           
-            switch ($type) {
-                case 'QT':
-                    $quotation = QuotationNonKontrak::where('no_document', $request->no_quotation)->first();
-                    $jobTaskId = JobTask::insert([
-                            'job'         => 'GenerateDocumentSampling',
-                            'status'      => 'processing',
-                            'no_document' => $quotation->no_document,
-                            'timestamp'   => Carbon::now()->format('Y-m-d H:i:s'),
-                    ]);
-                    $job = new GenerateDocumentSamplingJob('QT',$quotation->id,null,$this->karyawan);
-                    $this->dispatch($job);                              
-                    break;
-
-                case 'QTC':
-                    $quotation = QuotationKontrakH::where('no_document', $request->no_quotation)->first();
-                    $jobTaskId = JobTask::insert([
-                        'job'         => 'GenerateDocumentSampling',
-                        'status'      => 'processing',
-                        'no_document' => $quotation->no_document,
-                        'timestamp'   => Carbon::now()->format('Y-m-d H:i:s'),
-                    ]);
-                    $job = new GenerateDocumentSamplingJob('QTC', $quotation->id, $request->periode, $this->karyawan);
-                    $this->dispatch($job);
-                    break;
-
-                default:
-                    Log::info('Render GenerateDocumentSamplingJob Gagal. No Quotation: ' . $request->no_quotation);
-                    break;
-            }
-
-
-            if ($jadwal) {
-                return response()->json([
-                    'message' => 'Berhasil melakukan insert Jadwal Parsial.!',
-                    'status'  => '200',
-                ], 200);
-            } else {
-                return response()->json([
-                    'message' => 'Gagal melakukan insert Jadwal Parsial.!',
-                    'status'  => '400',
-                ], 400);
-            }
+            return $this->enqueuePersistJadwal(
+                \App\Services\PersistJadwalOrchestrator::ACTION_INSERT_PARSIAL,
+                $dataObject,
+                $request->no_quotation
+            );
         } catch (\Exception $e) {
             $logData = [
                 'message' => $e->getMessage(),
                 'line' => $e->getLine(),
-                'status'  => $e->getCode(),
                 'status'  => '401',
             ];
-            Log::channel('sampling')->error("=== insertParsial ===", $logData);
+            Log::channel('sampling')->error("=== insertParsial enqueue ===", $logData);
             return response()->json([
                 'message' => $e->getMessage(),
                 'status'  => '401',
