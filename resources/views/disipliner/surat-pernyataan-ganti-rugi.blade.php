@@ -122,19 +122,22 @@
         <td class="field-sep">:</td>
         <td>{{ $nomorSuratTeguran }}</td>
     </tr>
-    @elseif(!empty($showNomorSuratPeringatan))
+    @endif
+    @if(!empty($showNomorSuratPeringatan))
     <tr>
         <td class="field-label">Nomor Surat Peringatan</td>
         <td class="field-sep">:</td>
         <td>{{ $nomorSuratPeringatan }}</td>
     </tr>
-    @elseif(!empty($showCaseCode))
+    @endif
+    @if(!empty($showCaseCode))
     <tr>
         <td class="field-label">Case Code</td>
         <td class="field-sep">:</td>
         <td>{{ $caseCode }}</td>
     </tr>
-    @elseif(!empty($showNomorBak))
+    @endif
+    @if(!empty($showNomorBak))
     <tr>
         <td class="field-label">Nomor Berita Acara Kejadian (BAK)</td>
         <td class="field-sep">:</td>

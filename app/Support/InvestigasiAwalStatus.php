@@ -14,6 +14,8 @@ final class InvestigasiAwalStatus
 
     public const CANCELLED = 'cancelled';
 
+    public const VOID = 'void';
+
     /** @return list<string> */
     public static function workflowValues(): array
     {

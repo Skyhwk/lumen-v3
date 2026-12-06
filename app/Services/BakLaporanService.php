@@ -287,7 +287,9 @@ final class BakLaporanService
 
         $normalized = $statuses
             ->map(static fn ($s) => strtolower(trim((string) $s)))
-            ->filter(static fn ($s) => $s !== '' && $s !== InvestigasiAwalStatus::CANCELLED);
+            ->filter(static fn ($s) => $s !== ''
+                && $s !== InvestigasiAwalStatus::CANCELLED
+                && $s !== InvestigasiAwalStatus::VOID);
 
         if ($normalized->isEmpty()) {
             return BeritaAcaraKejadianDisipliner::PROSES_MENUNGGU_DIPROSES;
@@ -303,8 +305,16 @@ final class BakLaporanService
     private static function wrapInvestigasiLinkExists($sub, string $bakAlias): void
     {
         if (Schema::hasTable('bak_investigasi_berita_acara')) {
-            $sub->from('bak_investigasi_berita_acara as inv_ba_link')
-                ->whereColumn('inv_ba_link.berita_acara_id', "{$bakAlias}.id");
+            $sub->from('bak_investigasi_berita_acara as inv_ba_link');
+            if (Schema::hasTable('bak_investigasi')) {
+                $sub->join('bak_investigasi as inv_hdr', 'inv_hdr.id', '=', 'inv_ba_link.bak_investigasi_id')
+                    ->where('inv_hdr.is_active', true)
+                    ->whereNotIn('inv_hdr.status', [
+                        InvestigasiAwalStatus::CANCELLED,
+                        InvestigasiAwalStatus::VOID,
+                    ]);
+            }
+            $sub->whereColumn('inv_ba_link.berita_acara_id', "{$bakAlias}.id");
             return;
         }
 

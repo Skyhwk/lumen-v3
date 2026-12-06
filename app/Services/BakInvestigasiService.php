@@ -17,6 +17,8 @@ final class BakInvestigasiService
 
     public const JENIS_SP = 'sp';
 
+    public const JENIS_GR = 'gr';
+
     /**
      * Case Code: tepat 9 karakter HEX (0-9, A-F), unik di bak_investigasi.no_document.
      */
@@ -177,9 +179,16 @@ final class BakInvestigasiService
             'sanksi_st_detail',
             'sanksi_surat_teguran_id',
             'sanksi_surat_teguran_ids',
+            'sanksi_st_karyawan_ids',
             'sanksi_sp_detail',
             'sanksi_surat_peringatan_id',
             'sanksi_surat_peringatan_ids',
+            'sanksi_sp_karyawan_ids',
+            'sanksi_gr_karyawan_ids',
+            'sanksi_gr_st_karyawan_ids',
+            'sanksi_gr_sp_karyawan_ids',
+            'sanksi_gr_harga_dasar_barang',
+            'sanksi_gr_persentase',
             'sanksi_ganti_rugi_detail',
             'sanksi_lainnya_detail',
             'catatan_tambahan',
@@ -382,14 +391,29 @@ final class BakInvestigasiService
         $sanksiGantiRugi = $withSanksi && self::inputBool($g1, 'sanksi_ganti_rugi');
         $sanksiLainnya = $withSanksi && self::inputBool($g1, 'sanksi_lainnya');
 
-        $stIds = $sanksiSt
-            ? self::normalizeSuratIds($g1['sanksi_surat_teguran_ids'] ?? null, $g1['sanksi_surat_teguran_id'] ?? null)
+        $stKaryawanIds = $sanksiSt
+            ? self::normalizeSuratIds($g1['sanksi_st_karyawan_ids'] ?? null)
             : [];
-        $spIds = $sanksiSp
-            ? self::normalizeSuratIds($g1['sanksi_surat_peringatan_ids'] ?? null, $g1['sanksi_surat_peringatan_id'] ?? null)
+        $spKaryawanIds = $sanksiSp
+            ? self::normalizeSuratIds($g1['sanksi_sp_karyawan_ids'] ?? null)
             : [];
-
-        self::syncSuratSanksiLinks($investigasiId, $stIds, $spIds);
+        $grStKaryawanIds = $sanksiGantiRugi
+            ? array_values(array_intersect(
+                self::normalizeSuratIds($g1['sanksi_gr_st_karyawan_ids'] ?? null),
+                $stKaryawanIds
+            ))
+            : [];
+        $grSpKaryawanIds = $sanksiGantiRugi
+            ? array_values(array_intersect(
+                self::normalizeSuratIds($g1['sanksi_gr_sp_karyawan_ids'] ?? null),
+                $spKaryawanIds
+            ))
+            : [];
+        $grKaryawanIds = $sanksiGantiRugi
+            ? array_values(array_unique(array_merge($grStKaryawanIds, $grSpKaryawanIds)))
+            : [];
+        $grHarga = $sanksiGantiRugi ? self::parseMoneyValue($g1['sanksi_gr_harga_dasar_barang'] ?? null) : null;
+        $grPersen = $sanksiGantiRugi ? self::parsePercentValue($g1['sanksi_gr_persentase'] ?? null) : null;
 
         $cleanText = static function ($value): ?string {
             $trimmed = trim((string) ($value ?? ''));
@@ -397,30 +421,48 @@ final class BakInvestigasiService
             return $trimmed !== '' ? $trimmed : null;
         };
 
+        $update = [
+            'status_case' => $statusCase,
+            'rekomendasi_alur' => $legacy['rekomendasi_alur'],
+            'keputusan_sanksi' => $legacy['keputusan_sanksi'],
+            'tindak_lanjut_awal' => $legacy['tindak_lanjut_awal'],
+            'sanksi_st' => $sanksiSt,
+            'sanksi_sp' => $sanksiSp,
+            'sanksi_ganti_rugi' => $sanksiGantiRugi,
+            'sanksi_lainnya' => $sanksiLainnya,
+            'sanksi_st_detail' => $sanksiSt ? $cleanText($g1['sanksi_st_detail'] ?? null) : null,
+            'sanksi_sp_detail' => $sanksiSp ? $cleanText($g1['sanksi_sp_detail'] ?? null) : null,
+            'sanksi_ganti_rugi_detail' => $sanksiGantiRugi ? $cleanText($g1['sanksi_ganti_rugi_detail'] ?? null) : null,
+            'sanksi_lainnya_detail' => $sanksiLainnya ? $cleanText($g1['sanksi_lainnya_detail'] ?? null) : null,
+            'catatan_tambahan' => $cleanText($g1['catatan_tambahan'] ?? null),
+            'updated_at' => Carbon::now(),
+        ];
+
+        if (Schema::hasColumn('bak_investigasi', 'sanksi_st_karyawan_ids')) {
+            $update['sanksi_st_karyawan_ids'] = $stKaryawanIds === [] ? null : json_encode($stKaryawanIds);
+        }
+        if (Schema::hasColumn('bak_investigasi', 'sanksi_sp_karyawan_ids')) {
+            $update['sanksi_sp_karyawan_ids'] = $spKaryawanIds === [] ? null : json_encode($spKaryawanIds);
+        }
+        if (Schema::hasColumn('bak_investigasi', 'sanksi_gr_karyawan_ids')) {
+            $update['sanksi_gr_karyawan_ids'] = $grKaryawanIds === [] ? null : json_encode($grKaryawanIds);
+        }
+        if (Schema::hasColumn('bak_investigasi', 'sanksi_gr_st_karyawan_ids')) {
+            $update['sanksi_gr_st_karyawan_ids'] = $grStKaryawanIds === [] ? null : json_encode($grStKaryawanIds);
+        }
+        if (Schema::hasColumn('bak_investigasi', 'sanksi_gr_sp_karyawan_ids')) {
+            $update['sanksi_gr_sp_karyawan_ids'] = $grSpKaryawanIds === [] ? null : json_encode($grSpKaryawanIds);
+        }
+        if (Schema::hasColumn('bak_investigasi', 'sanksi_gr_harga_dasar_barang')) {
+            $update['sanksi_gr_harga_dasar_barang'] = $grHarga;
+        }
+        if (Schema::hasColumn('bak_investigasi', 'sanksi_gr_persentase')) {
+            $update['sanksi_gr_persentase'] = $grPersen;
+        }
+
         DB::table('bak_investigasi')
             ->where('id', $investigasiId)
-            ->update([
-                'status_case' => $statusCase,
-                'rekomendasi_alur' => $legacy['rekomendasi_alur'],
-                'keputusan_sanksi' => $legacy['keputusan_sanksi'],
-                'tindak_lanjut_awal' => $legacy['tindak_lanjut_awal'],
-                'sanksi_st' => $sanksiSt,
-                'sanksi_sp' => $sanksiSp,
-                'sanksi_ganti_rugi' => $sanksiGantiRugi,
-                'sanksi_lainnya' => $sanksiLainnya,
-                'sanksi_surat_teguran_id' => $stIds[0] ?? null,
-                'sanksi_surat_peringatan_id' => $spIds[0] ?? null,
-                'sanksi_st_detail' => $sanksiSt && $stIds !== []
-                    ? self::resolveSuratTeguranNomorList($stIds, $cleanText($g1['sanksi_st_detail'] ?? null))
-                    : ($sanksiSt ? $cleanText($g1['sanksi_st_detail'] ?? null) : null),
-                'sanksi_sp_detail' => $sanksiSp && $spIds !== []
-                    ? self::resolveSuratPeringatanLabelList($spIds, $cleanText($g1['sanksi_sp_detail'] ?? null))
-                    : ($sanksiSp ? $cleanText($g1['sanksi_sp_detail'] ?? null) : null),
-                'sanksi_ganti_rugi_detail' => $sanksiGantiRugi ? $cleanText($g1['sanksi_ganti_rugi_detail'] ?? null) : null,
-                'sanksi_lainnya_detail' => $sanksiLainnya ? $cleanText($g1['sanksi_lainnya_detail'] ?? null) : null,
-                'catatan_tambahan' => $cleanText($g1['catatan_tambahan'] ?? null),
-                'updated_at' => Carbon::now(),
-            ]);
+            ->update($update);
     }
 
     /**
@@ -444,37 +486,52 @@ final class BakInvestigasiService
                 return 'Pilih minimal satu jenis sanksi.';
             }
 
-            if ($sanksiSt) {
-                $stIds = self::normalizeSuratIds(
-                    $g1['sanksi_surat_teguran_ids'] ?? null,
-                    $g1['sanksi_surat_teguran_id'] ?? null
-                );
-                if ($stIds !== [] && !self::allSuratTeguranExist($stIds)) {
-                    return 'Satu atau lebih surat teguran tidak ditemukan atau tidak aktif.';
-                }
-                $usedSt = self::usedSuratIds(self::JENIS_ST, $investigasiId);
-                $conflictSt = array_values(array_intersect($stIds, $usedSt));
-                if ($conflictSt !== []) {
-                    $label = self::resolveSuratTeguranNomorList($conflictSt, null);
+            $pihakIds = $investigasiId > 0 ? self::pihakKaryawanIds($investigasiId) : [];
 
-                    return 'Surat teguran sudah digunakan di investigasi lain' . ($label ? ': ' . $label : '.');
+            if ($sanksiSt) {
+                $stKaryawanIds = self::normalizeSuratIds($g1['sanksi_st_karyawan_ids'] ?? null);
+                if ($stKaryawanIds === []) {
+                    return 'Pilih minimal satu nama pihak untuk Surat Teguran.';
+                }
+                if ($pihakIds !== [] && array_diff($stKaryawanIds, $pihakIds) !== []) {
+                    return 'Nama Surat Teguran harus dipilih dari pihak yang terlibat.';
                 }
             }
 
             if ($sanksiSp) {
-                $spIds = self::normalizeSuratIds(
-                    $g1['sanksi_surat_peringatan_ids'] ?? null,
-                    $g1['sanksi_surat_peringatan_id'] ?? null
-                );
-                if ($spIds !== [] && !self::allSuratPeringatanExist($spIds)) {
-                    return 'Satu atau lebih surat peringatan tidak ditemukan atau tidak aktif.';
+                $spKaryawanIds = self::normalizeSuratIds($g1['sanksi_sp_karyawan_ids'] ?? null);
+                if ($spKaryawanIds === []) {
+                    return 'Pilih minimal satu nama pihak untuk Surat Peringatan.';
                 }
-                $usedSp = self::usedSuratIds(self::JENIS_SP, $investigasiId);
-                $conflictSp = array_values(array_intersect($spIds, $usedSp));
-                if ($conflictSp !== []) {
-                    $label = self::resolveSuratPeringatanLabelList($conflictSp, null);
+                if ($pihakIds !== [] && array_diff($spKaryawanIds, $pihakIds) !== []) {
+                    return 'Nama Surat Peringatan harus dipilih dari pihak yang terlibat.';
+                }
+            }
 
-                    return 'Surat peringatan sudah digunakan di investigasi lain' . ($label ? ': ' . $label : '.');
+            if ($sanksiGantiRugi) {
+                if (!$sanksiSt && !$sanksiSp) {
+                    return 'Ganti rugi dipilih dari nama yang sudah kena Surat Teguran atau Surat Peringatan.';
+                }
+                $stKaryawanIds = $sanksiSt ? self::normalizeSuratIds($g1['sanksi_st_karyawan_ids'] ?? null) : [];
+                $spKaryawanIds = $sanksiSp ? self::normalizeSuratIds($g1['sanksi_sp_karyawan_ids'] ?? null) : [];
+                $grStKaryawanIds = array_values(array_intersect(
+                    self::normalizeSuratIds($g1['sanksi_gr_st_karyawan_ids'] ?? null),
+                    $stKaryawanIds
+                ));
+                $grSpKaryawanIds = array_values(array_intersect(
+                    self::normalizeSuratIds($g1['sanksi_gr_sp_karyawan_ids'] ?? null),
+                    $spKaryawanIds
+                ));
+                if ($grStKaryawanIds === [] && $grSpKaryawanIds === []) {
+                    return 'Pilih nama dari ST atau SP yang dikenai ganti rugi.';
+                }
+                $harga = self::parseMoneyValue($g1['sanksi_gr_harga_dasar_barang'] ?? null);
+                $persen = self::parsePercentValue($g1['sanksi_gr_persentase'] ?? null);
+                if ($harga === null || $harga <= 0) {
+                    return 'Harga dasar barang wajib diisi.';
+                }
+                if ($persen === null || $persen <= 0) {
+                    return 'Persentase ganti rugi wajib diisi.';
                 }
             }
         }
@@ -669,6 +726,7 @@ final class BakInvestigasiService
                 'tec' => ['on' => self::inputBoolValue($get('penyebab_tec')), 'note' => $get('penyebab_tec_keterangan')],
                 'ext' => ['on' => self::inputBoolValue($get('penyebab_ext')), 'note' => $get('penyebab_ext_keterangan')],
                 'lainnya' => ['on' => self::inputBoolValue($get('penyebab_lainnya')), 'note' => $get('penyebab_lainnya_keterangan')],
+                'catatan_khusus' => $get('penyebab_catatan_khusus'),
             ],
             'dampak' => [
                 'fin' => ['on' => self::inputBoolValue($get('dampak_fin')), 'aset' => self::inputBoolValue($get('dampak_fin_aset'))],
@@ -689,6 +747,182 @@ final class BakInvestigasiService
     /**
      * @param  array<string, mixed>  $input
      */
+    public static function g1Flag(array $g1, string $key): bool
+    {
+        return self::inputBool($g1, $key);
+    }
+
+    public static function parseMoneyValue($value): ?float
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (is_int($value) || is_float($value)) {
+            $num = (float) $value;
+
+            return $num > 0 ? $num : null;
+        }
+        $digits = preg_replace('/[^\d]/', '', (string) $value);
+        if ($digits === null || $digits === '') {
+            return null;
+        }
+        $num = (float) $digits;
+
+        return $num > 0 ? $num : null;
+    }
+
+    public static function parsePercentValue($value): ?float
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (is_int($value) || is_float($value)) {
+            $num = (float) $value;
+
+            return $num > 0 ? $num : null;
+        }
+        $num = (float) str_replace(',', '.', preg_replace('/[^\d,.\-]/', '', (string) $value) ?? '');
+
+        return $num > 0 ? $num : null;
+    }
+
+    /**
+     * @return list<int>
+     */
+    public static function pihakKaryawanIds(int $investigasiId): array
+    {
+        if ($investigasiId <= 0 || !Schema::hasTable('bak_investigasi_pihak')) {
+            return [];
+        }
+
+        return DB::table('bak_investigasi_pihak')
+            ->where('bak_investigasi_id', $investigasiId)
+            ->whereNotNull('id_karyawan')
+            ->orderBy('urutan')
+            ->pluck('id_karyawan')
+            ->map(static fn ($id) => (int) $id)
+            ->filter(static fn ($id) => $id > 0)
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @param  object|array<string, mixed>  $row
+     * @return list<int>
+     */
+    public static function resolveSanksiKaryawanIds($row, string $jenis): array
+    {
+        $arr = is_array($row) ? $row : (array) $row;
+        if ($jenis === self::JENIS_GR) {
+            $ids = array_values(array_unique(array_merge(
+                self::normalizeSuratIds($arr['sanksi_gr_st_karyawan_ids'] ?? null),
+                self::normalizeSuratIds($arr['sanksi_gr_sp_karyawan_ids'] ?? null),
+                self::normalizeSuratIds($arr['sanksi_gr_karyawan_ids'] ?? null)
+            )));
+            if ($ids !== []) {
+                return $ids;
+            }
+        } else {
+            $col = $jenis === self::JENIS_SP ? 'sanksi_sp_karyawan_ids' : 'sanksi_st_karyawan_ids';
+            $ids = self::normalizeSuratIds($arr[$col] ?? null);
+            if ($ids !== []) {
+                return $ids;
+            }
+        }
+
+        $investigasiId = (int) ($arr['id'] ?? 0);
+        if ($investigasiId <= 0) {
+            return [];
+        }
+
+        return self::karyawanIdsFromLinkedLetters($investigasiId, $jenis);
+    }
+
+    /**
+     * @return list<int>
+     */
+    public static function karyawanIdsFromLinkedLetters(int $investigasiId, string $jenis): array
+    {
+        if ($jenis === self::JENIS_GR) {
+            if ($investigasiId <= 0 || !Schema::hasTable('surat_pernyataan_ganti_rugi_disipliner')) {
+                return [];
+            }
+
+            return DB::table('surat_pernyataan_ganti_rugi_disipliner')
+                ->where('bak_investigasi_id', $investigasiId)
+                ->where('is_active', true)
+                ->where('status', '!=', 'void')
+                ->pluck('karyawan_id')
+                ->map(static fn ($id) => (int) $id)
+                ->filter(static fn ($id) => $id > 0)
+                ->unique()
+                ->values()
+                ->all();
+        }
+
+        $letterIds = self::getLinkedSuratIds($investigasiId, $jenis);
+        if ($letterIds === []) {
+            return [];
+        }
+
+        if ($jenis === self::JENIS_SP && Schema::hasTable('surat_peringatan_disipliner')) {
+            return DB::table('surat_peringatan_disipliner')
+                ->whereIn('id', $letterIds)
+                ->pluck('karyawan_id')
+                ->map(static fn ($id) => (int) $id)
+                ->filter(static fn ($id) => $id > 0)
+                ->unique()
+                ->values()
+                ->all();
+        }
+
+        if ($jenis === self::JENIS_ST && Schema::hasTable('surat_teguran_disipliner')) {
+            return DB::table('surat_teguran_disipliner')
+                ->whereIn('id', $letterIds)
+                ->pluck('karyawan_id')
+                ->map(static fn ($id) => (int) $id)
+                ->filter(static fn ($id) => $id > 0)
+                ->unique()
+                ->values()
+                ->all();
+        }
+
+        return [];
+    }
+
+    /**
+     * Rekonstruksi payload G.1 dari baris investigasi (untuk rilis).
+     *
+     * @return array<string, mixed>
+     */
+    public static function g1FromRow(object $row): array
+    {
+        $id = (int) ($row->id ?? 0);
+
+        return [
+            'status_case' => $row->status_case ?? null,
+            'sanksi_st' => !empty($row->sanksi_st) ? 1 : 0,
+            'sanksi_sp' => !empty($row->sanksi_sp) ? 1 : 0,
+            'sanksi_ganti_rugi' => !empty($row->sanksi_ganti_rugi) ? 1 : 0,
+            'sanksi_lainnya' => !empty($row->sanksi_lainnya) ? 1 : 0,
+            'sanksi_st_karyawan_ids' => self::resolveSanksiKaryawanIds($row, self::JENIS_ST),
+            'sanksi_sp_karyawan_ids' => self::resolveSanksiKaryawanIds($row, self::JENIS_SP),
+            'sanksi_gr_karyawan_ids' => self::resolveSanksiKaryawanIds($row, self::JENIS_GR),
+            'sanksi_gr_st_karyawan_ids' => self::normalizeSuratIds($row->sanksi_gr_st_karyawan_ids ?? null),
+            'sanksi_gr_sp_karyawan_ids' => self::normalizeSuratIds($row->sanksi_gr_sp_karyawan_ids ?? null),
+            'sanksi_gr_harga_dasar_barang' => $row->sanksi_gr_harga_dasar_barang ?? null,
+            'sanksi_gr_persentase' => $row->sanksi_gr_persentase ?? null,
+            'sanksi_st_detail' => $row->sanksi_st_detail ?? null,
+            'sanksi_sp_detail' => $row->sanksi_sp_detail ?? null,
+            'sanksi_ganti_rugi_detail' => $row->sanksi_ganti_rugi_detail ?? null,
+            'sanksi_lainnya_detail' => $row->sanksi_lainnya_detail ?? null,
+            'catatan_tambahan' => $row->catatan_tambahan ?? null,
+            'sanksi_surat_teguran_ids' => self::getLinkedSuratIds($id, self::JENIS_ST, $row),
+            'sanksi_surat_peringatan_ids' => self::getLinkedSuratIds($id, self::JENIS_SP, $row),
+        ];
+    }
+
     private static function inputBool(array $input, string $key): bool
     {
         return self::inputBoolValue($input[$key] ?? false);
