@@ -453,7 +453,7 @@ class AtsHiredCandidatesController extends Controller
     }
 
     /**
-     * Simpan snapshot Step Payroll saat tombol Lanjut (riwayat append-only).
+     * Validasi Step Payroll saat tombol Lanjut. Nama endpoint dipertahankan untuk klien lama.
      */
     public function savePayrollStepLog(Request $request)
     {
@@ -461,14 +461,6 @@ class AtsHiredCandidatesController extends Controller
             'id' => 'required|integer',
             'payroll' => 'required|array',
         ]);
-
-        $service = app(HiredLogService::class);
-        if (!$service->tableReady()) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Tabel hired_log belum tersedia. Jalankan migrasi database terlebih dahulu.',
-            ], 500);
-        }
 
         $payrollSettingsError = $this->validatePayrollSettings($request);
         if ($payrollSettingsError !== null) {
@@ -492,24 +484,10 @@ class AtsHiredCandidatesController extends Controller
             ], 409);
         }
 
-        $rawPayroll = $service->normalizePayrollPayload(data_get($request, 'payroll', []));
-        $log = $service->record(
-            (int) $recruitment->id,
-            HiredLog::ACTION_PAYROLL_STEP_SAVE,
-            $rawPayroll,
-            $this->karyawan
-        );
-
-        if (!$log) {
-            return response()->json(['status' => false, 'message' => 'Gagal menyimpan hired log.'], 500);
-        }
-
-        // Pengirim sudah memegang isian; kembalikan snapshot utuh untuk verifikasi match.
         return response()->json([
             'status' => true,
-            'message' => 'Snapshot Step Payroll berhasil disimpan.',
-            'data' => $service->presentLog($log, true),
-        ], 201);
+            'message' => 'Isian Step Payroll valid.',
+        ], 200);
     }
 
     /**
@@ -1127,7 +1105,7 @@ class AtsHiredCandidatesController extends Controller
         $karyawan->save();
 
         // Snapshot migrasi di transaksi yang sama, sebelum transform ke tabel payroll tujuan.
-        app(HiredLogService::class)->record(
+        $hiredLog = app(HiredLogService::class)->record(
             (int) $recruitment->id,
             HiredLog::ACTION_MIGRATE,
             data_get($request, 'payroll', []),
@@ -1135,6 +1113,9 @@ class AtsHiredCandidatesController extends Controller
             (int) $karyawan->id,
             $timestamp
         );
+        if (!$hiredLog) {
+            throw new Exception('Gagal menyimpan snapshot Step Payroll. Pastikan tabel hired_log tersedia.');
+        }
 
         $nikKaryawan = $karyawan->nik_karyawan;
         $namaKaryawan = $karyawan->nama_lengkap;
