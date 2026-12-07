@@ -356,11 +356,12 @@ final class MaternityLeavePayrollService
                 );
 
                 $statusKaryawan = (string) ($row->status_karyawan ?? '');
-                $isExemptFromDailyAbsence = in_array($statusKaryawan, ['Permanent', 'Contract', 'Special'], true);
+                $isExemptFromDailyAbsence = in_array($statusKaryawan, ['Permanent', 'Contract', 'Special'], true)
+                    || !empty($row->training_attendance_exempt);
                 $masukKerja = (float) ($row->masuk_kerja ?? 0);
 
                 if ($isExemptFromDailyAbsence) {
-                    // Permanent/Contract/Special: prorata tepat sesuai hari kerja cuti sebelum tanggal kembali
+                    // Karyawan bebas potongan absen harian tetap mengikuti prorata cuti melahirkan.
                     $prorataTidakHadir = $leaveWorkDaysBeforeReturn;
                     if ($masukKerja <= 0) {
                         $row->tidak_hadir = $prorataTidakHadir;
