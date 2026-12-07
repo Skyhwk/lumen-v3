@@ -74,18 +74,10 @@ class PenyesuaianGajiFinanceController extends Controller
             return response()->json(['success' => false, 'message' => 'Permohonan tidak dapat disetujui pada status ini'], 400);
         }
 
-        $adjustmentGaji = $this->parseAmount(
-            $request->adjustment_gaji_pokok ?? $record->adjustment_gaji_pokok
-        );
-        $adjustmentTunjangan = $this->parseAmount(
-            $request->adjustment_tunjangan ?? $record->adjustment_tunjangan
-        );
-        if ($adjustmentGaji <= 0 && $adjustmentTunjangan <= 0) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Minimal salah satu penyesuaian gaji pokok atau tunjangan harus diisi',
-            ], 400);
-        }
+        $previousGaji = $record->hrd_final_adjustment_gaji_pokok ?? $record->adjustment_gaji_pokok;
+        $previousTunjangan = $record->hrd_final_adjustment_tunjangan ?? $record->adjustment_tunjangan;
+        $adjustmentGaji = $this->resolveIncomingAmount($request, 'adjustment_gaji_pokok', $previousGaji);
+        $adjustmentTunjangan = $this->resolveIncomingAmount($request, 'adjustment_tunjangan', $previousTunjangan);
 
         DB::connection('mysql')->beginTransaction();
         try {
@@ -105,8 +97,9 @@ class PenyesuaianGajiFinanceController extends Controller
             $currentGaji = (float) $record->current_gaji_pokok;
             $currentTunjangan = (float) $record->current_tunjangan_kerja;
 
-            $record->adjustment_gaji_pokok = $adjustmentGaji > 0 ? $adjustmentGaji : null;
-            $record->adjustment_tunjangan = $adjustmentTunjangan > 0 ? $adjustmentTunjangan : null;
+            // Simpan 0 eksplisit (bukan null) agar riwayat tahap membedakan "tanpa kenaikan"
+            $record->adjustment_gaji_pokok = $adjustmentGaji;
+            $record->adjustment_tunjangan = $adjustmentTunjangan;
             $record->requested_gaji_pokok = $currentGaji + max(0, $adjustmentGaji);
             $record->requested_tunjangan_kerja = $currentTunjangan + max(0, $adjustmentTunjangan);
 
@@ -228,23 +221,20 @@ class PenyesuaianGajiFinanceController extends Controller
 
             SalaryAdjustmentEvaluationService::ensureHrdFinalSnapshot($record);
 
-            $adjustmentGaji = $this->parseAmount(
-                $request->adjustment_gaji_pokok ?? $record->adjustment_gaji_pokok
-            );
-            $adjustmentTunjangan = $this->parseAmount(
-                $request->adjustment_tunjangan ?? $record->adjustment_tunjangan
-            );
+            $previousGaji = $record->hrd_final_adjustment_gaji_pokok ?? $record->adjustment_gaji_pokok;
+            $previousTunjangan = $record->hrd_final_adjustment_tunjangan ?? $record->adjustment_tunjangan;
+            $adjustmentGaji = $this->resolveIncomingAmount($request, 'adjustment_gaji_pokok', $previousGaji);
+            $adjustmentTunjangan = $this->resolveIncomingAmount($request, 'adjustment_tunjangan', $previousTunjangan);
             $financeNotes = trim((string) ($request->finance_final_adjustment_notes ?? ''));
 
             $currentGaji = (float) $record->current_gaji_pokok;
             $currentTunjangan = (float) $record->current_tunjangan_kerja;
 
-            if ($adjustmentGaji > 0 || $adjustmentTunjangan > 0) {
-                $record->adjustment_gaji_pokok = $adjustmentGaji > 0 ? $adjustmentGaji : null;
-                $record->adjustment_tunjangan = $adjustmentTunjangan > 0 ? $adjustmentTunjangan : null;
-                $record->requested_gaji_pokok = $currentGaji + max(0, $adjustmentGaji);
-                $record->requested_tunjangan_kerja = $currentTunjangan + max(0, $adjustmentTunjangan);
-            }
+            // Simpan 0 eksplisit (bukan null), termasuk saat Finance kembalikan ke HRD
+            $record->adjustment_gaji_pokok = $adjustmentGaji;
+            $record->adjustment_tunjangan = $adjustmentTunjangan;
+            $record->requested_gaji_pokok = $currentGaji + max(0, $adjustmentGaji);
+            $record->requested_tunjangan_kerja = $currentTunjangan + max(0, $adjustmentTunjangan);
             if ($financeNotes !== '') {
                 $record->finance_final_adjustment_notes = $financeNotes;
             }
@@ -360,7 +350,7 @@ class PenyesuaianGajiFinanceController extends Controller
 
                 return SalaryAdjustmentWorkflowService::statusLabel($row->status);
             })
-            ->addColumn('can_review', fn ($row) => $row->status === SalaryAdjustmentWorkflowService::STATUS_FINANCE_REVIEW)
+            ->addColumn('can_review', fn($row) => $row->status === SalaryAdjustmentWorkflowService::STATUS_FINANCE_REVIEW)
             ->filterColumn('no_document', function ($query, $keyword) {
                 $query->where('sar.no_document', 'like', "%{$keyword}%");
             })
@@ -431,6 +421,24 @@ class PenyesuaianGajiFinanceController extends Controller
                 });
             })
             ->make(true);
+    }
+
+    /**
+     * Kolom kosong / tidak dikirim → pakai fallback tahap sebelumnya.
+     * Angka 0 yang dikirim eksplisit tetap 0.
+     */
+    private function resolveIncomingAmount(Request $request, string $key, $fallback): float
+    {
+        if (!$request->exists($key)) {
+            return $this->parseAmount($fallback);
+        }
+
+        $value = $request->input($key);
+        if ($value === null || $value === '') {
+            return $this->parseAmount($fallback);
+        }
+
+        return $this->parseAmount($value);
     }
 
     private function parseAmount($value): float
