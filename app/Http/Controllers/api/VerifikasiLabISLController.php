@@ -434,7 +434,9 @@ class VerifikasiLabISLController extends Controller
 
             DB::commit();
 
-            $kodeService->dispatchRecordForSample($no_sampel, null, 'verifikasi_lab_submit');
+            $user = $request->attributes->get('user');
+            $scannedBy = $user->karyawan->nama_lengkap ?? $user->email ?? null;
+            $kodeService->dispatchRecordForSample($no_sampel, null, 'verifikasi_lab_submit', $scannedBy);
 
             return response()->json(['message' => 'Data berhasil disimpan dengan no sample ' . $request->no_sampel, 'status' => '201'], 201);
         } catch (ValidationException $th) {

@@ -38,7 +38,7 @@ class KodeAnalisaService
      * Dispatch job pembentukan data (foreach parameter/botol di dalam job).
      * Nomor urut dialokasi di job agar request bersamaan tidak tabrakan.
      */
-    public function dispatchRecordForSample(string $noSampel, $tanggalScanned = null, string $source = 'scan_or_submit'): void
+    public function dispatchRecordForSample(string $noSampel, $tanggalScanned = null, string $source = 'scan_or_submit', ?string $scannedBy = null): void
     {
         $tanggal = Carbon::parse($tanggalScanned ?: 'now', 'Asia/Jakarta')
             ->timezone('Asia/Jakarta')
@@ -52,7 +52,7 @@ class KodeAnalisaService
         ]);
 
         app(Dispatcher::class)->dispatch(
-            new RecordKodeAnalisaJob($noSampel, $tanggal, $source)
+            new RecordKodeAnalisaJob($noSampel, $tanggal, $source, $scannedBy)
         );
     }
 
@@ -64,7 +64,7 @@ class KodeAnalisaService
      *
      * @return \Illuminate\Support\Collection|DataKodeAnalisa[]
      */
-    public function recordForSample(string $noSampel, $tanggalScanned = null)
+    public function recordForSample(string $noSampel, $tanggalScanned = null, ?string $scannedBy = null)
     {
         $tanggal = Carbon::parse($tanggalScanned ?: 'now', 'Asia/Jakarta')
             ->timezone('Asia/Jakarta')
@@ -75,7 +75,7 @@ class KodeAnalisaService
         $this->acquireLock($dayLock);
 
         try {
-            return DB::transaction(function () use ($noSampel, $tanggal) {
+            return DB::transaction(function () use ($noSampel, $tanggal, $scannedBy) {
                 $order = OrderDetail::where('no_sampel', $noSampel)
                     ->where('is_active', true)
                     ->lockForUpdate()
@@ -122,6 +122,7 @@ class KodeAnalisaService
                         'kode_analisa' => $candidate['kode_analisa'],
                         'no_urut' => str_pad((string) $next, 3, '0', STR_PAD_LEFT),
                         'tanggal_scanned' => $tanggal,
+                        'scanned_by' => trim((string) $scannedBy) ?: 'system',
                     ]);
                     $next++;
                     $existing->put($key, $created);

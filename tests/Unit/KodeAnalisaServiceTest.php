@@ -11,13 +11,16 @@ use App\Services\KodeAnalisaService;
 use Carbon\Carbon;
 use Illuminate\Config\Repository;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Facade;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Translation\ArrayLoader;
 use Illuminate\Translation\Translator;
 use Illuminate\Validation\Factory;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
 
 class KodeAnalisaServiceTest extends TestCase
 {
@@ -105,6 +108,16 @@ class KodeAnalisaServiceTest extends TestCase
             $table->unique(['no_sampel', 'jenis_botol', 'id_parameter']);
             $table->unique(['kode_analisa', 'tanggal_scanned', 'no_urut']);
         });
+        $schema->create('job_task', function (Blueprint $table) {
+            $table->increments('id');
+            $table->string('job');
+            $table->string('status');
+            $table->string('no_document');
+            $table->timestamp('timestamp');
+        });
+
+        $migration = require __DIR__ . '/../../database/migrations/2026_12_07_090000_add_scanned_by_to_data_kode_analisa.php';
+        $migration->up();
 
         $this->service = new KodeAnalisaService();
         Carbon::setTestNow(Carbon::parse('2026-12-02 10:00:00', 'Asia/Jakarta'));
@@ -250,6 +263,26 @@ class KodeAnalisaServiceTest extends TestCase
             $first->pluck('no_urut')->sort()->values()->all(),
             $second->pluck('no_urut')->sort()->values()->all()
         );
+    }
+
+    public function testQueuedRecordSavesOriginalScanner(): void
+    {
+        $this->seedSample('ORD007/01', [
+            ['id' => 71, 'nama_lab' => 'pH', 'regen' => 'ORI'],
+        ], ['ORI'], [['kode' => 'PHX', 'params' => ['71;pH']]]);
+
+        Log::swap(new NullLogger());
+        $dispatcher = $this->createMock(Dispatcher::class);
+        $dispatcher->expects($this->once())->method('dispatch')->willReturnCallback(function ($job) {
+            unserialize(serialize($job))->handle();
+        });
+        Container::getInstance()->instance(Dispatcher::class, $dispatcher);
+
+        $this->service->dispatchRecordForSample('ORD007/01', '2026-12-02', 'verifikasi_lab_submit', 'Petugas Lab');
+        $this->service->recordForSample('ORD007/01', '2026-12-02', 'Petugas Lain');
+
+        $row = DataKodeAnalisa::where('no_sampel', 'ORD007/01')->sole();
+        $this->assertSame('Petugas Lab', $row->scanned_by);
     }
 
     public function testMissingTemplateIsRecordedAsNaInTheDailySequence(): void

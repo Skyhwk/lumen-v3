@@ -13,12 +13,14 @@ class RecordKodeAnalisaJob extends Job
     protected $noSampel;
     protected $tanggalScanned;
     protected $source;
+    protected $scannedBy = null;
 
-    public function __construct(string $noSampel, $tanggalScanned = null, string $source = 'scan_or_submit')
+    public function __construct(string $noSampel, $tanggalScanned = null, string $source = 'scan_or_submit', ?string $scannedBy = null)
     {
         $this->noSampel = $noSampel;
         $this->tanggalScanned = $tanggalScanned;
         $this->source = $source;
+        $this->scannedBy = $scannedBy;
     }
 
     public function handle()
@@ -27,7 +29,7 @@ class RecordKodeAnalisaJob extends Job
             ?: Carbon::now('Asia/Jakarta')->toDateString();
 
         try {
-            $rows = (new KodeAnalisaService())->recordForSample($this->noSampel, $tanggal);
+            $rows = (new KodeAnalisaService())->recordForSample($this->noSampel, $tanggal, $this->scannedBy);
 
             JobTask::where('job', 'RecordKodeAnalisa')
                 ->where('no_document', $this->noSampel)
