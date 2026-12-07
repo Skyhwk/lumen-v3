@@ -12,6 +12,8 @@ use Carbon\Carbon;
 Carbon::setLocale('id');
 
 use App\Models\{Ftc, ScanSampelAnalis, ScanSampelTc, OrderDetail};
+use App\Services\KodeAnalisaService;
+use Illuminate\Validation\ValidationException;
 
 class VerifikasiLabISLController extends Controller
 {
@@ -272,7 +274,7 @@ class VerifikasiLabISLController extends Controller
             'no_sampel' => $scan->no_sampel ?? null,
             'penamaan_titik' => $orderDetail ? $orderDetail->keterangan_1 : null,
             'total_parameter' => $totalParameter,
-            'data_scan' => $data_scanned_analis
+            'data_scan' => $data_scanned_analis,
         ], 200);
     }
 
@@ -423,11 +425,27 @@ class VerifikasiLabISLController extends Controller
             $ftc->user_laboratory = $this->user_id;
             $ftc->save();
 
+            // Validasi sampel sebelum pencatatan Kode Analisa dijalankan lewat job.
+            $kodeService = new KodeAnalisaService();
+            $kodeService->validateForSample($no_sampel);
+
             // $order_detail->tanggal_terima = Carbon::now()->format('Y-m-d');
             // $order_detail->save();
 
             DB::commit();
+
+            $user = $request->attributes->get('user');
+            $scannedBy = $user->karyawan->nama_lengkap ?? $user->email ?? null;
+            $kodeService->dispatchRecordForSample($no_sampel, null, 'verifikasi_lab_submit', $scannedBy);
+
             return response()->json(['message' => 'Data berhasil disimpan dengan no sample ' . $request->no_sampel, 'status' => '201'], 201);
+        } catch (ValidationException $th) {
+            DB::rollBack();
+            $message = collect($th->errors())->flatten()->first() ?: $th->getMessage();
+            return response()->json([
+                'message' => $message,
+                'status' => '422'
+            ], 422);
         } catch (\Exception $th) {
             DB::rollBack();
             return response()->json([
