@@ -106,8 +106,8 @@ class KalkulasiThrController extends Controller
             return $this->showStoredDetails($header);
         }
 
-        // Draft: semua kandidat live + potongan existing (mode batch Simpan)
-        $rows = $this->buildCandidateRows($header, true, false);
+        // Draft: kandidat live; baris tersubmit pakai snapshot (mode SUBMIT per baris)
+        $rows = $this->buildCandidateRows($header, true, true);
 
         return Datatables::of(collect($rows))->make(true);
     }
@@ -523,7 +523,7 @@ class KalkulasiThrController extends Controller
         if ($count < 1) {
             return response()->json([
                 'success' => false,
-                'message' => 'Tidak ada data THR. Simpan detail terlebih dahulu.',
+                'message' => 'Belum ada data tersubmit. Submit karyawan terlebih dahulu.',
             ], 422);
         }
 
