@@ -570,15 +570,19 @@ class DraftUlkSinarUvController extends Controller
             $betis = $getHasilUji(3, $parameterId, $betis);
         }
 
-        $keterangan = '';
+        $orderDetail = $val->order_detail
+            ?? OrderDetail::where('no_sampel', $val->no_sampel)->where('is_active', 1)->first();
+        $keteranganOrder = trim((string) ($orderDetail->keterangan_1 ?? ''));
+
+        $keteranganLapangan = '';
         if ($lapangan) {
             if ($lapangan->keterangan_2 === '-') {
-                $keterangan = $lapangan->keterangan ?? '';
+                $keteranganLapangan = $lapangan->keterangan ?? '';
             } else {
                 $keter = strpos($lapangan->keterangan_2, ':') !== false
                     ? explode(":", $lapangan->keterangan_2)
                     : [$lapangan->keterangan_2];
-                $keterangan = (isset($keter[1]) ? $keter[1] : $keter[0])
+                $keteranganLapangan = (isset($keter[1]) ? $keter[1] : $keter[0])
                     . ' - '
                     . ($lapangan->aktivitas_pekerja ?? '');
             }
@@ -588,7 +592,7 @@ class DraftUlkSinarUvController extends Controller
             'id'                  => $val->id,
             'parameter'           => $param->nama_lab ?? '',
             'no_sampel'           => $val->no_sampel ?? '',
-            'keterangan'          => $keterangan,
+            'keterangan'          => $keteranganOrder !== '' ? $keteranganOrder : $keteranganLapangan,
             'aktivitas_pekerjaan' => $lapangan->aktivitas_pekerja ?? '',
             'sumber_radiasi'      => $lapangan->sumber_radiasi ?? '',
             'waktu_pemaparan'     => $lapangan->waktu_pemaparan ?? '',
@@ -596,7 +600,7 @@ class DraftUlkSinarUvController extends Controller
             'siku'                => $siku,
             'betis'               => $betis,
             'nab'                 => $ws->nab ?? null,
-            'tanggal_sampling'    => $ws->order_detail->tanggal_sampling ?? null,
+            'tanggal_sampling'    => $orderDetail->tanggal_sampling ?? ($ws->order_detail->tanggal_sampling ?? null),
         ];
     }
 

@@ -684,20 +684,24 @@ class DraftUdaraGetaranController extends Controller
         ];
 
         // Cek apakah getaran personal
-        $tanggal_sampling = OrderDetail::where('no_sampel', $val->no_sampel)->where('is_active', 1)->first()->tanggal_sampling;
+        $orderDetail = OrderDetail::where('no_sampel', $val->no_sampel)->where('is_active', 1)->first();
+        $tanggal_sampling = $orderDetail->tanggal_sampling ?? null;
+        $keteranganOrder = trim((string) ($orderDetail->keterangan_1 ?? ''));
+
         if (in_array($val->parameter, ["Getaran (LK) ST", "Getaran (LK) TL"])) {
             $personal = isset($val->lapangan_getaran_personal) ? $val->lapangan_getaran_personal : null;
             $wsUdara  = isset($val->ws_udara) ? $val->ws_udara : null;
+            $keteranganLapangan = trim(
+                (($personal && $personal->keterangan) ? $personal->keterangan : '') .
+                (($personal && !empty($personal->nama_pekerja)) ? ' (' . $personal->nama_pekerja . ')' : '')
+            );
 
             return array_merge($entry, [
                 'w_paparan'    => ($personal && $personal->durasi_paparan) ? json_decode($personal->durasi_paparan, true) : null,
                 'hasil'        => ($wsUdara && $wsUdara->hasil1) ? json_decode($wsUdara->hasil1, true) : null,
                 'no_sampel'    => $personal ? $personal->no_sampel : null,
                 'sumber_get'   => $personal ? $personal->sumber_getaran : null,
-                'keterangan'   => trim(
-                    (($personal && $personal->keterangan) ? $personal->keterangan : '') .
-                    (($personal && !empty($personal->nama_pekerja)) ? ' (' . $personal->nama_pekerja . ')' : '')
-                ),
+                'keterangan'   => $keteranganOrder !== '' ? $keteranganOrder : $keteranganLapangan,
                 'nab'          => $wsUdara ? $wsUdara->nab : null,
                 'tipe_getaran' => 'getaran personal',
                 'tanggal_sampling'  => $tanggal_sampling
@@ -708,13 +712,14 @@ class DraftUdaraGetaranController extends Controller
         $lapangan = isset($val->lapangan_getaran) ? $val->lapangan_getaran : null;
         $wsUdara  = isset($val->ws_udara) ? $val->ws_udara : null;
         $hasilWs  = ($wsUdara && $wsUdara->hasil1) ? json_decode($wsUdara->hasil1, true) : [];
+        $keteranganLapangan = trim(
+            (($lapangan && $lapangan->keterangan) ? $lapangan->keterangan : '') .
+            (($lapangan && !empty($lapangan->nama_pekerja)) ? ' (' . $lapangan->nama_pekerja . ')' : '')
+        );
 
         return array_merge($entry, [
             'no_sampel'    => $lapangan ? $lapangan->no_sampel : null,
-            'keterangan'   => trim(
-                (($lapangan && $lapangan->keterangan) ? $lapangan->keterangan : '') .
-                (($lapangan && !empty($lapangan->nama_pekerja)) ? ' (' . $lapangan->nama_pekerja . ')' : '')
-            ),
+            'keterangan'   => $keteranganOrder !== '' ? $keteranganOrder : $keteranganLapangan,
             'tipe_getaran' => 'getaran',
             'kecepatan'    => isset($hasilWs['Kecepatan']) ? $hasilWs['Kecepatan'] : null,
             'percepatan'   => isset($hasilWs['Percepatan']) ? $hasilWs['Percepatan'] : null,
