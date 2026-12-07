@@ -119,6 +119,7 @@ class Kernel extends ConsoleKernel
         Commands\InspectSkK3RefsCommand::class,
         Commands\PrgProjectSmokeCommand::class,
         Commands\PrgProjectAnnualExportCommand::class,
+        Commands\MigrateHasilAnalisaAirCommand::class,
         // Commands\LhpBackfillCommand::class,
         // Commands\LhpRefreshKpgiDetailCommand::class,
         // Commands\LhpRefreshLingHeaderCommand::class,
