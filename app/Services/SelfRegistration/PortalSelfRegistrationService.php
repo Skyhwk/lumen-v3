@@ -73,6 +73,24 @@ class PortalSelfRegistrationService
             return ['state' => 'invalid', 'message' => $eval['message']];
         }
 
+        $scoped = $this->companiesForRow($row, $eval);
+        if (count($scoped) === 0) {
+            return [
+                'state' => 'invalid',
+                'message' => 'Perusahaan yang terkait sudah terikat ke akun lain. Hubungi tim Intilab.',
+            ];
+        }
+
+        $stored = $this->decodeIds($row->id_pelanggan);
+        if (count($stored) > 0 && count($scoped) !== count($stored)) {
+            return [
+                'state' => 'invalid',
+                'message' => 'Sebagian perusahaan sudah terikat ke akun lain. Hubungi tim Intilab.',
+            ];
+        }
+
+        $eval['available'] = $scoped;
+
         return [
             'state' => 'pending',
             'message' => null,
@@ -143,23 +161,34 @@ class PortalSelfRegistrationService
                 return $this->error('Tanda tangan tidak valid. Ulangi tanda tangan Anda.', 422);
             }
 
+            $selected = $this->companiesForRow($row, $eval);
+            $storedCodes = $this->decodeIds($row->id_pelanggan);
+            if (count($selected) === 0) {
+                DB::rollBack();
+                return $this->error('Perusahaan yang terkait sudah terikat ke akun lain. Hubungi tim Intilab.', 409);
+            }
+            if (count($storedCodes) > 0 && count($selected) !== count($storedCodes)) {
+                DB::rollBack();
+                return $this->error('Sebagian perusahaan sudah terikat ke akun lain. Ajukan ulang pendaftaran.', 409);
+            }
+
             $codes = array_map(function ($c) {
                 return $c['id_pelanggan'];
-            }, $eval['available']);
+            }, $selected);
 
-            foreach ($eval['available'] as $company) {
+            foreach ($selected as $company) {
                 DB::table('master_pelanggan')
                     ->where('id', $company['id'])
                     ->lockForUpdate()
                     ->first();
             }
 
-            $still = $this->filterUnboundCustomers($eval['available'], $row->email);
+            $still = $this->filterUnboundCustomers($selected, $row->email);
             if (count($still) === 0) {
                 DB::rollBack();
                 return $this->error('Perusahaan yang terkait sudah terikat ke akun lain. Hubungi tim Intilab.', 409);
             }
-            if (count($still) !== count($eval['available'])) {
+            if (count($still) !== count($selected)) {
                 DB::rollBack();
                 return $this->error('Sebagian perusahaan sudah terikat ke akun lain. Ajukan ulang pendaftaran.', 409);
             }
@@ -170,7 +199,7 @@ class PortalSelfRegistrationService
             $now = Carbon::now();
             $timestamp = $now->copy()->timezone('Asia/Jakarta')->format('d/m/Y H:i') . ' WIB';
 
-            $companiesWithAlamat = $this->enrichCompaniesAlamat($eval['available']);
+            $companiesWithAlamat = $this->enrichCompaniesAlamat($still);
             $payloadPdf = [
                 'nomor_dokumen' => $nomor,
                 'nama_pic' => $eval['pic']['nama_pic'] ?: $row->email,
@@ -586,6 +615,32 @@ class PortalSelfRegistrationService
         ]);
     }
 
+    private function companiesForRow($row, array $eval)
+    {
+        $available = $eval['available'] ?: [];
+        $stored = $this->decodeIds($row->id_pelanggan ?? null);
+        if (count($stored) === 0) {
+            return $available;
+        }
+
+        $map = [];
+        foreach ($available as $company) {
+            $code = (string) ($company['id_pelanggan'] ?? '');
+            if ($code !== '') {
+                $map[$code] = $company;
+            }
+        }
+
+        $selected = [];
+        foreach ($stored as $code) {
+            if (isset($map[$code])) {
+                $selected[] = $map[$code];
+            }
+        }
+
+        return $selected;
+    }
+
     private function statementPayload($row, array $eval, $withFiles)
     {
         $companies = $eval['available'] ?: [];
@@ -607,6 +662,8 @@ class PortalSelfRegistrationService
                     ];
                 }
             }
+        } else {
+            $companies = $this->companiesForRow($row, $eval);
         }
 
         $enriched = $this->enrichCompaniesAlamat($companies);
