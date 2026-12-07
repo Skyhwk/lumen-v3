@@ -27,7 +27,7 @@ class GetBawahan
         return $instance;
     }
 
-    public function get()
+    public function get(?callable $canTraverse = null)
     {
         $this->karyawan = $this->query->first();
 
@@ -36,7 +36,7 @@ class GetBawahan
         }
 
         return collect([$this->karyawan])->merge(
-            $this->collectDescendants($this->karyawan->id, true)
+            $this->collectDescendants($this->karyawan, true, $canTraverse)
         );
     }
 
@@ -49,7 +49,7 @@ class GetBawahan
         }
 
         return collect([$this->karyawan])->merge(
-            $this->collectDescendants($this->karyawan->id, false)
+            $this->collectDescendants($this->karyawan, false)
         );
     }
 
@@ -57,11 +57,11 @@ class GetBawahan
      * Ambil seluruh turunan secara dinamis berdasarkan atasan_langsung (BFS).
      * Indeks bawahan di-cache per request agar tidak N+1 query per level.
      */
-    protected function collectDescendants(int $rootId, bool $activeOnly = true): Collection
+    protected function collectDescendants(MasterKaryawan $root, bool $activeOnly = true, ?callable $canTraverse = null): Collection
     {
         $descendants = collect([]);
-        $queue = [$rootId];
-        $visited = [$rootId => true];
+        $queue = [$root];
+        $visited = [$root->id => true];
         $mapKey = $activeOnly ? 1 : 0;
         $subordinateMap = self::$subordinateMaps[$mapKey] ?? null;
 
@@ -71,16 +71,16 @@ class GetBawahan
         }
 
         while (!empty($queue)) {
-            $supervisorId = array_shift($queue);
+            $supervisor = array_shift($queue);
 
-            foreach ($subordinateMap[$supervisorId] ?? [] as $subordinate) {
-                if (isset($visited[$subordinate->id])) {
+            foreach ($subordinateMap[$supervisor->id] ?? [] as $subordinate) {
+                if (isset($visited[$subordinate->id]) || ($canTraverse && !$canTraverse($supervisor, $subordinate))) {
                     continue;
                 }
 
                 $visited[$subordinate->id] = true;
                 $descendants->push($subordinate);
-                $queue[] = $subordinate->id;
+                $queue[] = $subordinate;
             }
         }
 

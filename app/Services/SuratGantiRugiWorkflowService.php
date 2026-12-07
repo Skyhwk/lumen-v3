@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\SuratPernyataanGantiRugiDisipliner;
+use App\Support\DisiplinerSanksiJenis;
 use App\Support\SuratGantiRugiStatus;
 use App\Support\SuratTeguranStatus;
 use Illuminate\Support\Collection;
@@ -86,7 +87,7 @@ class SuratGantiRugiWorkflowService
                 ->leftJoin('master_karyawan as mk', 'std.karyawan_id', '=', 'mk.id')
                 ->where('std.is_active', true)
                 ->where('std.dengan_sanksi', true)
-                ->whereRaw('LOWER(TRIM(std.jenis_sanksi)) = ?', ['ganti_rugi'])
+                ->whereRaw(DisiplinerSanksiJenis::sqlColumnContains('std.jenis_sanksi', DisiplinerSanksiJenis::GANTI_RUGI))
                 ->whereNotIn('std.status', [SuratTeguranStatus::VOID, SuratTeguranStatus::CANCELLED])
                 ->where(function ($q) {
                     $q->whereNull('std.surat_ganti_rugi_id')
@@ -114,7 +115,7 @@ class SuratGantiRugiWorkflowService
                 ->leftJoin('master_karyawan as mk', 'sp.karyawan_id', '=', 'mk.id')
                 ->where('sp.is_active', true)
                 ->where('sp.dengan_sanksi', true)
-                ->where('sp.jenis_sanksi', 'ganti_rugi')
+                ->whereRaw(DisiplinerSanksiJenis::sqlColumnContains('sp.jenis_sanksi', DisiplinerSanksiJenis::GANTI_RUGI))
                 ->where(function ($q) {
                     if (Schema::hasColumn('surat_peringatan_disipliner', 'surat_ganti_rugi_id')) {
                         $q->whereNull('sp.surat_ganti_rugi_id')
@@ -162,7 +163,7 @@ class SuratGantiRugiWorkflowService
                         ->whereColumn('std.bak_investigasi_id', 'bi.id')
                         ->where('std.is_active', true)
                         ->where('std.dengan_sanksi', true)
-                        ->whereRaw('LOWER(TRIM(std.jenis_sanksi)) = ?', ['ganti_rugi']);
+                        ->whereRaw(DisiplinerSanksiJenis::sqlColumnContains('std.jenis_sanksi', DisiplinerSanksiJenis::GANTI_RUGI));
                 });
             }
             foreach ($inv->select(

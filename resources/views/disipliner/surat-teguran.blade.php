@@ -27,59 +27,15 @@
         margin: 0 0 2mm 0;
     }
     .list-block {
-        margin: 2mm 0 2mm 6mm;
-        padding-left: 0;
-    }
-    .list-block p { margin-bottom: 2mm; }
-    .dash-item {
-        width: 100%;
-        border-collapse: collapse;
-        margin: 0 0 2mm 0;
-    }
-    .dash-item td {
-        padding: 0;
-        vertical-align: top;
-        text-align: justify;
-        line-height: 1.35;
-    }
-    .dash-mark {
-        width: 5mm;
-        white-space: nowrap;
-    }
-    .dash-text {
-        width: auto;
-    }
-    .dash-text br {
-        line-height: 1.35;
-    }
-    .dash-intro {
-        margin: 0 0 1.5mm 0;
-        padding: 0;
-    }
-    .dash-sublist {
-        width: 100%;
-        border-collapse: collapse;
-        margin: 1mm 0 0 4mm;
-    }
-    .dash-sublist tr {
         margin: 0;
+        padding: 0;
     }
-    .dash-sublist td {
-        padding: 0 0 1.2mm 0;
-        vertical-align: top;
+    .dash-line {
+        margin: 0 0 0.5mm 7mm;
+        padding: 0;
+        text-indent: -5mm;
         text-align: justify;
         line-height: 1.35;
-    }
-    .dash-sublist tr:last-child td {
-        padding-bottom: 0;
-    }
-    .dash-sub-mark {
-        width: 5mm;
-        white-space: nowrap;
-        padding-right: 1mm;
-    }
-    .dash-sub-text {
-        width: auto;
     }
     .closing { margin: 0 0 3mm 0; }
     .sign-block {

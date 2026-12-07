@@ -38,7 +38,7 @@ class EmployeeDocumentController extends Controller
                 $join->on('master_karyawan.id_cabang', '=', 'master_cabang.id')
                     ->where('master_cabang.is_active', true);
             })
-            ->where('master_karyawan.is_active', true)
+            // ->where('master_karyawan.is_active', true)
             ->where('master_karyawan.grade', '!=', 'DIRECTOR')
             ->addSelect([
                 'satuan_jangka_waktu' => MasterSallary::query()
@@ -103,6 +103,7 @@ class EmployeeDocumentController extends Controller
                     'department' => $karyawan->department,
                 ],
                 'documents' => $this->service->listByKaryawan($karyawan->id),
+                'disipliner_documents' => $this->service->listDisiplinerByKaryawan($karyawan->id),
             ],
         ], 200);
     }
@@ -111,7 +112,7 @@ class EmployeeDocumentController extends Controller
     {
         $this->validate($request, [
             'karyawan_id' => 'required|integer',
-            'document_type' => 'nullable|string|max:50',
+            'document_type' => 'nullable|string|max:255',
         ]);
 
         if (!$request->hasFile('file')) {
@@ -226,7 +227,7 @@ class EmployeeDocumentController extends Controller
         ]);
 
         $karyawan = MasterKaryawan::where('id', $request->karyawan_id)
-            ->where('is_active', true)
+            // ->where('is_active', true)
             ->first();
         if (!$karyawan) {
             return response()->json(['message' => 'Karyawan tidak ditemukan.'], 404);
@@ -239,7 +240,7 @@ class EmployeeDocumentController extends Controller
         }
 
         $hasSalary = MasterSallary::where('id_karyawan', $karyawan->id)
-            ->where('is_active', true)
+            // ->where('is_active', true)
             ->exists();
         if (!$hasSalary) {
             return response()->json([

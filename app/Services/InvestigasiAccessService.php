@@ -13,6 +13,13 @@ final class InvestigasiAccessService
         'LEGAL & DISCIPLIN MANAGER',
     ];
 
+    /** Grade Manager ke atas — isi G.1, void, terbitkan F1. */
+    private const HASIL_MANAGER_GRADES = [
+        'MANAGER',
+        'SENIOR MANAGER',
+        'DIRECTOR',
+    ];
+
     public static function menuKey(): string
     {
         return self::MENU_KEY;
@@ -46,15 +53,20 @@ final class InvestigasiAccessService
         return str_contains($g, 'LEGAL') && str_contains($g, 'DISCIPLIN');
     }
 
+    public static function isManagerOrAbove(?string $grade): bool
+    {
+        return in_array(self::normalizeGrade($grade), self::HASIL_MANAGER_GRADES, true);
+    }
+
     /**
-     * Grade karyawan sering hanya "MANAGER"; peran Legal diekspresikan lewat kolom jabatan.
+     * Boleh mengisi G.1: Manager / Senior Manager / Director, atau jabatan Legal.
      */
     public static function viewerCanActAsLegalManager(
         ?string $grade,
         ?string $jabatan = null,
         $idJabatan = null
     ): bool {
-        if (self::isLegalManager($grade)) {
+        if (self::isManagerOrAbove($grade) || self::isLegalManager($grade)) {
             return true;
         }
 

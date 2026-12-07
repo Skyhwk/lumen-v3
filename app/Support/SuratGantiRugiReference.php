@@ -81,4 +81,96 @@ class SuratGantiRugiReference
 
         return false;
     }
+
+    public static function isFromInvestigasi(?object $letter): bool
+    {
+        if ($letter === null) {
+            return false;
+        }
+
+        return (string) ($letter->source ?? '') === 'investigasi'
+            && (int) ($letter->bak_investigasi_id ?? 0) > 0;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function nomorSuratTeguranListFromInvestigasi(int $investigasiId): array
+    {
+        if ($investigasiId <= 0 || !Schema::hasTable('surat_teguran_disipliner')) {
+            return [];
+        }
+
+        $ids = [];
+        if (Schema::hasTable('bak_investigasi_surat_sanksi')) {
+            $ids = DB::table('bak_investigasi_surat_sanksi')
+                ->where('bak_investigasi_id', $investigasiId)
+                ->where('jenis', 'st')
+                ->pluck('surat_id')
+                ->map(static fn ($id) => (int) $id)
+                ->filter(static fn ($id) => $id > 0)
+                ->values()
+                ->all();
+        }
+
+        $query = DB::table('surat_teguran_disipliner')
+            ->where('is_active', true)
+            ->where('status', '!=', 'void');
+        if ($ids !== []) {
+            $query->whereIn('id', $ids);
+        } elseif (Schema::hasColumn('surat_teguran_disipliner', 'bak_investigasi_id')) {
+            $query->where('bak_investigasi_id', $investigasiId);
+        } else {
+            return [];
+        }
+
+        return $query->orderBy('id')
+            ->pluck('nomor_surat')
+            ->map(static fn ($nomor) => trim((string) $nomor))
+            ->filter(static fn ($nomor) => $nomor !== '')
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function nomorSuratPeringatanListFromInvestigasi(int $investigasiId): array
+    {
+        if ($investigasiId <= 0 || !Schema::hasTable('surat_peringatan_disipliner')) {
+            return [];
+        }
+
+        $ids = [];
+        if (Schema::hasTable('bak_investigasi_surat_sanksi')) {
+            $ids = DB::table('bak_investigasi_surat_sanksi')
+                ->where('bak_investigasi_id', $investigasiId)
+                ->where('jenis', 'sp')
+                ->pluck('surat_id')
+                ->map(static fn ($id) => (int) $id)
+                ->filter(static fn ($id) => $id > 0)
+                ->values()
+                ->all();
+        }
+
+        $query = DB::table('surat_peringatan_disipliner')
+            ->where('is_active', true)
+            ->where('status', '!=', 'void');
+        if ($ids !== []) {
+            $query->whereIn('id', $ids);
+        } elseif (Schema::hasColumn('surat_peringatan_disipliner', 'bak_investigasi_id')) {
+            $query->where('bak_investigasi_id', $investigasiId);
+        } else {
+            return [];
+        }
+
+        return $query->orderBy('id')
+            ->pluck('nomor_surat')
+            ->map(static fn ($nomor) => trim((string) $nomor))
+            ->filter(static fn ($nomor) => $nomor !== '')
+            ->unique()
+            ->values()
+            ->all();
+    }
 }

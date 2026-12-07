@@ -1,6 +1,9 @@
 <?php
 
 namespace App\HelpersFormula;
+
+use App\Models\MdlEmisi;
+use App\Models\Parameter;
 use Carbon\Carbon;
 
 class EmisiDebuPartikulat
@@ -38,21 +41,22 @@ class EmisiDebuPartikulat
         // Vstd (Nm3) = (Rerata Laju Alir TSP (Liter) x t) x (298/760) x (Pa/Ta) / 1000
         $Vstd = ($data->flow * $data->durasi_dry) * (298 / 760) * ($data->tekanan / (273 + $data->suhu)) / 1000;
 
-        // $raCwC = ((floatval($data->w2) - floatval($data->w1)) * 10 ** 6) / floatval($Vstd);
         $C = ((floatval($data->w2) - floatval($data->w1)) * 10 ** 6) / floatval($Vstd);
-        // $C = \str_replace(",", "", number_format($rawC, 4));
-        $C1 = \str_replace(",", "", number_format(floatval($C) / 1000, 4));
-        $C3 = $C;
-        $C4 = $C1;
+        $C1 = floatval($C) / 1000;
         $w1 = $data->w1;
         $w2 = $data->w2;
 
-        $C = number_format($C, 4, '.', '');
-        $C1 = number_format($C1, 4, '.', '');
-        $C3 = number_format($C3, 4, '.', '');
-        $C4 = number_format($C4, 4, '.', '');
+        $mdlEmisi = $this->mdlEmisiForParameter($id_parameter);
+        $C = $this->valueBelowMdl($C, $mdlEmisi ? $mdlEmisi->C : null);
+        $C1 = $this->valueBelowMdl($C1, $mdlEmisi ? $mdlEmisi->C1 : null);
+        $C3 = $C;
+        $C4 = $C1;
+
+        $C = $this->formatResult($C, 4);
+        $C1 = $this->formatResult($C1, 4);
+        $C3 = $this->formatResult($C3, 4);
+        $C4 = $this->formatResult($C4, 4);
         $Vstd = number_format($Vstd, 4, '.', '');
-        // dd($C, $C1);
 
         $satuan = 'ug/Nm3';
         $data = [
@@ -81,6 +85,51 @@ class EmisiDebuPartikulat
             'satuan' => $satuan,
             'created_at' => Carbon::now()->format('Y-m-d H:i:s'),
         ];
+
         return $data;
+    }
+
+    private function mdlEmisiForParameter($idParameter)
+    {
+        $parameter = Parameter::where('nama_lab', $idParameter)
+            ->where('nama_kategori', 'Emisi')
+            ->where('is_active', true)
+            ->first();
+
+        if (!$parameter) {
+            return null;
+        }
+
+        return MdlEmisi::where('parameter_id', $parameter->id)
+            ->where('is_active', true)
+            ->latest()
+            ->first();
+    }
+
+    private function valueBelowMdl($value, $mdlValue)
+    {
+        if ($value === null || $mdlValue === null || $mdlValue === '') {
+            return $value;
+        }
+        if (!is_numeric($value) || !is_numeric($mdlValue)) {
+            return $value;
+        }
+        if ((float) $value < (float) $mdlValue) {
+            return '<' . $mdlValue;
+        }
+
+        return $value;
+    }
+
+    private function formatResult($value, int $decimals = 4)
+    {
+        if ($value === null || $value === '') {
+            return $value;
+        }
+        if (!is_numeric($value)) {
+            return $value;
+        }
+
+        return number_format((float) $value, $decimals, '.', '');
     }
 }

@@ -162,6 +162,8 @@ class SuratGantiRugiDocumentService
         $persenLabel = rtrim(rtrim(number_format($persen, 2, ',', '.'), '0'), ',') . '%';
 
         $fromStSp = SuratGantiRugiReference::isFromSuratDisipliner($letter);
+        $fromInvestigasi = SuratGantiRugiReference::isFromInvestigasi($letter);
+        $investigasiId = (int) ($letter->bak_investigasi_id ?? 0);
         $stId = (int) ($letter->surat_teguran_id ?? 0);
         $spId = Schema::hasColumn('surat_pernyataan_ganti_rugi_disipliner', 'surat_peringatan_id')
             ? (int) ($letter->surat_peringatan_id ?? 0)
@@ -169,25 +171,43 @@ class SuratGantiRugiDocumentService
 
         $nomorSuratTeguran = SuratGantiRugiReference::nomorSuratTeguranFromId($stId) ?? '';
         $nomorSuratPeringatan = SuratGantiRugiReference::nomorSuratPeringatanFromId($spId) ?? '';
+        if ($fromInvestigasi && $investigasiId > 0) {
+            $stList = SuratGantiRugiReference::nomorSuratTeguranListFromInvestigasi($investigasiId);
+            $spList = SuratGantiRugiReference::nomorSuratPeringatanListFromInvestigasi($investigasiId);
+            if ($stList !== []) {
+                $nomorSuratTeguran = implode(', ', $stList);
+            }
+            if ($spList !== []) {
+                $nomorSuratPeringatan = implode(', ', $spList);
+            }
+        }
 
         $caseCode = trim((string) ($letter->case_code ?? ''));
         if ($caseCode === '') {
-            $caseCode = SuratGantiRugiReference::caseCodeFromInvestigasiId((int) ($letter->bak_investigasi_id ?? 0)) ?? '';
+            $caseCode = SuratGantiRugiReference::caseCodeFromInvestigasiId($investigasiId) ?? '';
         }
         $punyaCaseManual = (bool) ($letter->punya_case_code ?? false);
 
-        $showNomorSuratTeguran = $stId > 0;
-        $showNomorSuratPeringatan = !$showNomorSuratTeguran && $spId > 0;
-        $showCaseCode = !$showNomorSuratTeguran
-            && !$showNomorSuratPeringatan
-            && $caseCode !== ''
-            && ($punyaCaseManual || $stId === 0);
-        $nomorBak = trim((string) ($letter->nomor_bak ?? ''));
-        $showNomorBak = !$showNomorSuratTeguran
-            && !$showNomorSuratPeringatan
-            && !$showCaseCode
-            && !$fromStSp
-            && $nomorBak !== '';
+        if ($fromInvestigasi) {
+            $showNomorSuratTeguran = $nomorSuratTeguran !== '';
+            $showNomorSuratPeringatan = $nomorSuratPeringatan !== '';
+            $showCaseCode = $caseCode !== '';
+            $showNomorBak = false;
+            $nomorBak = '';
+        } else {
+            $showNomorSuratTeguran = $stId > 0;
+            $showNomorSuratPeringatan = !$showNomorSuratTeguran && $spId > 0;
+            $showCaseCode = !$showNomorSuratTeguran
+                && !$showNomorSuratPeringatan
+                && $caseCode !== ''
+                && ($punyaCaseManual || $stId === 0);
+            $nomorBak = trim((string) ($letter->nomor_bak ?? ''));
+            $showNomorBak = !$showNomorSuratTeguran
+                && !$showNomorSuratPeringatan
+                && !$showCaseCode
+                && !$fromStSp
+                && $nomorBak !== '';
+        }
 
         $jenisObjek = strtolower(trim((string) ($letter->jenis_objek_ganti_rugi ?? '')));
         $showBlokAset = $jenisObjek === '' || $jenisObjek === 'aset';

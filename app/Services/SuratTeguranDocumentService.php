@@ -6,6 +6,7 @@ use App\Models\MasterKaryawan;
 use App\Models\QrDocument;
 use App\Models\SuratTeguranDisipliner;
 use App\Support\DisiplinerHonorific;
+use App\Support\DisiplinerSanksiJenis;
 use App\Support\SuratTeguranListField;
 use App\Support\SuratTeguranStatus;
 use App\Support\Terbilang;
@@ -204,17 +205,21 @@ class SuratTeguranDocumentService
         $knowing = $wetSignature ? $this->resolveRecipientKnowingParty($employeeRow) : ['nama' => '', 'jabatan' => ''];
 
         $denganSanksi = (bool) ($letter->dengan_sanksi ?? false);
-        $jenisSanksi = strtolower(trim((string) ($letter->jenis_sanksi ?? '')));
-        $sanksiHtml = '';
-        if ($denganSanksi && $jenisSanksi === 'ganti_rugi') {
+        $sanksiParts = [];
+        if ($denganSanksi && DisiplinerSanksiJenis::hasGantiRugi($letter->jenis_sanksi ?? '')) {
             $nominal = (float) ($letter->nominal_ganti_rugi ?? 0);
-            $sanksiHtml = $honorific
+            $sanksiParts[] = $honorific
                 . ' diwajibkan untuk mengganti kerugian atas biaya yang timbul akibat kelalaian tersebut yaitu sebesar '
                 . Terbilang::formatRp($nominal)
                 . ' (' . Terbilang::rupiah($nominal) . ').';
-        } elseif ($denganSanksi && $jenisSanksi === 'lainnya') {
-            $sanksiHtml = htmlspecialchars(trim((string) ($letter->sanksi_lainnya_text ?? '')), ENT_QUOTES, 'UTF-8');
         }
+        if ($denganSanksi && DisiplinerSanksiJenis::hasLainnya($letter->jenis_sanksi ?? '')) {
+            $lainnya = trim((string) ($letter->sanksi_lainnya_text ?? ''));
+            if ($lainnya !== '') {
+                $sanksiParts[] = htmlspecialchars($lainnya, ENT_QUOTES, 'UTF-8');
+            }
+        }
+        $sanksiHtml = implode('<br><br>', $sanksiParts);
 
         $html = view('disipliner.surat-teguran', [
             'perihal' => $perihal,
@@ -325,15 +330,13 @@ class SuratTeguranDocumentService
         foreach ($items as $line) {
             $line = preg_replace('/^-\s*/', '', trim($line));
             $bodyHtml = $this->formatViolationItemBodyHtml($line);
-            $out .= '<table class="dash-item" width="100%" cellpadding="0" cellspacing="0">'
-                . '<tr>'
-                . '<td class="dash-mark">-</td>'
-                . '<td class="dash-text">' . $bodyHtml . '</td>'
-                . '</tr>'
-                . '</table>';
+            if ($bodyHtml === '') {
+                continue;
+            }
+            $out .= '<p class="dash-line">-&nbsp;' . $bodyHtml . '</p>';
         }
 
-        return $out;
+        return $out !== '' ? $out : '<p class="dash-line">-&nbsp;-</p>';
     }
 
     /**
@@ -375,24 +378,15 @@ class SuratTeguranDocumentService
             return nl2br(htmlspecialchars($line, ENT_QUOTES, 'UTF-8'), false);
         }
 
-        $html = '';
+        $chunks = [];
         if ($intro !== []) {
-            $html .= '<p class="dash-intro">'
-                . htmlspecialchars(implode(' ', $intro), ENT_QUOTES, 'UTF-8')
-                . '</p>';
+            $chunks[] = htmlspecialchars(implode(' ', $intro), ENT_QUOTES, 'UTF-8');
         }
-
-        $html .= '<table class="dash-sublist" width="100%" cellpadding="0" cellspacing="0">';
         foreach ($bullets as $bulletText) {
-            $safe = htmlspecialchars($bulletText, ENT_QUOTES, 'UTF-8');
-            $html .= '<tr>'
-                . '<td class="dash-sub-mark">•</td>'
-                . '<td class="dash-sub-text">' . $safe . '</td>'
-                . '</tr>';
+            $chunks[] = '•&nbsp;' . htmlspecialchars($bulletText, ENT_QUOTES, 'UTF-8');
         }
-        $html .= '</table>';
 
-        return $html;
+        return implode('<br>', $chunks);
     }
 
     /** @return list<string> */

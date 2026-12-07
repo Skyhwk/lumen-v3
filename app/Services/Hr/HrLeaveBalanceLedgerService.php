@@ -180,9 +180,14 @@ class HrLeaveBalanceLedgerService
             return null;
         }
 
-        $deduct = max(1, (int) config('greatday.leave_alpa_days_delta', 1));
-        $period = app(LeaveBalanceService::class)->ensureActivePeriod($employee);
+        $balance = app(LeaveBalanceService::class);
         $ref = Carbon::parse($referenceDateYmd)->startOfDay();
+        if (!$balance->isEligibleForAnnualLeave($employee, $ref)) {
+            return null;
+        }
+
+        $deduct = max(1, (int) config('greatday.leave_alpa_days_delta', 1));
+        $period = $balance->ensureActivePeriod($employee);
         $periodStart = Carbon::parse($period->period_start)->startOfDay();
         $periodEnd = Carbon::parse($period->period_end)->startOfDay();
 
