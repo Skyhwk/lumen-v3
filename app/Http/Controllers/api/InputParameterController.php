@@ -2256,6 +2256,7 @@ class InputParameterController extends Controller
                 return explode(';', $parameter)[1];
             }, $parameterList);
 
+            // Total Coliform otomatis — logika sama di HelperColorimetri / HelperGravimetri (dokumentasi lengkap di HelperColorimetri).
             $total_coliform = [
                 "BOD","BOD (B-23-NA)","BOD (B-23)",
                 "TSS", "TSS (APHA-D-23-NA)", "TSS (APHA-D-23)", "TSS (IKM-SP-NA)", "TSS (IKM-SP)",
@@ -2285,7 +2286,9 @@ class InputParameterController extends Controller
             }elseif(in_array('Total Coliform (NA)', $filteredParameter)){
                 $parameter_t_coli = 'Total Coliform (NA)';
             }
-            if(!is_null($method_t_coli) && (isset($quota_count[2]) && !in_array($request->no_sample, $quota_count[2][$parameter_t_coli]))){
+            // Kuota harian per parameter coliform (STP id 2); ?? [] hindari undefined key jika nama parameter belum ada di cache.
+            $quotaSamplesTotalColiform = ($quota_count[2] ?? [])[$parameter_t_coli] ?? [];
+            if (!is_null($method_t_coli) && !in_array($request->no_sample, $quotaSamplesTotalColiform)) {
                 if(in_array($request->parameter, $total_coliform) && (in_array('Total Coliform', $filteredParameter) || in_array('Total Coliform (MPN)', $filteredParameter) || in_array('Total Coliform (NA)', $filteredParameter))){
                     $hitung_otomatis = AutomatedFormula::where('parameter', $parameter_t_coli)
                         ->where('required_parameter', $total_coliform)
@@ -2456,7 +2459,9 @@ class InputParameterController extends Controller
                 }elseif(in_array('Total Coliform (NA)', $filteredParameter)){
                     $parameter_t_coli = 'Total Coliform (NA)';
                 }
-                if(!is_null($method_t_coli) && (isset($quota_count[2]) && !in_array($request->no_sample, $quota_count[2][$parameter_t_coli]))){
+                // Kuota harian per parameter coliform (STP id 2); ?? [] hindari undefined key jika nama parameter belum ada di cache.
+                $quotaSamplesTotalColiform = ($quota_count[2] ?? [])[$parameter_t_coli] ?? [];
+                if (!is_null($method_t_coli) && !in_array($request->no_sample, $quotaSamplesTotalColiform)) {
                     if(in_array($request->parameter, $total_coliform) && (in_array('Total Coliform', $filteredParameter) || in_array('Total Coliform (MPN)', $filteredParameter) || in_array('Total Coliform (NA)', $filteredParameter))){
                         $hitung_otomatis = AutomatedFormula::where('parameter', $parameter_t_coli)
                             ->where('required_parameter', $total_coliform)
@@ -2632,6 +2637,25 @@ class InputParameterController extends Controller
 				// 		->calculate();
 				// }
 
+				/**
+				 * Kalkulasi Total Coliform otomatis (App\AutomatedFormula\Total_Coliform_LD | Total_Coliform_LI).
+				 *
+				 * Sumber kuota: $quota_count dari Repository filtered_quota_sampel (key tanggal di addValueParamApi).
+				 * Index STP hardcoded 2 = template colorimetri (sama field template_stp saat SYSTEM menyimpan hasil).
+				 *
+				 * Syarat memanggil calculate():
+				 * - kategori_3 = 2-Air Limbah Domestik → LD, 3-Air Limbah Industri → LI;
+				 * - no_sampel belum ada di daftar kuota untuk $parameter_t_coli (Total Coliform / MPN / NA);
+				 * - parameter yang baru di-input ada di $total_coliform (turunan BOD, TSS, NH3);
+				 * - order memuat salah satu parameter Total Coliform.
+				 *
+				 * $quotaSamplesTotalColiform pakai ($quota_count[2] ?? [])[$parameter_t_coli] ?? [] supaya key STP
+				 * atau nama parameter yang belum tercatat di cache tidak memicu "Undefined array key" (PHP 8).
+				 * Array kosong = sample dianggap belum masuk kuota → boleh trigger hitung.
+				 *
+				 * Nilai balik calculate() bisa null: Total Coliform sudah ada di colorimetri, atau belum ada
+				 * tiga hasil pemicu (satu BOD + satu TSS + satu NH3) di DB untuk no_sampel yang sama.
+				 */
 				$total_coliform = [
                     "BOD","BOD (B-23-NA)","BOD (B-23)",
                     "TSS", "TSS (APHA-D-23-NA)", "TSS (APHA-D-23)", "TSS (IKM-SP-NA)", "TSS (IKM-SP)",
@@ -2661,7 +2685,9 @@ class InputParameterController extends Controller
                 }elseif(in_array('Total Coliform (NA)', $filteredParameter)){
                     $parameter_t_coli = 'Total Coliform (NA)';
                 }
-                if(!is_null($method_t_coli) && (isset($quota_count[2]) && !in_array($request->no_sample, $quota_count[2][$parameter_t_coli]))){
+
+                $quotaSamplesTotalColiform = ($quota_count[2] ?? [])[$parameter_t_coli] ?? [];
+                if (!is_null($method_t_coli) && !in_array($request->no_sample, $quotaSamplesTotalColiform)) {
                     if(in_array($request->parameter, $total_coliform) && (in_array('Total Coliform', $filteredParameter) || in_array('Total Coliform (MPN)', $filteredParameter) || in_array('Total Coliform (NA)', $filteredParameter))){
                         $hitung_otomatis = AutomatedFormula::where('parameter', $parameter_t_coli)
                             ->where('required_parameter', $total_coliform)
@@ -2697,12 +2723,12 @@ class InputParameterController extends Controller
 					'status' => 200
 				];
 			}
-		}catch (\Exception $th) {
+		}catch (\Exception $e) {
 			DB::rollBack();
 			return (object) [
-				'message' => 'Gagal input parameter: '.$th->getMessage(),
-				'file' => $th->getFile(),
-				'line' => $th->getLine(),
+				'message' => 'Gagal input parameter: '.$e->getMessage(),
+				'file' => $e->getFile(),
+				'line' => $e->getLine(),
 				'status' => 401
 			];
 		}
