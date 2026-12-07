@@ -16,19 +16,23 @@ class GenerateToken
             // $expired = $data->expired;
             if($type_doc == 'kontrak'){
                 // if(is_null($data->expired)){
-                    if(isset($data->periode_kontrak_akhir)){
+                    if(isset($data->periode_kontrak_akhir) && !empty($data->periode_kontrak_akhir)){
                         $expired = Carbon::createFromFormat('m-Y', $data->periode_kontrak_akhir)
                                 ->addMonths(1)
                                 ->format('Y-m-d');
                     }else{
-                        $expired = Carbon::createFromFormat('Y-m-d', $data->tanggal_penawaran)
+                        // Basis created_at (bukan tanggal_penawaran) agar backdate penawaran
+                        // tidak membuat link langsung expired.
+                        $expired = Carbon::parse($data->created_at)
                                 ->addMonths(3)
                                 ->format('Y-m-d');
                     }
                 // }
             }else if( $type_doc == 'non_kontrak' ){
                 // if(is_null($data->expired)){
-                    $expired = Carbon::createFromFormat('Y-m-d', $data->tanggal_penawaran)
+                    // Basis created_at (bukan tanggal_penawaran) agar backdate penawaran
+                    // tidak membuat link langsung expired.
+                    $expired = Carbon::parse($data->created_at)
                                 ->addMonths(3)
                                 ->format('Y-m-d');
                 // }
