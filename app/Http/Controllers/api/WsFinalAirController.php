@@ -32,6 +32,57 @@ class WsFinalAirController extends Controller
 {
 	public function index(Request $request)
 	{
+		[$data, $lengkap] = $this->collectAirRows($request);
+
+		$statusFilter = $request->get('uji_status');
+		if ($statusFilter === 'lengkap' || $statusFilter === 'belum_lengkap') {
+			$data = $data->filter(function ($item) use ($lengkap, $statusFilter) {
+				$isLengkap = $lengkap[$item->id] ?? false;
+
+				return $statusFilter === 'lengkap' ? $isLengkap : !$isLengkap;
+			})->values();
+		}
+
+		return Datatables::of($data)->make(true);
+	}
+
+	public function tabCounts(Request $request)
+	{
+		try {
+			[$data, $lengkap] = $this->collectAirRows($request);
+			$data = $this->filterByColumnSearch($data, $request);
+			$tested = 0;
+			$notTested = 0;
+			foreach ($data as $item) {
+				if ($lengkap[$item->id] ?? false) {
+					$tested++;
+				} else {
+					$notTested++;
+				}
+			}
+
+			return response()->json([
+				'success' => true,
+				'data' => [
+					'tested' => $tested,
+					'not_tested' => $notTested,
+				],
+			], 200);
+		} catch (\Exception $e) {
+			return response()->json([
+				'success' => false,
+				'message' => $e->getMessage(),
+				'data' => [],
+			], 500);
+		}
+	}
+
+	/**
+	 * Ambil baris WS Final Air beserta progress uji.
+	 * Return [Collection $data, array $lengkap] — $lengkap[id_order_detail] = true jika semua parameter sudah diuji.
+	 */
+	private function collectAirRows(Request $request)
+	{
 		$data = OrderDetail::with(
 			'wsValueAir',
 			'dataLapanganAir'
@@ -41,7 +92,9 @@ class WsFinalAirController extends Controller
 		->where('status', 0)
 		->whereNotNull('tanggal_terima');
 
-		if ($request->has(['from', 'to'])) {
+		if ($request->filled('year')) {
+			$data->whereYear('tanggal_sampling', (int) $request->year);
+		} elseif ($request->has(['from', 'to'])) {
 			$from = $request->from . '-01';
 			$to = date("Y-m-t", strtotime($request->to . '-01'));
 
@@ -53,10 +106,6 @@ class WsFinalAirController extends Controller
 		$noOrders = $data->pluck('no_order')->unique()->toArray();
 
 		if (!empty($noOrders)) {
-			$sampelDiantars = SampelDiantar::with('detail')
-				->whereIn('no_order', $noOrders)
-				->get();
-
 			$data->each(function ($item) {
 				$header = WsFinalAirParameterService::findSampelDiantarHeaderForSample(
 					(string) $item->no_order,
@@ -68,49 +117,74 @@ class WsFinalAirController extends Controller
 			});
 		}
 
-		if ($request->has('uji_status')) {
-			$noSampel = $data->pluck('no_sampel')->toArray();
-			$models = [
-				Colorimetri::class,
-				Gravimetri::class,
-				Titrimetri::class,
-				Subkontrak::class,
-			];
+		$noSampel = $data->pluck('no_sampel')->toArray();
+		$models = [
+			Colorimetri::class,
+			Gravimetri::class,
+			Titrimetri::class,
+			Subkontrak::class,
+		];
 
-			$subQuery = collect($models)
-				->flatMap(function ($model) use ($noSampel) {
-					$instance = new $model;
-					if (\Illuminate\Support\Facades\Schema::hasColumn($instance->getTable(), 'is_approved')) {
-						return $model::where('is_active', true)->where('is_approved', true)->whereIn('no_sampel', $noSampel)->get(['no_sampel', 'parameter']);
-					} elseif (\Illuminate\Support\Facades\Schema::hasColumn($instance->getTable(), 'is_approve')) {
-						return $model::where('is_active', true)->where('is_approve', true)->whereIn('no_sampel', $noSampel)->get(['no_sampel', 'parameter']);
-					}
-					return $model::where('is_active', true)->whereIn('no_sampel', $noSampel)->get(['no_sampel', 'parameter']);
-				})
-				->groupBy('no_sampel')
-				->map(fn ($items) => $items->pluck('parameter')->filter()->values()->all());
+		$subQuery = collect($models)
+			->flatMap(function ($model) use ($noSampel) {
+				$instance = new $model;
+				if (\Illuminate\Support\Facades\Schema::hasColumn($instance->getTable(), 'is_approved')) {
+					return $model::where('is_active', true)->where('is_approved', true)->whereIn('no_sampel', $noSampel)->get(['no_sampel', 'parameter']);
+				} elseif (\Illuminate\Support\Facades\Schema::hasColumn($instance->getTable(), 'is_approve')) {
+					return $model::where('is_active', true)->where('is_approve', true)->whereIn('no_sampel', $noSampel)->get(['no_sampel', 'parameter']);
+				}
+				return $model::where('is_active', true)->whereIn('no_sampel', $noSampel)->get(['no_sampel', 'parameter']);
+			})
+			->groupBy('no_sampel')
+			->map(fn ($items) => $items->pluck('parameter')->filter()->values()->all());
 
-			$data = $data->filter(function ($item) use ($subQuery, $request) {
-				$paramAll = WsFinalAirParameterService::parseOrderParameters($item->parameter);
-				$labParams = $subQuery->get($item->no_sampel, []);
-				$parametersDiUji = WsFinalAirParameterService::buildParametersDiUji($labParams, $item);
-				$summary = WsFinalAirParameterService::summarize($paramAll, $parametersDiUji);
+		$lengkap = [];
+		$data->each(function ($item) use ($subQuery, &$lengkap) {
+			$paramAll = WsFinalAirParameterService::parseOrderParameters($item->parameter);
+			$labParams = $subQuery->get($item->no_sampel, []);
+			$parametersDiUji = WsFinalAirParameterService::buildParametersDiUji($labParams, $item);
+			$summary = WsFinalAirParameterService::summarize($paramAll, $parametersDiUji);
 
-				$item->progress = $summary['tested'] . ' / ' . $summary['total'];
-				$isLengkap = $summary['belum_diuji']->isEmpty();
+			$item->progress = $summary['tested'] . ' / ' . $summary['total'];
+			$lengkap[$item->id] = $summary['belum_diuji']->isEmpty();
+		});
 
-				$statusFilter = $request->get('uji_status');
-				if ($statusFilter === 'lengkap') {
-					return $isLengkap;
-				} elseif ($statusFilter === 'belum_lengkap') {
-					return !$isLengkap;
+		return [$data, $lengkap];
+	}
+
+	private function filterByColumnSearch($data, Request $request)
+	{
+		$columns = $request->input('columns', []);
+		if (!is_array($columns)) {
+			return $data;
+		}
+
+		foreach ($columns as $column) {
+			$keyword = $column['search']['value'] ?? '';
+			if (!is_string($keyword) || $keyword === '') {
+				continue;
+			}
+			$searchable = $column['searchable'] ?? true;
+			if ($searchable === false || $searchable === 'false' || $searchable === '0' || $searchable === 0) {
+				continue;
+			}
+			$name = $column['data'] ?? '';
+			if (!is_string($name) || $name === '') {
+				continue;
+			}
+
+			$needle = mb_strtolower($keyword);
+			$data = $data->filter(function ($row) use ($name, $needle) {
+				$value = data_get($row, $name);
+				if ($value === null || is_array($value)) {
+					return false;
 				}
 
-				return true;
+				return mb_strpos(mb_strtolower((string) $value), $needle) !== false;
 			})->values();
 		}
 
-		return Datatables::of($data)->make(true);
+		return $data;
 	}
 
 	public function detail(Request $request)
