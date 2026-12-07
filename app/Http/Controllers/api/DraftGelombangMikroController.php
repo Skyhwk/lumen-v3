@@ -1,5 +1,7 @@
 <?php
+
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Helpers\EmailLhpRilisHelpers;
@@ -63,6 +65,7 @@ class DraftGelombangMikroController extends Controller
             ->with([
                 'lhps_medanlm',
                 'orderHeader',
+                'dataLapanganMedanLM'
             ])
             ->where('is_active', true)
             ->where('kategori_3', '27-Udara Lingkungan Kerja')
@@ -534,14 +537,13 @@ class DraftGelombangMikroController extends Controller
                     $parts = explode('-', $regulasi, 2);
 
                     $grouped[] = [
-                        "nama_regulasi"      => $parts[1] ?? '', 
+                        "nama_regulasi"      => $parts[1] ?? '',
                         "id_regulasi"        => $parts[0] ?? '',
                         "detail"             => $convertedDetails,
                         'observasi'          => $observasi[$i] ?? null,
                         'kesimpulan'         => $kesimpulan[$i] ?? null,
                         'informasi_sampling' => $informasiSampling[$i] ?? null,
                     ];
-
                 }
                 $final = [];
 
@@ -776,7 +778,6 @@ class DraftGelombangMikroController extends Controller
                     $detail->hasil_uji     = $details['hasil_uji'];
                     $detail->page          = $pageIndex + 1;
                     $detail->save();
-
                 }
             }
 
@@ -800,7 +801,6 @@ class DraftGelombangMikroController extends Controller
                     ->render('downloadLHPFinal');
                 $header->file_lhp = $fileName;
                 $header->save();
-
             }
             DB::commit();
             return response()->json([
@@ -1003,7 +1003,6 @@ class DraftGelombangMikroController extends Controller
                     'periode'         => $cekDetail->periode,
                     'karyawan'        => $this->karyawan,
                 ]);
-
             } else {
                 DB::rollBack();
                 return response()->json([
@@ -1098,5 +1097,4 @@ class DraftGelombangMikroController extends Controller
             ], 401);
         }
     }
-
 }

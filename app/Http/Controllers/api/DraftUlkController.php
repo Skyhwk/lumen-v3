@@ -1,6 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Helpers\HelperSatuan;
@@ -258,7 +259,7 @@ class DraftUlkController extends Controller
 
         $parameterAllowed = array_merge($parameterAllowed);
 
-        
+
         // Bersihkan duplikasi dan karakter aneh
         $parameterAllowed = array_unique(array_filter($parameterAllowed));
 
@@ -283,13 +284,13 @@ class DraftUlkController extends Controller
             GROUP_CONCAT(DISTINCT tanggal_sampling SEPARATOR ",") as tanggal_tugas,
             GROUP_CONCAT(DISTINCT tanggal_terima SEPARATOR ",") as tanggal_terima
         ')
-            ->with(['lhps_ling', 'orderHeader', 'udaraDebu'])
+            ->with(['lhps_ling', 'orderHeader', 'udaraDebu', 'detailLingkunganKerja'])
             ->where('is_active', true)
             ->where('kategori_3', '27-Udara Lingkungan Kerja')
             ->where('status', 2)
-            ->where(function($query) use ($parameterAllowed) {
+            ->where(function ($query) use ($parameterAllowed) {
                 foreach ($parameterAllowed as $param) {
-                    
+
                     $query->orWhere('parameter', 'LIKE', '%' . $param . '%');
                 }
             })
@@ -313,7 +314,7 @@ class DraftUlkController extends Controller
         // 3. Map data di memori
         $data->map(function ($item) use ($allLing, $allDirect, $allDebu, $allSenyawa, $allPartikulat) {
             $noSampelList = array_filter(explode(',', $item->no_sampel));
-            
+
             $lapangan = collect();
             foreach ($noSampelList as $no) {
                 if (isset($allLing[$no])) $lapangan = $lapangan->merge($allLing[$no]);
@@ -400,10 +401,10 @@ class DraftUlkController extends Controller
                 return explode(';', $item)[1] ?? null;
             }, $parameter);
 
-            if(count($hasil) > 1){
+            if (count($hasil) > 1) {
                 $data = MetodeSampling::where('kategori', '4-UDARA')
-                ->where('sub_kategori', strtoupper($subKategori[1]))
-                ->get();
+                    ->where('sub_kategori', strtoupper($subKategori[1]))
+                    ->get();
             } else {
                 $data = MasterBakumutu::whereIn('id_regulasi', $hasil_regulasi)->where('is_active', true)->select('method as metode_sampling')->distinct()->get();
             }
@@ -638,7 +639,7 @@ class DraftUlkController extends Controller
                 ->whereView('DraftUdaraLingkunganKerja')
                 ->render('downloadLHPFinal');
 
-                // dd($fileName);
+            // dd($fileName);
             $header->file_lhp = $fileName;
             $header->save();
 
@@ -849,7 +850,7 @@ class DraftUlkController extends Controller
                                 ->where('id_kategori', '4')
                                 ->where('is_active', true)
                                 ->first();
-                                // dump($item->no_sampel);
+                            // dump($item->no_sampel);
                             return [
                                 'id'            => $item->id,
                                 'id_parameter'  => $newQuery->id ?? null,
@@ -871,7 +872,7 @@ class DraftUlkController extends Controller
 
                 $parameters = Parameter::where(['id_kategori' => 4, 'is_active' => true])->whereIn('nama_lab', $listData->pluck('nama_lab'))->get()->map(fn($item) => ['id' => $item->id, 'parameter' => $item->nama_lab]);
                 $mdlUdara = MdlUdaraService::loadForParameterIds($parameters->pluck('id'));
-                $getHasilUji = fn ($index, $parameterId, $hasilUji) => MdlUdaraService::formatHasilUjiForDisplay(
+                $getHasilUji = fn($index, $parameterId, $hasilUji) => MdlUdaraService::formatHasilUjiForDisplay(
                     $hasilUji,
                     (int) $index,
                     $parameterId,
@@ -969,7 +970,7 @@ class DraftUlkController extends Controller
         $ws_value_lingkungan = (object) ($val->ws_lingkungan ?? []);
 
         $useWsUdara = collect((array) $val->ws_udara)
-            ->contains(fn ($v) => $v !== null && $v !== '');
+            ->contains(fn($v) => $v !== null && $v !== '');
 
         if ($useWsUdara) {
             $fKoreksiKey = "f_koreksi_$index";
@@ -1008,7 +1009,7 @@ class DraftUlkController extends Controller
             $methodsUsed[]         = $bakumutu->method;
         }
 
-        if($entry['hasil_uji'] == '##'){
+        if ($entry['hasil_uji'] == '##') {
             $entry['nilai_persyaratan'] = '-';
             $entry['jenis_persyaratan'] = '-';
             $entry['satuan'] = '-';

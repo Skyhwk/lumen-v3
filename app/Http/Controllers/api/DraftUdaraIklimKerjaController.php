@@ -1,6 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Models\HistoryAppReject;
@@ -47,7 +48,9 @@ class DraftUdaraIklimKerjaController extends Controller
             'lhps_iklim',
             'orderHeader' => function ($query) {
                 $query->select('id', 'nama_pic_order', 'jabatan_pic_order', 'no_pic_order', 'email_pic_order', 'alamat_sampling');
-            }
+            },
+            'dataLapanganIklimPanas',
+            'dataLapanganIklimDingin',
         ])
             ->selectRaw('order_detail.*, GROUP_CONCAT(no_sampel SEPARATOR ", ") as no_sampel, GROUP_CONCAT(regulasi SEPARATOR "||") as regulasi_all')
             ->where('is_approve', 0)
@@ -720,7 +723,7 @@ class DraftUdaraIklimKerjaController extends Controller
             ], 500);
         }
     }
-    
+
     public function handleApprove(Request $request, $isManual = true)
     {
         try {
@@ -810,7 +813,7 @@ class DraftUdaraIklimKerjaController extends Controller
                 }
 
                 $orderHeader = OrderHeader::where('id', $cekDetail->id_order_header)
-                ->first();
+                    ->first();
 
                 EmailLhpRilisHelpers::run([
                     'cfr'              => $data->no_lhp,
@@ -820,7 +823,6 @@ class DraftUdaraIklimKerjaController extends Controller
                     'periode'          => $cekDetail->periode,
                     'karyawan'         => $this->karyawan
                 ]);
-                
             } else {
                 DB::rollBack();
                 return response()->json([

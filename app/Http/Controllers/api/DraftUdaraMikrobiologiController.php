@@ -1,5 +1,7 @@
 <?php
+
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Helpers\EmailLhpRilisHelpers;
@@ -91,6 +93,7 @@ class DraftUdaraMikrobiologiController extends Controller
             ->with([
                 'lhps_microbiologi',
                 'orderHeader',
+                'detailMicrobiologi',
             ])
             ->where('is_active', true)
             ->whereIn('kategori_3', ["12-Udara Angka Kuman", '33-Mikrobiologi Udara', '27-Udara Lingkungan Kerja', '26-Kualitas Udara Dalam Ruang'])

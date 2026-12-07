@@ -1,5 +1,7 @@
 <?php
+
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Helpers\EmailLhpRilisHelpers;
@@ -56,6 +58,7 @@ class DraftUdaraSwabTestController extends Controller
             ->with([
                 'lhps_swab_udara',
                 'orderHeader',
+                'dataLapanganSwab',
             ])
             ->where('is_active', true)
             ->where('kategori_3', '46-Udara Swab Test')
@@ -208,7 +211,7 @@ class DraftUdaraSwabTestController extends Controller
                 // contoh: "143-Peraturan Menteri Kesehatan Nomor 7 Tahun 2019"
                 $id_regulasi   = null;
                 $nama_regulasi = null;
-                
+
                 // Hanya parse jika regulasi tidak null
                 if ($full_regulasi !== null) {
                     $parts_regulasi = explode('-', $full_regulasi, 2);
@@ -343,7 +346,6 @@ class DraftUdaraSwabTestController extends Controller
                         "deskripsi_titik" => $deskripsi_titik[$i] ?? null, // <-- ini dia
                         "detail"          => $convertedDetails,
                     ];
-
                 }
                 $final = [];
 
@@ -591,7 +593,6 @@ class DraftUdaraSwabTestController extends Controller
 
                         $detail->save();
                     }
-
                 }
             }
             if ($header != null) {
@@ -643,7 +644,6 @@ class DraftUdaraSwabTestController extends Controller
                     $header->file_lhp = $fileName;
                     $header->save();
                 }
-
             }
             DB::commit();
 
@@ -876,7 +876,6 @@ class DraftUdaraSwabTestController extends Controller
                     'periode'         => $cekDetail->periode,
                     'karyawan'        => $this->karyawan,
                 ]);
-
             } else {
                 DB::rollBack();
                 return response()->json([
@@ -971,5 +970,4 @@ class DraftUdaraSwabTestController extends Controller
             ], 401);
         }
     }
-
 }

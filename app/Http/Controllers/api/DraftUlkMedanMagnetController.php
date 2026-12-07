@@ -1,6 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 use App\Models\HistoryAppReject;
 
@@ -48,7 +49,8 @@ class DraftUlkMedanMagnetController extends Controller
             'orderHeader'
             => function ($query) {
                 $query->select('id', 'nama_pic_order', 'jabatan_pic_order', 'no_pic_order', 'email_pic_order', 'alamat_sampling');
-            }
+            },
+            'dataLapanganMedanLM'
         ])
             ->selectRaw('order_detail.*, GROUP_CONCAT(no_sampel SEPARATOR ", ") as no_sampel, GROUP_CONCAT(regulasi SEPARATOR "||") as regulasi_all')
             ->where('is_approve', 0)
@@ -156,7 +158,6 @@ class DraftUlkMedanMagnetController extends Controller
                 'message' => !empty($result) ? 'Available data retrieved successfully' : 'Belum ada method',
                 'data' => $result,
             ], 200);
-
         } catch (\Exception $e) {
             return response()->json([
                 'status' => false,
@@ -568,7 +569,6 @@ class DraftUlkMedanMagnetController extends Controller
                 'data' => $mainData,
                 'next_page' => $otherRegulations,
             ], 201);
-
         } catch (\Throwable $e) {
             return response()->json([
                 'status' => false,
@@ -700,7 +700,6 @@ class DraftUlkMedanMagnetController extends Controller
                     $job = new CombineLHPJob($data->no_lhp, $data->file_lhp, $data->no_order, $this->karyawan, $cekDetail->periode);
                     $this->dispatch($job);
                 }
-                
             } else {
                 DB::rollBack();
                 return response()->json([

@@ -1,6 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Models\HistoryAppReject;
@@ -51,7 +52,8 @@ class DraftUdaraKebisinganPersonalController extends Controller
             'orderHeader' =>
             function ($query) {
                 $query->select('id', 'nama_pic_order', 'jabatan_pic_order', 'no_pic_order', 'email_pic_order', 'alamat_sampling');
-            }
+            },
+            'dataLapanganKebisinganPersonal'
         ])
             ->selectRaw('order_detail.*, GROUP_CONCAT(no_sampel SEPARATOR ", ") as no_sampel')
             ->where('is_approve', 0)
@@ -252,10 +254,10 @@ class DraftUdaraKebisinganPersonalController extends Controller
                 $fileName = null;
 
                 $fileName = LhpTemplate::setDataDetail($details)
-                        ->setDataHeader($header)
-                        ->setDataCustom($custom)
-                        ->whereView('DraftKebisinganPersonal')
-                        ->render('downloadLHPFinal');
+                    ->setDataHeader($header)
+                    ->setDataCustom($custom)
+                    ->whereView('DraftKebisinganPersonal')
+                    ->render('downloadLHPFinal');
 
                 $header->file_lhp = $fileName;
                 $header->save();
@@ -319,9 +321,9 @@ class DraftUdaraKebisinganPersonalController extends Controller
             // Render ulang file LHP
             $detail = LhpsKebisinganPersonalDetail::where('id_header', $dataHeader->id)->get();
             $detail = collect($detail)->sortBy([
-                    ['tanggal_sampling', 'asc'],
-                    ['no_sampel', 'asc']
-                ])->values()->toArray();
+                ['tanggal_sampling', 'asc'],
+                ['no_sampel', 'asc']
+            ])->values()->toArray();
             $custom = collect(LhpsKebisinganPersonalCustom::where('id_header', $dataHeader->id)->get())
                 ->groupBy('page')
                 ->toArray();
@@ -334,10 +336,10 @@ class DraftUdaraKebisinganPersonalController extends Controller
             }
 
             $fileName = LhpTemplate::setDataDetail($detail)
-                        ->setDataHeader($dataHeader)
-                        ->setDataCustom($custom)
-                        ->whereView('DraftKebisinganPersonal')
-                        ->render('downloadLHPFinal');
+                ->setDataHeader($dataHeader)
+                ->setDataCustom($custom)
+                ->whereView('DraftKebisinganPersonal')
+                ->render('downloadLHPFinal');
 
             $dataHeader->file_lhp = $fileName;
             $dataHeader->save();
@@ -437,9 +439,9 @@ class DraftUdaraKebisinganPersonalController extends Controller
                 }
 
                 $detail = collect($detail)
-                ->sortBy('tanggal_sampling')
-                ->values()
-                ->toArray();
+                    ->sortBy('tanggal_sampling')
+                    ->values()
+                    ->toArray();
 
                 foreach ($custom as $idx => $cstm) {
                     $custom[$idx] = collect($cstm)
@@ -580,13 +582,13 @@ class DraftUdaraKebisinganPersonalController extends Controller
                 $cekDetail = OrderDetail::where('cfr', $data->no_lhp)->where('is_active', true)->first();
                 $cekLink = LinkLhp::where('no_order', $data->no_order)->where('periode', $cekDetail->periode)->first();
 
-                if($cekLink) {
+                if ($cekLink) {
                     $job = new CombineLHPJob($data->no_lhp, $data->file_lhp, $data->no_order, $this->karyawan, $cekDetail->periode);
                     $this->dispatch($job);
                 }
 
                 $orderHeader = OrderHeader::where('id', $cekDetail->id_order_header)
-                ->first();
+                    ->first();
 
                 EmailLhpRilisHelpers::run([
                     'cfr'              => $request->cfr,
@@ -596,7 +598,6 @@ class DraftUdaraKebisinganPersonalController extends Controller
                     'periode'          => $cekDetail->periode,
                     'karyawan'         => $this->karyawan
                 ]);
-
             } else {
                 DB::rollBack();
                 return response()->json([
@@ -927,10 +928,8 @@ class DraftUdaraKebisinganPersonalController extends Controller
             if ($m == 0.94) return 112;
 
             return '-';
-
         } catch (\Exception $e) {
             return '-';
         }
     }
-
 }
