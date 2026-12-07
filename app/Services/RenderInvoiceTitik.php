@@ -991,7 +991,6 @@ class RenderInvoiceTitik
             $sisa_tagihan = 0;
             $pajak = 0;
             $discGroupAmount = 0;
-            $discGroupPercent = null;
             $quotedTotalDpp = 0;
             $hasQuotedTotalDpp = false;
             
@@ -1010,9 +1009,6 @@ class RenderInvoiceTitik
                         : 0;
                     if ($groupAmt > 0) {
                         $discGroupAmount += (int) round($groupAmt);
-                        if ($discGroupPercent === null && isset($quotedRow->discount_group) && $quotedRow->discount_group !== null && $quotedRow->discount_group !== '') {
-                            $discGroupPercent = rtrim(trim((string) $quotedRow->discount_group), '%');
-                        }
                     }
                     if (isset($quotedRow->total_dpp) && $quotedRow->total_dpp !== null && $quotedRow->total_dpp !== '') {
                         $quotedTotalDpp += (int) round((float) $quotedRow->total_dpp);
@@ -1067,9 +1063,6 @@ class RenderInvoiceTitik
                 }
             }
             $diskonEfektif = $groupAlreadyInDiskon ? $diskon : ($diskon + $discGroupAmount);
-            $diskonLain = $groupAlreadyInDiskon
-                ? max(0, (int) $diskon - (int) $discGroupAmount)
-                : (int) $diskon;
             
             
             $pdf->writeHTML('
@@ -1107,28 +1100,15 @@ class RenderInvoiceTitik
                 </tr>
             ');
 
-            if ($discGroupAmount > 0) {
-                $discGroupLabel = $discGroupPercent !== null && $discGroupPercent !== ''
-                    ? 'DISC. GROUP ' . $discGroupPercent . ' %'
-                    : 'DISC. GROUP';
+            if ($diskonEfektif != 0) {
+                $afterDiskon = $hasQuotedTotalDpp ? $quotedTotalDpp : ($sub_total - $diskonEfektif);
 
-                $pdf->writeHTML('
-                    <tr class="line_">
-                    <td style="border: 1px solid; padding: 3px;" colspan="2"><span style="font-size: 10px;"><b>' . $discGroupLabel . '</b></span></td>
-                    <td style="border: 1px solid; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($discGroupAmount) . '</td></tr>
-                ');
-            }
-
-            if ($diskonLain != 0) {
                 $pdf->writeHTML('
                     <tr class="line_">
                     <td style="border: 1px solid; padding: 3px;" colspan="2"><span style="font-size: 10px;"><b>DISKON</b></span><br><span style="font-size: 7px;">(*Total Diskon)</span></td>
-                    <td style="border: 1px solid; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($diskonLain) . '</td></tr>
+                    <td style="border: 1px solid; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($diskonEfektif) . '</td></tr>
                 ');
-            }
 
-            if ($diskonEfektif != 0) {
-                $afterDiskon = $hasQuotedTotalDpp ? $quotedTotalDpp : ($sub_total - $diskonEfektif);
                 $pdf->writeHTML('
                     <tr class="line_">
                     <td style="border: 1px solid; padding: 3px;" colspan="2"><span style="font-size: 10px;"><b>TOTAL SETELAH DISKON</b></span></td>
