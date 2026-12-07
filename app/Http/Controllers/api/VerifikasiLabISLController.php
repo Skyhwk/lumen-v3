@@ -425,7 +425,7 @@ class VerifikasiLabISLController extends Controller
             $ftc->user_laboratory = $this->user_id;
             $ftc->save();
 
-            // Validasi template sync; pembentukan data Kode Analisa (foreach param) via job.
+            // Validasi sampel sebelum pencatatan Kode Analisa dijalankan lewat job.
             $kodeService = new KodeAnalisaService();
             $kodeService->validateForSample($no_sampel);
 

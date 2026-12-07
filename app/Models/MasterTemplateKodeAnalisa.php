@@ -23,8 +23,7 @@ class MasterTemplateKodeAnalisa extends Sector
         'created_at',
         'updated_by',
         'updated_at',
-        'deleted_by',
-        'deleted_at',
+        'is_active',
     ];
 
     protected $casts = [
@@ -34,7 +33,7 @@ class MasterTemplateKodeAnalisa extends Sector
 
     public function scopeActive($query)
     {
-        return $query->whereNull('deleted_at');
+        return $query->where('is_active', 1);
     }
 
     /**

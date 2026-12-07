@@ -13,12 +13,13 @@ use Carbon\Carbon;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use RuntimeException;
 use Throwable;
 
 class KodeAnalisaService
 {
     /**
-     * Validasi template dulu (sync) — batalkan request kalau ada parameter tanpa template.
+     * Pastikan sampel masih aktif sebelum pencatatan dijadwalkan.
      */
     public function validateForSample(string $noSampel): void
     {
@@ -31,20 +32,6 @@ class KodeAnalisaService
                 'no_sampel' => ['Order detail untuk sampel ' . $noSampel . ' tidak ditemukan.'],
             ]);
         }
-
-        $candidates = $this->buildCandidates($order);
-        if (empty($candidates)) {
-            return;
-        }
-
-        $missing = $this->validateTemplates($candidates, $order);
-        if (!empty($missing)) {
-            throw ValidationException::withMessages([
-                'template' => [
-                    'Template Kode Analisa belum ditemukan untuk parameter: ' . implode(', ', $missing) . '.',
-                ],
-            ]);
-        }
     }
 
     /**
@@ -53,7 +40,7 @@ class KodeAnalisaService
      */
     public function dispatchRecordForSample(string $noSampel, $tanggalScanned = null, string $source = 'scan_or_submit'): void
     {
-        $tanggal = Carbon::parse($tanggalScanned ?: Carbon::now('Asia/Jakarta'))
+        $tanggal = Carbon::parse($tanggalScanned ?: 'now', 'Asia/Jakarta')
             ->timezone('Asia/Jakarta')
             ->toDateString();
 
@@ -79,7 +66,7 @@ class KodeAnalisaService
      */
     public function recordForSample(string $noSampel, $tanggalScanned = null)
     {
-        $tanggal = Carbon::parse($tanggalScanned ?: Carbon::now('Asia/Jakarta'))
+        $tanggal = Carbon::parse($tanggalScanned ?: 'now', 'Asia/Jakarta')
             ->timezone('Asia/Jakarta')
             ->toDateString();
 
@@ -105,15 +92,6 @@ class KodeAnalisaService
                     return collect();
                 }
 
-                $missing = $this->validateTemplates($candidates, $order);
-                if (!empty($missing)) {
-                    throw ValidationException::withMessages([
-                        'template' => [
-                            'Template Kode Analisa belum ditemukan untuk parameter: ' . implode(', ', $missing) . '.',
-                        ],
-                    ]);
-                }
-
                 $existing = DataKodeAnalisa::where('no_sampel', $noSampel)
                     ->lockForUpdate()
                     ->get()
@@ -122,6 +100,7 @@ class KodeAnalisaService
                     });
 
                 $results = collect();
+                $next = null;
                 foreach ($candidates as $candidate) {
                     $key = $this->rowKey($candidate['jenis_botol'], (int) $candidate['id_parameter']);
                     if ($existing->has($key)) {
@@ -129,8 +108,22 @@ class KodeAnalisaService
                         continue;
                     }
 
-                    $candidate['no_sampel'] = $noSampel;
-                    $created = $this->insertWithUrut($candidate, $tanggal);
+                    if ($next === null) {
+                        $max = DataKodeAnalisa::where('tanggal_scanned', $tanggal)
+                            ->max(DB::raw('CAST(no_urut AS DECIMAL(10, 0))'));
+                        $next = (int) $max + 1;
+                    }
+
+                    $created = DataKodeAnalisa::create([
+                        'no_sampel' => $noSampel,
+                        'jenis_botol' => $candidate['jenis_botol'],
+                        'id_parameter' => $candidate['id_parameter'],
+                        'nama_parameter' => $candidate['nama_parameter'],
+                        'kode_analisa' => $candidate['kode_analisa'],
+                        'no_urut' => str_pad((string) $next, 3, '0', STR_PAD_LEFT),
+                        'tanggal_scanned' => $tanggal,
+                    ]);
+                    $next++;
                     $existing->put($key, $created);
                     $results->push($created);
                 }
@@ -301,29 +294,14 @@ class KodeAnalisaService
             }
         }
 
-        // Lengkapi kode_analisa dari template (setelah validasi).
         foreach ($candidates as &$candidate) {
             $template = $this->findTemplate($candidate['id_parameter'], $candidate['kategori']);
-            $candidate['kode_analisa'] = $template ? (string) $template->kode_analisa : null;
+            $kode = trim((string) ($template->kode_analisa ?? ''));
+            $candidate['kode_analisa'] = $kode !== '' ? $kode : 'N/A';
         }
         unset($candidate);
 
         return $candidates;
-    }
-
-    /**
-     * @param array<int, array> $candidates
-     * @return array<int, string> nama parameter tanpa template
-     */
-    protected function validateTemplates(array $candidates, OrderDetail $order): array
-    {
-        $missing = [];
-        foreach ($candidates as $candidate) {
-            if (empty($candidate['kode_analisa'])) {
-                $missing[] = $candidate['nama_parameter'];
-            }
-        }
-        return array_values(array_unique($missing));
     }
 
     protected function findTemplate(int $idParameter, string $kategori)
@@ -347,58 +325,6 @@ class KodeAnalisaService
         return $templates->first(function ($template) use ($idParameter) {
             return $template->matchesParameterId($idParameter);
         });
-    }
-
-    protected function insertWithUrut(array $candidate, string $tanggal): DataKodeAnalisa
-    {
-        $kode = (string) $candidate['kode_analisa'];
-        $lockName = 'kode-analisa-' . $kode . '-' . $tanggal;
-        $this->acquireLock($lockName);
-
-        try {
-            for ($attempt = 0; $attempt < 5; $attempt++) {
-                $existingSame = DataKodeAnalisa::where('no_sampel', $candidate['no_sampel'])
-                    ->where('jenis_botol', $candidate['jenis_botol'])
-                    ->where('id_parameter', $candidate['id_parameter'])
-                    ->lockForUpdate()
-                    ->first();
-                if ($existingSame) {
-                    return $existingSame;
-                }
-
-                $max = DataKodeAnalisa::where('kode_analisa', $kode)
-                    ->where('tanggal_scanned', $tanggal)
-                    ->lockForUpdate()
-                    ->get()
-                    ->max(function ($row) {
-                        return (int) $row->no_urut;
-                    });
-
-                $next = ((int) $max) + 1;
-                $noUrut = str_pad((string) $next, 3, '0', STR_PAD_LEFT);
-
-                try {
-                    return DataKodeAnalisa::create([
-                        'no_sampel' => $candidate['no_sampel'],
-                        'jenis_botol' => $candidate['jenis_botol'],
-                        'id_parameter' => $candidate['id_parameter'],
-                        'nama_parameter' => $candidate['nama_parameter'],
-                        'kode_analisa' => $kode,
-                        'no_urut' => $noUrut,
-                        'tanggal_scanned' => $tanggal,
-                    ]);
-                } catch (Throwable $e) {
-                    // Unique race: ulangi alokasi no_urut / re-fetch existing.
-                    if ($attempt >= 4) {
-                        throw $e;
-                    }
-                }
-            }
-        } finally {
-            $this->releaseLock($lockName);
-        }
-
-        throw new \RuntimeException('Gagal mengalokasikan no_urut Kode Analisa.');
     }
 
     protected function parseOrderParameters($raw): array
@@ -448,17 +374,24 @@ class KodeAnalisaService
 
     protected function acquireLock(string $name): void
     {
-        try {
-            DB::select('SELECT GET_LOCK(?, 10) as l', [$name]);
-        } catch (Throwable $e) {
-            // sqlite / non-mysql: ignore
+        if (DB::connection()->getDriverName() !== 'mysql') {
+            return;
+        }
+
+        [$result] = DB::connection()->selectFromWriteConnection('SELECT GET_LOCK(?, 10) as acquired', [$name]);
+        if ((int) $result->acquired !== 1) {
+            throw new RuntimeException('Gagal memperoleh kunci nomor urut harian Kode Analisa.');
         }
     }
 
     protected function releaseLock(string $name): void
     {
+        if (DB::connection()->getDriverName() !== 'mysql') {
+            return;
+        }
+
         try {
-            DB::select('SELECT RELEASE_LOCK(?) as l', [$name]);
+            DB::connection()->selectFromWriteConnection('SELECT RELEASE_LOCK(?)', [$name]);
         } catch (Throwable $e) {
             // ignore
         }

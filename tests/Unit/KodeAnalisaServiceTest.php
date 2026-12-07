@@ -17,7 +17,6 @@ use Illuminate\Support\Facades\Facade;
 use Illuminate\Translation\ArrayLoader;
 use Illuminate\Translation\Translator;
 use Illuminate\Validation\Factory;
-use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\TestCase;
 
 class KodeAnalisaServiceTest extends TestCase
@@ -90,6 +89,7 @@ class KodeAnalisaServiceTest extends TestCase
             $table->string('nama_kategori')->nullable();
             $table->text('nama_parameter')->nullable();
             $table->text('keterangan')->nullable();
+            $table->boolean('is_active')->default(true);
             $table->timestamp('deleted_at')->nullable();
         });
         $schema->create('data_kode_analisa', function (Blueprint $table) {
@@ -184,22 +184,20 @@ class KodeAnalisaServiceTest extends TestCase
         $bod = DataKodeAnalisa::where('no_sampel', 'ORD001/01')->where('id_parameter', 11)->first();
         $this->assertSame('H2SO4', $bod->jenis_botol);
         $this->assertSame('ORG', $bod->kode_analisa);
+        $this->assertSame(['001', '002', '003'], $rows->pluck('no_urut')->all());
     }
 
-    public function testSameKodeSameDayGetsSequentialUrutAndNextDayResets(): void
+    public function testDifferentCodesShareDailySequenceAndNextDayResets(): void
     {
         $this->seedSample('ORD002/01', [
             ['id' => 21, 'nama_lab' => 'Ag', 'regen' => 'ORI'],
         ], ['ORI'], [
-            ['kode' => 'TES', 'params' => ['21;Ag']],
+            ['kode' => 'AG1', 'params' => ['21;Ag']],
         ]);
         $this->seedSample('ORD002/02', [
             ['id' => 22, 'nama_lab' => 'Ag2', 'regen' => 'ORI'],
         ], ['ORI'], [
-            // reuse template TES for param 22
-        ]);
-        MasterTemplateKodeAnalisa::where('kode_analisa', 'TES')->update([
-            'nama_parameter' => json_encode(['21;Ag', '22;Ag2']),
+            ['kode' => 'AG2', 'params' => ['22;Ag2']],
         ]);
 
         $a = $this->service->recordForSample('ORD002/01', '2026-12-02')->first();
@@ -254,7 +252,7 @@ class KodeAnalisaServiceTest extends TestCase
         );
     }
 
-    public function testMissingTemplateAbortsWithoutInsertingAnyRow(): void
+    public function testMissingTemplateIsRecordedAsNaInTheDailySequence(): void
     {
         $this->seedSample('ORD004/01', [
             ['id' => 41, 'nama_lab' => 'pH', 'regen' => 'ORI'],
@@ -263,24 +261,35 @@ class KodeAnalisaServiceTest extends TestCase
             ['kode' => 'PHX', 'params' => ['41;pH']],
         ]);
 
-        try {
-            $this->service->validateForSample('ORD004/01');
-            $this->fail('Expected ValidationException on validate');
-        } catch (ValidationException $e) {
-            $msg = collect($e->errors())->flatten()->first();
-            $this->assertStringContainsString('Missing', $msg);
-            $this->assertStringContainsString('Template Kode Analisa belum ditemukan', $msg);
-        }
-
-        try {
-            $this->service->recordForSample('ORD004/01');
-            $this->fail('Expected ValidationException');
-        } catch (ValidationException $e) {
-            $msg = collect($e->errors())->flatten()->first();
-            $this->assertStringContainsString('Missing', $msg);
-        }
-
+        $this->service->validateForSample('ORD004/01');
         $this->assertSame(0, DataKodeAnalisa::where('no_sampel', 'ORD004/01')->count());
+
+        $rows = $this->service->recordForSample('ORD004/01', '2026-12-02');
+        $this->assertSame(['PHX', 'N/A'], $rows->pluck('kode_analisa')->all());
+        $this->assertSame(['001', '002'], $rows->pluck('no_urut')->all());
+        $this->assertSame('N/A002', $this->service->resolveKodeLengkap('ORD004/01', 42));
+    }
+
+    public function testDailySequenceUsesNumericMaximumOfExistingCodes(): void
+    {
+        foreach (['OLD1' => '999', 'OLD2' => '1000'] as $code => $number) {
+            DataKodeAnalisa::create([
+                'no_sampel' => 'LEGACY-' . $code,
+                'jenis_botol' => 'ORI',
+                'id_parameter' => 1,
+                'nama_parameter' => 'Legacy',
+                'kode_analisa' => $code,
+                'no_urut' => $number,
+                'tanggal_scanned' => '2026-12-02',
+            ]);
+        }
+
+        $this->seedSample('ORD006/01', [
+            ['id' => 61, 'nama_lab' => 'pH', 'regen' => 'ORI'],
+        ], ['ORI'], [['kode' => 'PHX', 'params' => ['61;pH']]]);
+
+        $row = $this->service->recordForSample('ORD006/01', '2026-12-02')->first();
+        $this->assertSame('1001', $row->no_urut);
     }
 
     public function testResolveMatchesSampleBotolAndParameterIncludingDualBotol(): void
