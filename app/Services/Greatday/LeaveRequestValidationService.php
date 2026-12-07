@@ -103,14 +103,7 @@ class LeaveRequestValidationService
             case self::TYPE_UNPAID:
                 return $this->validateUnpaidLeave($employee, $startDate, $endDate, $excludeHrRequestId, $excludeLegacyId);
             case self::TYPE_URGENT:
-                return $this->validateUrgentLeave(
-                    $employee,
-                    $startDate,
-                    $endDate,
-                    $hasAttachment,
-                    $excludeHrRequestId,
-                    $excludeLegacyId
-                );
+                return $this->validateUrgentLeave($employee, $startDate, $endDate, $hasAttachment);
             default:
                 return 'Jenis cuti tidak dikenali.';
         }
@@ -289,9 +282,7 @@ class LeaveRequestValidationService
         MasterKaryawan $employee,
         string $startDate,
         string $endDate,
-        bool $hasAttachment,
-        ?int $excludeHrRequestId,
-        ?int $excludeLegacyId
+        bool $hasAttachment
     ): ?string {
         if (!$this->leaveBalance->isEligibleForAnnualLeave($employee)) {
             return 'Cuti mendesak hanya untuk karyawan yang berhak mendapat cuti tahunan.';
@@ -316,18 +307,6 @@ class LeaveRequestValidationService
         $holidayAdjacency = $this->validateNotAdjacentToCompanyHoliday($startDate, $endDate);
         if ($holidayAdjacency !== null) {
             return $holidayAdjacency;
-        }
-
-        $rollingError = $this->validateRolling30DayLimit(
-            $employee,
-            $startDate,
-            $endDate,
-            $excludeHrRequestId,
-            $excludeLegacyId,
-            self::TYPE_URGENT
-        );
-        if ($rollingError !== null) {
-            return $rollingError;
         }
 
         return null;
@@ -425,7 +404,7 @@ class LeaveRequestValidationService
         $existingAnnual = $this->leaveBalance->annualLeaveWeekdayDates($employee, $excludeHrRequestId, $excludeLegacyId);
         $existingPhl = $this->leaveBalance->phlLeaveWeekdayDates($employee, $excludeHrRequestId, $excludeLegacyId);
 
-        $countsAsAnnual = $forType === self::TYPE_ANNUAL || $forType === self::TYPE_URGENT;
+        $countsAsAnnual = $forType === self::TYPE_ANNUAL;
         $newAnnual = $countsAsAnnual
             ? $this->leaveBalance->expandWeekdayDates($startDate, $endDate)
             : [];
@@ -447,7 +426,7 @@ class LeaveRequestValidationService
             $combined = $annualCount + $phlCount;
 
             if ($countsAsAnnual && $annualCount > $maxAnnual) {
-                return "Maksimal {$maxAnnual} hari kerja cuti tahunan/mendesak dalam {$windowDays} hari kalender (terlampaui per {$anchor->format('d-m-Y')}).";
+                return "Maksimal {$maxAnnual} hari kerja cuti tahunan dalam {$windowDays} hari kalender (terlampaui per {$anchor->format('d-m-Y')}). Jika perlu cuti lagi, gunakan pengajuan cuti mendesak.";
             }
             if ($forType === self::TYPE_PHL && $phlCount > $maxPhl) {
                 return "Maksimal {$maxPhl} hari kerja pengganti hari libur dalam {$windowDays} hari kalender (terlampaui per {$anchor->format('d-m-Y')}).";
