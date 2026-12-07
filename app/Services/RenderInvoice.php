@@ -1610,6 +1610,8 @@ class RenderInvoice
             $pajak = 0;
             $discGroupAmount = 0;
             $discGroupPercent = null;
+            $quotedTotalDpp = 0;
+            $hasQuotedTotalDpp = false;
 
             foreach ($harga1 as $idx => $detailHargaInvo) {
 
@@ -1629,6 +1631,10 @@ class RenderInvoice
                         if ($discGroupPercent === null && isset($quotedRow->discount_group) && $quotedRow->discount_group !== null && $quotedRow->discount_group !== '') {
                             $discGroupPercent = rtrim(trim((string) $quotedRow->discount_group), '%');
                         }
+                    }
+                    if (isset($quotedRow->total_dpp) && $quotedRow->total_dpp !== null && $quotedRow->total_dpp !== '') {
+                        $quotedTotalDpp += (int) round((float) $quotedRow->total_dpp);
+                        $hasQuotedTotalDpp = true;
                     }
                 }
 
@@ -1666,7 +1672,21 @@ class RenderInvoice
                     $pajak = 1;
                 }
             };
-            $diskonEfektif = $diskon + $discGroupAmount;
+
+            // total_discount kadang sudah include group (mayoritas), kadang belum (custom-only).
+            // Samakan TOTAL SETELAH DISKON ke total_dpp QT bila ada; jangan double-count group.
+            $groupAlreadyInDiskon = false;
+            if ($discGroupAmount > 0) {
+                if ($hasQuotedTotalDpp) {
+                    $groupAlreadyInDiskon = abs(($sub_total - $diskon) - $quotedTotalDpp) <= 1;
+                } elseif ($diskon >= $discGroupAmount) {
+                    $groupAlreadyInDiskon = true;
+                }
+            }
+            $diskonEfektif = $groupAlreadyInDiskon ? $diskon : ($diskon + $discGroupAmount);
+            $diskonLain = $groupAlreadyInDiskon
+                ? max(0, (int) $diskon - (int) $discGroupAmount)
+                : (int) $diskon;
             $spk = '';
             if ($dataHead->no_spk != null && $dataHead->no_faktur != null) {
                 $spk = '<span style="font-size:10px">- No. SPK: ' . $dataHead->no_spk . ' - No. Faktur: ' . $dataHead->no_faktur . '</span>';
@@ -1756,19 +1776,20 @@ class RenderInvoice
                 ');
             }
 
-            if ($diskon != 0 && $diskon != null) {
+            if ($diskonLain != 0) {
                 $pdf->writeHTML('
                     <tr >
                     <td style="border: 1px solid; padding: 3px;" width:60%;><span style="font-size: 10px;"><b>DISKON</b></span><br><span style="font-size: 7px;">(*Total Diskon)</span></td>
-                    <td style="border: 1px solid; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($diskon) . '</td></tr>
+                    <td style="border: 1px solid; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($diskonLain) . '</td></tr>
                 ');
             }
 
             if ($diskonEfektif != 0) {
+                $afterDiskon = $hasQuotedTotalDpp ? $quotedTotalDpp : ($sub_total - $diskonEfektif);
                 $pdf->writeHTML('
                     <tr >
                     <td style="border: 1px solid; padding: 3px;" width:60%;><span style="font-size: 10px;"><b>TOTAL SETELAH DISKON</b></span></td>
-                    <td style="border: 1px solid; width:33%; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($sub_total - $diskonEfektif) . '</td></tr>
+                    <td style="border: 1px solid; width:33%; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($afterDiskon) . '</td></tr>
                 ');
             }
 
