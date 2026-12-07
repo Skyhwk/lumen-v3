@@ -13,6 +13,7 @@ final class InvestigasiAwalWorkflowService
         InvestigasiAwalStatus::MENUNGGU_PENGESAHAN => 'Menunggu Pengesahan',
         InvestigasiAwalStatus::ISSUED => 'Terbit',
         InvestigasiAwalStatus::CANCELLED => 'Dibatalkan',
+        InvestigasiAwalStatus::VOID => 'Void',
     ];
 
     /** @var array<string, string> */
@@ -23,6 +24,7 @@ final class InvestigasiAwalWorkflowService
         'approve_legal' => 'Investigasi Diterbitkan (F1)',
         'approve_diketahui' => 'Pengesahan Diketahui',
         'reject_pengesahan' => 'Dikembalikan ke Pembuat',
+        'void' => 'Investigasi di-void',
     ];
 
     public static function statusLabel(?string $status): ?string

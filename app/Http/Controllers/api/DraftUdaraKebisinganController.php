@@ -80,6 +80,13 @@ class DraftUdaraKebisinganController extends Controller
             return $item;
         });
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection(
+            $data,
+            'lhps_kebisingan',
+            'tanggal_lhp',
+            'created_at'
+        );
+
         return Datatables::of($data)->make(true);
     }
 

@@ -2,16 +2,20 @@
 
 namespace App\Services;
 
-use App\Models\EmployeeDocumentSequence;
 use App\Models\MasterKaryawan;
 use App\Models\QrDocument;
 use App\Models\SuratPeringatanDisipliner;
 use App\Support\DisiplinerHonorific;
+use App\Support\DisiplinerSanksiJenis;
+use App\Support\SuratPeringatanListField;
+use App\Support\SuratPeringatanStatus;
+use App\Support\Terbilang;
 use App\Support\DisiplinerPdfHeader;
 use App\Support\DisiplinerPdfLayout;
 use App\Support\DokumenPageBackgroundWithNote;
+use App\Services\Greatday\DynamicApprovalChainService;
 use Carbon\Carbon;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use RuntimeException;
 use SimpleSoftwareIO\QrCode\Facades\QrCode;
@@ -22,154 +26,7 @@ class SuratPeringatanDocumentService
 
     private const PAGE_BACKGROUND = 'images/dokumen-karyawan-page-background.png';
 
-    public const VALIDITY_MONTHS = [
-        SuratPeringatanDisipliner::TYPE_SP1 => 6,
-        SuratPeringatanDisipliner::TYPE_SP2 => 9,
-        SuratPeringatanDisipliner::TYPE_SP3 => 12,
-    ];
-
-    public static function defaultMasaBerlakuBulan(string $jenisPeringatan): int
-    {
-        $type = strtoupper(trim($jenisPeringatan));
-
-        return self::VALIDITY_MONTHS[$type] ?? self::VALIDITY_MONTHS[SuratPeringatanDisipliner::TYPE_SP1];
-    }
-
-    public static function defaultBentukSanksi(string $jenisPeringatan): string
-    {
-        $type = strtoupper(trim($jenisPeringatan));
-        $map = [
-            SuratPeringatanDisipliner::TYPE_SP1 => 'Surat Peringatan 1 (SP-1) dan evaluasi kinerja',
-            SuratPeringatanDisipliner::TYPE_SP2 => 'Surat Peringatan 2 (SP-2) dan tindakan disiplin lanjutan',
-            SuratPeringatanDisipliner::TYPE_SP3 => 'Surat Peringatan 3 (SP-3) dan tindakan disiplin sesuai ketentuan perusahaan',
-        ];
-
-        return $map[$type] ?? $map[SuratPeringatanDisipliner::TYPE_SP1];
-    }
-
-    private const TYPE_PREFIX = [
-        SuratPeringatanDisipliner::TYPE_SP1 => 'ISL/SP1/',
-        SuratPeringatanDisipliner::TYPE_SP2 => 'ISL/SP2/',
-        SuratPeringatanDisipliner::TYPE_SP3 => 'ISL/SP3/',
-    ];
-
-    public function assertCanIssue(string $jenisPeringatan, int $karyawanId, ?int $excludeId = null): void
-    {
-        $jenisPeringatan = strtoupper(trim($jenisPeringatan));
-
-        if ($jenisPeringatan === SuratPeringatanDisipliner::TYPE_SP1) {
-            return;
-        }
-
-        if ($jenisPeringatan === SuratPeringatanDisipliner::TYPE_SP2) {
-            if (!$this->hasIssuedType($karyawanId, SuratPeringatanDisipliner::TYPE_SP1, $excludeId)) {
-                throw new RuntimeException('SP2 hanya dapat diterbitkan jika karyawan sudah memiliki SP1 yang aktif.');
-            }
-
-            return;
-        }
-
-        if ($jenisPeringatan === SuratPeringatanDisipliner::TYPE_SP3) {
-            if (!$this->hasIssuedType($karyawanId, SuratPeringatanDisipliner::TYPE_SP2, $excludeId)) {
-                throw new RuntimeException('SP3 hanya dapat diterbitkan jika karyawan sudah memiliki SP2 yang aktif.');
-            }
-
-            return;
-        }
-
-        throw new RuntimeException('Jenis surat peringatan tidak valid.');
-    }
-
-    public function suggestJenisPeringatan(int $karyawanId): string
-    {
-        if (!$this->hasIssuedType($karyawanId, SuratPeringatanDisipliner::TYPE_SP1)) {
-            return SuratPeringatanDisipliner::TYPE_SP1;
-        }
-
-        if (!$this->hasIssuedType($karyawanId, SuratPeringatanDisipliner::TYPE_SP2)) {
-            return SuratPeringatanDisipliner::TYPE_SP2;
-        }
-
-        return SuratPeringatanDisipliner::TYPE_SP3;
-    }
-
-    public function resolveIdSuratSebelumnya(int $karyawanId, string $jenisPeringatan): ?int
-    {
-        $jenisPeringatan = strtoupper(trim($jenisPeringatan));
-        $lookupType = null;
-
-        if ($jenisPeringatan === SuratPeringatanDisipliner::TYPE_SP2) {
-            $lookupType = SuratPeringatanDisipliner::TYPE_SP1;
-        } elseif ($jenisPeringatan === SuratPeringatanDisipliner::TYPE_SP3) {
-            $lookupType = SuratPeringatanDisipliner::TYPE_SP2;
-        }
-
-        if ($lookupType === null) {
-            return null;
-        }
-
-        $previous = SuratPeringatanDisipliner::query()
-            ->where('karyawan_id', $karyawanId)
-            ->where('jenis_peringatan', $lookupType)
-            ->where('status', SuratPeringatanDisipliner::STATUS_ISSUED)
-            ->where('is_active', true)
-            ->orderByDesc('tanggal_terbit')
-            ->orderByDesc('id')
-            ->first();
-
-        return $previous ? (int) $previous->id : null;
-    }
-
-    public function allocateDocumentNumber(string $jenisPeringatan, ?int $year = null): array
-    {
-        $jenisPeringatan = strtoupper(trim($jenisPeringatan));
-        $prefix = self::TYPE_PREFIX[$jenisPeringatan] ?? null;
-
-        if ($prefix === null) {
-            throw new RuntimeException('Jenis surat peringatan tidak valid.');
-        }
-
-        $year = $year ?? (int) date('Y');
-        $documentType = 'SURAT_' . $jenisPeringatan;
-
-        return DB::transaction(function () use ($documentType, $prefix, $year) {
-            $now = date('Y-m-d H:i:s');
-
-            DB::table('employee_document_sequences')->insertOrIgnore([
-                'document_type' => $documentType,
-                'prefix' => $prefix,
-                'year' => $year,
-                'last_number' => 0,
-                'padding' => 4,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
-
-            $sequence = EmployeeDocumentSequence::where('document_type', $documentType)
-                ->where('year', $year)
-                ->lockForUpdate()
-                ->first();
-
-            if (!$sequence) {
-                throw new RuntimeException('Sequence nomor surat peringatan gagal dibuat.');
-            }
-
-            $sequence->prefix = $prefix;
-            $sequence->padding = 4;
-            $sequence->last_number = ((int) $sequence->last_number) + 1;
-            $sequence->save();
-
-            $nomorSurat = $prefix
-                . substr((string) $year, -2)
-                . str_pad((string) $sequence->last_number, 4, '0', STR_PAD_LEFT);
-
-            return [
-                'nomor_surat' => $nomorSurat,
-                'tahun' => $year,
-                'urutan' => (int) $sequence->last_number,
-            ];
-        });
-    }
+    public const DEFAULT_MASA_BERLAKU_BULAN = 6;
 
     public function hasStoredPdf(SuratPeringatanDisipliner $letter): bool
     {
@@ -183,30 +40,32 @@ class SuratPeringatanDocumentService
         return is_file($fullPath) && filesize($fullPath) > 0;
     }
 
-    /** Hapus arsip PDF agar view berikutnya render ulang (setelah edit / pengesahan QR). */
     public function invalidateStoredPdf(SuratPeringatanDisipliner $letter): void
     {
-        $relativePath = trim((string) ($letter->file_path ?? ''));
-        if ($relativePath !== '') {
-            $fullPath = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $relativePath));
-            if (is_file($fullPath)) {
-                @unlink($fullPath);
-            }
-        }
+        $this->unlinkPublicPdf($letter->file_path ?? '');
+        $this->unlinkPublicPdf($letter->file_path_manual ?? '');
 
+        $dirty = false;
         if ($letter->file_path || $letter->nama_berkas || $letter->file_size) {
             $letter->nama_berkas = null;
             $letter->file_path = null;
             $letter->file_size = null;
+            $dirty = true;
+        }
+        if (Schema::hasColumn('surat_peringatan_disipliner', 'file_path_manual')) {
+            if ($letter->file_path_manual || $letter->nama_berkas_manual) {
+                $letter->file_path_manual = null;
+                $letter->nama_berkas_manual = null;
+                $dirty = true;
+            }
+        }
+        if ($dirty) {
             $letter->timestamps = false;
             $letter->save();
             $letter->timestamps = true;
         }
     }
 
-    /**
-     * Ambil PDF dari arsip disk jika ada; jika tidak, render lalu simpan.
-     */
     public function resolvePdfBinary(SuratPeringatanDisipliner $letter, object $detailRow): string
     {
         if ($this->hasStoredPdf($letter)) {
@@ -218,7 +77,6 @@ class SuratPeringatanDocumentService
         return $this->readPdfBinary($letter->fresh());
     }
 
-    /** Paksa render ulang dari blade terbaru dan timpa arsip PDF di disk. */
     public function regenerateStoredPdf(SuratPeringatanDisipliner $letter, object $detailRow): SuratPeringatanDisipliner
     {
         $linkedQr = trim((string) ($letter->file_qr ?? ''));
@@ -226,47 +84,67 @@ class SuratPeringatanDocumentService
             GenerateQrDocumentDisipliner::ensurePublicSvgForFile($linkedQr);
         }
 
-        $letter->load('suratSebelumnya');
-
         return $this->generateAndStorePdf($letter, $detailRow);
     }
 
     public function generateAndStorePdf(SuratPeringatanDisipliner $letter, object $detailRow): SuratPeringatanDisipliner
     {
-        $previousRelativePath = trim((string) ($letter->file_path ?? ''));
+        $digital = $this->writePdfVariant(
+            $letter,
+            $this->renderPdf($letter, $detailRow, false),
+            false
+        );
+        $letter->nama_berkas = $digital['fileName'];
+        $letter->file_path = $digital['relativePath'];
+        $letter->file_size = $digital['size'];
 
-        $pdfBinary = $this->renderPdf($letter, $detailRow);
-        $directory = public_path(self::STORAGE_DIR . '/' . $letter->karyawan_id);
-
-        if (!is_dir($directory) && !mkdir($directory, 0755, true) && !is_dir($directory)) {
-            throw new RuntimeException('Folder arsip surat peringatan gagal dibuat.');
+        if (
+            SuratPeringatanStatus::isPostPengesahan((string) $letter->status)
+            && Schema::hasColumn('surat_peringatan_disipliner', 'file_path_manual')
+        ) {
+            $manual = $this->writePdfVariant(
+                $letter,
+                $this->renderPdf($letter, $detailRow, true),
+                true
+            );
+            $letter->nama_berkas_manual = $manual['fileName'];
+            $letter->file_path_manual = $manual['relativePath'];
         }
 
-        $safeNumber = preg_replace('/[^A-Za-z0-9._-]+/', '_', $letter->nomor_surat);
-        $fileName = $safeNumber . '.pdf';
-        $fullPath = $directory . DIRECTORY_SEPARATOR . $fileName;
-
-        if (file_put_contents($fullPath, $pdfBinary) === false) {
-            throw new RuntimeException('Gagal menyimpan file PDF surat peringatan.');
-        }
-
-        $relativePath = self::STORAGE_DIR . '/' . $letter->karyawan_id . '/' . $fileName;
-
-        if ($previousRelativePath !== '' && $previousRelativePath !== $relativePath) {
-            $oldFullPath = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $previousRelativePath));
-            if (is_file($oldFullPath)) {
-                @unlink($oldFullPath);
-            }
-        }
-
-        $letter->nama_berkas = $fileName;
-        $letter->file_path = $relativePath;
-        $letter->file_size = filesize($fullPath) ?: null;
         $letter->timestamps = false;
         $letter->save();
         $letter->timestamps = true;
 
         return $letter->fresh();
+    }
+
+    public function hasStoredManualPdf(SuratPeringatanDisipliner $letter): bool
+    {
+        $relativePath = trim((string) ($letter->file_path_manual ?? ''));
+        if ($relativePath === '') {
+            return false;
+        }
+        $fullPath = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $relativePath));
+
+        return is_file($fullPath) && filesize($fullPath) > 0;
+    }
+
+    public function resolveManualPdfBinary(SuratPeringatanDisipliner $letter, object $detailRow): string
+    {
+        if (!SuratPeringatanStatus::isPostPengesahan((string) $letter->status)) {
+            throw new RuntimeException('Versi TTD basah hanya tersedia setelah dokumen disahkan.');
+        }
+        if ($this->hasStoredManualPdf($letter)) {
+            return $this->readPdfAtPath((string) $letter->file_path_manual);
+        }
+
+        $this->generateAndStorePdf($letter, $detailRow);
+        $fresh = $letter->fresh();
+        if (!$this->hasStoredManualPdf($fresh)) {
+            throw new RuntimeException('File versi TTD basah gagal dibuat.');
+        }
+
+        return $this->readPdfAtPath((string) $fresh->file_path_manual);
     }
 
     public function readPdfBinary(SuratPeringatanDisipliner $letter): string
@@ -275,32 +153,14 @@ class SuratPeringatanDocumentService
             throw new RuntimeException('File surat peringatan belum tersedia di server.');
         }
 
-        $fullPath = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, (string) $letter->file_path));
-        $binary = file_get_contents($fullPath);
-
-        if ($binary === false || $binary === '') {
-            throw new RuntimeException('File surat peringatan tidak dapat dibaca.');
-        }
-
-        return $binary;
+        return $this->readPdfAtPath((string) $letter->file_path);
     }
 
-    public function renderPdf(SuratPeringatanDisipliner $letter, object $detailRow): string
+    public function renderPdf(SuratPeringatanDisipliner $letter, object $detailRow, bool $wetSignature = false): string
     {
         Carbon::setLocale('id');
 
-        $issueDate = $letter->tanggal_terbit
-            ? Carbon::parse($letter->tanggal_terbit)->locale('id')
-            : Carbon::now()->locale('id');
-
-        $spMeta = $this->resolveSpMeta($letter->jenis_peringatan);
-        $validityMonths = (int) ($letter->masa_berlaku_bulan ?: self::defaultMasaBerlakuBulan($spMeta['type']));
-        $validityStart = $letter->tanggal_berlaku_mulai
-            ? Carbon::parse($letter->tanggal_berlaku_mulai)->locale('id')
-            : $issueDate->copy();
-        $validityEnd = $letter->tanggal_berlaku_selesai
-            ? Carbon::parse($letter->tanggal_berlaku_selesai)->locale('id')
-            : $validityStart->copy()->addMonthsNoOverflow($validityMonths);
+        $issueDate = $this->resolveSignatureDate($letter);
 
         $employeeRow = MasterKaryawan::query()
             ->with('cabang')
@@ -311,44 +171,111 @@ class SuratPeringatanDocumentService
         if ($employeeRow && $employeeRow->cabang) {
             $placement = trim((string) $employeeRow->cabang->nama_cabang) ?: '-';
         }
+
         $namaRaw = trim((string) ($detailRow->nama_lengkap ?? ''));
         $nama = $namaRaw !== '' ? Str::title(mb_strtolower($namaRaw, 'UTF-8')) : '-';
         $nik = trim((string) ($detailRow->nik_karyawan ?? ''));
         $employeeNameNik = $nik !== '' ? $nama . ' / ' . $nik : $nama;
 
-        $violationCategory = trim((string) $letter->jenis_pelanggaran);
-        $hrNotesHtml = trim((string) $letter->catatan_hrd);
-        $sanctionText = trim((string) $letter->bentuk_sanksi)
-            ?: self::defaultBentukSanksi($spMeta['type']);
+        $divisi = trim((string) ($detailRow->nama_divisi ?? ''));
+        if ($divisi === '') {
+            $divisi = trim((string) ($detailRow->department ?? '')) ?: '-';
+        }
+        $posisi = trim((string) ($detailRow->department ?? ''));
+        $divisionName = ($posisi !== '' && $posisi !== $divisi)
+            ? $divisi . ' / ' . $posisi
+            : $divisi;
 
-        $qrImagePath = $this->resolveQrImageForPdf(trim((string) ($letter->file_qr ?? '')));
+        $positionName = trim((string) ($detailRow->jabatan ?? '')) ?: '-';
+        $spMeta = $this->resolveSpMeta((string) ($letter->jenis_peringatan ?? 'SP1'));
+        $rawDasar = trim((string) ($letter->dasar_penerbitan ?? ''));
+        if ($rawDasar === '') {
+            $rawDasar = trim((string) ($letter->jenis_pelanggaran ?? ''));
+        }
+        $dasarHtml = $this->buildNumberedListHtml($rawDasar);
+        $violationHtml = $this->buildNumberedListHtml((string) ($letter->uraian_pelanggaran ?? ''));
+        $catatanHtml = $this->buildCatatanHtml((string) ($letter->catatan_hrd ?? ''), $honorific);
 
-        $refNumber = trim((string) $letter->nomor_surat)
-            ?: $this->formatRefNumber($letter, $issueDate, $spMeta['number']);
+        $validityMonths = (int) ($letter->masa_berlaku_bulan ?: self::DEFAULT_MASA_BERLAKU_BULAN);
+        $validity = self::computeValidityRange(
+            $this->formatDateOnly($letter->tanggal_terbit) ?: $issueDate->format('Y-m-d'),
+            $validityMonths
+        );
+        $validityStartLabel = $validity['mulai']
+            ? $this->parseDateOnlyCarbon($validity['mulai'])->locale('id')->translatedFormat('d F Y')
+            : '-';
+        $validityEndLabel = $validity['selesai']
+            ? $this->parseDateOnlyCarbon($validity['selesai'])->locale('id')->translatedFormat('d F Y')
+            : '-';
+
+        $refNumber = trim((string) $letter->nomor_surat);
         $headerTitle = 'SURAT PERINGATAN ' . $spMeta['number'] . ' (SP-' . $spMeta['number'] . ')';
         $headerRef = 'Ref : ' . $refNumber;
 
+        $qrImagePath = $wetSignature
+            ? null
+            : $this->resolveQrImageForPdf(trim((string) ($letter->file_qr ?? '')));
+
+        $signatoryName = trim((string) ($letter->nama_penandatangan ?? ''));
+        $signatoryTitle = trim((string) ($letter->jabatan_penandatangan ?? ''));
+        $knowing = $wetSignature ? $this->resolveRecipientKnowingParty($employeeRow) : ['nama' => '', 'jabatan' => ''];
+
+        $denganSanksi = (bool) ($letter->dengan_sanksi ?? false);
+        $sanksiParts = [];
+        if ($denganSanksi && DisiplinerSanksiJenis::hasGantiRugi($letter->jenis_sanksi ?? '')) {
+            $nominal = (float) ($letter->nominal_ganti_rugi ?? 0);
+            $sanksiParts[] = $honorific
+                . ' diwajibkan untuk mengganti kerugian atas biaya yang timbul akibat kelalaian tersebut yaitu sebesar '
+                . Terbilang::formatRp($nominal)
+                . ' (' . Terbilang::rupiah($nominal) . ').';
+        }
+        if ($denganSanksi && DisiplinerSanksiJenis::hasLainnya($letter->jenis_sanksi ?? '')) {
+            $lainnya = trim((string) ($letter->sanksi_lainnya_text ?? ''));
+            if ($lainnya !== '') {
+                $sanksiParts[] = nl2br(htmlspecialchars($lainnya, ENT_QUOTES, 'UTF-8'), false);
+            }
+        }
+        if ($sanksiParts === [] && !$denganSanksi && trim((string) ($letter->bentuk_sanksi ?? '')) !== '') {
+            $legacy = trim((string) $letter->bentuk_sanksi);
+            $sanksiParts[] = nl2br(htmlspecialchars($legacy, ENT_QUOTES, 'UTF-8'), false);
+            $denganSanksi = true;
+        }
+        $sanksiHtml = '';
+        foreach ($sanksiParts as $idx => $part) {
+            $sanksiHtml .= $this->numberedItemHtml(($idx + 1) . '.', $part, true);
+        }
+
         $html = view('disipliner.surat-peringatan', [
-            'spLevelNumber' => $spMeta['number'],
-            'spLevelRoman' => $spMeta['roman'],
-            'refNumber' => $refNumber,
             'employeeNameNik' => $employeeNameNik,
-            'divisionName' => trim((string) ($detailRow->nama_divisi ?? ($detailRow->department ?? ''))) ?: '-',
-            'positionName' => trim((string) ($detailRow->jabatan ?? '')) ?: '-',
+            'employeeName' => $nama,
+            'divisionName' => $divisionName,
+            'positionName' => $positionName,
             'placementName' => $placement,
-            'violationCategory' => $violationCategory,
-            'violationDescription' => trim((string) $letter->uraian_pelanggaran) ?: '<p>-</p>',
-            'hrNotesHtml' => $hrNotesHtml !== '' ? $hrNotesHtml : '',
-            'sanctionText' => $sanctionText,
+            'dasarHtml' => $dasarHtml,
+            'violationHtml' => $violationHtml,
+            'catatanHtml' => $catatanHtml,
+            'honorific' => $honorific,
+            'denganSanksi' => $denganSanksi,
+            'sanksiHtml' => $sanksiHtml,
             'validityMonths' => $validityMonths,
             'validityMonthsTerbilang' => $this->terbilang($validityMonths),
-            'validityStartLabel' => $validityStart->translatedFormat('d F Y'),
-            'validityEndLabel' => $validityEnd->translatedFormat('d F Y'),
-            'honorific' => $honorific,
+            'validityStartLabel' => $validityStartLabel,
+            'validityEndLabel' => $validityEndLabel,
+            'spLevelNumber' => $spMeta['number'],
+            'spLevelRoman' => $spMeta['roman'],
             'nextSpLabel' => $spMeta['next_label'],
+            'isSp3' => $spMeta['type'] === SuratPeringatanDisipliner::TYPE_SP3,
             'issueDateLong' => $issueDate->translatedFormat('d F Y'),
             'qrImagePath' => $qrImagePath,
-            'isApproved' => $letter->status === SuratPeringatanDisipliner::STATUS_ISSUED,
+            'wetSignature' => $wetSignature,
+            'signerName' => $signatoryName,
+            'signerTitle' => $signatoryTitle,
+            'recipientName' => $nama,
+            'recipientTitle' => $positionName !== '-' ? $positionName : '',
+            'knowingName' => $knowing['nama'],
+            'knowingTitle' => $knowing['jabatan'],
+            'signatoryName' => $signatoryName,
+            'signatoryTitle' => $signatoryTitle,
         ])->render();
 
         $fontDirs = (new \Mpdf\Config\ConfigVariables())->getDefaults()['fontDir'];
@@ -371,7 +298,7 @@ class SuratPeringatanDocumentService
             DisiplinerPdfHeader::resolveLogoPath(),
             $headerTitle,
             $headerRef,
-            false
+            true
         );
         $pdf->SetHTMLHeader($headerHtml);
         $pdf->SetHTMLHeader($headerHtml, 'E');
@@ -406,19 +333,318 @@ class SuratPeringatanDocumentService
         return $output;
     }
 
-    private function hasIssuedType(int $karyawanId, string $type, ?int $excludeId = null): bool
+    /**
+     * Catatan mengikuti template master:
+     * 1. Perusahaan berharap {Saudara/i} dapat {isian improvement plan}.
+     * 2. Evaluasi akan dilakukan secara berkala setiap bulan selama masa berlaku Surat Peringatan ini.
+     */
+    private function buildCatatanHtml(string $raw, string $honorific): string
     {
-        $query = SuratPeringatanDisipliner::query()
-            ->where('karyawan_id', $karyawanId)
-            ->where('jenis_peringatan', $type)
-            ->where('status', SuratPeringatanDisipliner::STATUS_ISSUED)
-            ->where('is_active', true);
+        $point1 = $this->formatCatatanPoint1($raw, $honorific);
+        $point2 = 'Evaluasi akan dilakukan secara berkala setiap bulan selama masa berlaku Surat Peringatan ini.';
 
-        if ($excludeId) {
-            $query->where('id', '!=', $excludeId);
+        return $this->numberedItemHtml('1.', $point1)
+            . $this->numberedItemHtml('2.', $point2);
+    }
+
+    private function formatCatatanPoint1(string $raw, string $honorific): string
+    {
+        $plain = trim(html_entity_decode(strip_tags($raw), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+        $plain = preg_replace('/[ \t]+/u', ' ', $plain) ?? $plain;
+        $plain = preg_replace('/\s*\n\s*/u', ' ', $plain) ?? $plain;
+        $plain = trim((string) $plain);
+
+        $plain = preg_replace('/\s*2\.\s*Evaluasi akan dilakukan.*$/iu', '', $plain) ?? $plain;
+        $plain = preg_replace('/^\s*1\.\s*/u', '', $plain) ?? $plain;
+        $plain = trim((string) $plain);
+
+        $honorific = trim($honorific) !== '' ? trim($honorific) : 'Saudara/i';
+        $defaultPlan = 'memperbaiki kinerja dan tidak mengulangi pelanggaran yang sama';
+
+        if ($plain === '') {
+            $plain = $defaultPlan;
         }
 
-        return $query->exists();
+        if (preg_match('/^Perusahaan berharap\b/iu', $plain) === 1) {
+            return $plain;
+        }
+
+        if (preg_match('/^dapat\s+/iu', $plain) === 1) {
+            return 'Perusahaan berharap ' . $honorific . ' ' . $plain;
+        }
+
+        return 'Perusahaan berharap ' . $honorific . ' dapat ' . $plain;
+    }
+
+    private function numberedItemHtml(string $mark, string $text, bool $alreadyHtml = false): string
+    {
+        $body = $alreadyHtml ? $text : htmlspecialchars($text, ENT_QUOTES, 'UTF-8');
+
+        return '<p class="num-line">'
+            . htmlspecialchars($mark, ENT_QUOTES, 'UTF-8')
+            . '&nbsp;'
+            . $body
+            . '</p>';
+    }
+
+    private function buildNumberedListHtml(string $raw): string
+    {
+        $raw = trim($raw);
+        if ($raw === '') {
+            return $this->numberedItemHtml('1.', '-');
+        }
+
+        $items = $this->extractViolationItems($raw);
+        if ($items === []) {
+            return $this->numberedItemHtml('1.', '-');
+        }
+
+        $out = '';
+        $n = 1;
+        foreach ($items as $line) {
+            $line = preg_replace('/^-\s*/', '', trim($line));
+            $line = preg_replace('/^\d+\.\s*/', '', (string) $line);
+            $bodyHtml = $this->formatViolationItemBodyHtml($line);
+            if ($bodyHtml === '') {
+                continue;
+            }
+            $out .= $this->numberedItemHtml($n . '.', $bodyHtml, true);
+            $n++;
+        }
+
+        return $out !== '' ? $out : $this->numberedItemHtml('1.', '-');
+    }
+
+    /**
+     * Satu poin dasar: baris pembuka + sub-poin • (tabel agar wrap & indent rapi di mPDF).
+     */
+    private function formatViolationItemBodyHtml(string $line): string
+    {
+        $line = trim($line);
+        if ($line === '') {
+            return '';
+        }
+
+        $parts = preg_split('/\r\n|\r|\n/', $line);
+        $intro = [];
+        $bullets = [];
+
+        foreach ($parts as $part) {
+            $part = trim($part);
+            if ($part === '') {
+                continue;
+            }
+
+            if (preg_match('/^(?:[•\x{2022}\x{00B7}]|-|–)\s*(.*)$/u', $part, $m)) {
+                $text = trim((string) ($m[1] ?? ''));
+                if ($text !== '') {
+                    $bullets[] = $text;
+                }
+                continue;
+            }
+
+            if ($bullets === []) {
+                $intro[] = $part;
+            } elseif ($bullets !== []) {
+                $bullets[count($bullets) - 1] .= ' ' . $part;
+            }
+        }
+
+        if ($bullets === []) {
+            return nl2br(htmlspecialchars($line, ENT_QUOTES, 'UTF-8'), false);
+        }
+
+        $chunks = [];
+        if ($intro !== []) {
+            $chunks[] = htmlspecialchars(implode(' ', $intro), ENT_QUOTES, 'UTF-8');
+        }
+        foreach ($bullets as $bulletText) {
+            $chunks[] = '•&nbsp;' . htmlspecialchars($bulletText, ENT_QUOTES, 'UTF-8');
+        }
+
+        return implode('<br>', $chunks);
+    }
+
+    /** @return list<string> */
+    private function extractViolationItems(string $html): array
+    {
+        $fromJson = SuratPeringatanListField::decode($html);
+        if ($fromJson !== []) {
+            return $fromJson;
+        }
+
+        if (preg_match_all('/<li[^>]*>(.*?)<\/li>/is', $html, $matches) && !empty($matches[1])) {
+            $items = [];
+            foreach ($matches[1] as $chunk) {
+                $text = trim(html_entity_decode(strip_tags($chunk), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                if ($text !== '') {
+                    $items[] = $text;
+                }
+            }
+
+            if ($items !== []) {
+                return $items;
+            }
+        }
+
+        if (preg_match_all('/<p[^>]*>(.*?)<\/p>/is', $html, $matches) && !empty($matches[1])) {
+            $items = [];
+            foreach ($matches[1] as $chunk) {
+                $text = trim(html_entity_decode(strip_tags($chunk), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                if ($text !== '') {
+                    $items[] = $text;
+                }
+            }
+
+            if ($items !== []) {
+                return $items;
+            }
+        }
+
+        $lines = preg_split('/\r\n|\r|\n/', strip_tags($html));
+        $items = array_values(array_filter(array_map('trim', $lines), static fn ($line) => $line !== ''));
+
+        return $items;
+    }
+
+    /** Tanggal di blok tanda tangan: tanggal terbit yang dipilih saat pengesahan, atau hari ini. */
+    private function resolveSignatureDate(SuratPeringatanDisipliner $letter): Carbon
+    {
+        $tz = 'Asia/Jakarta';
+        $terbit = $this->formatDateOnly($letter->tanggal_terbit);
+        if ($terbit) {
+            return $this->parseDateOnlyCarbon($terbit)->locale('id');
+        }
+
+        if (
+            SuratPeringatanStatus::isPostPengesahan((string) $letter->status)
+            && !empty($letter->updated_at)
+        ) {
+            return Carbon::parse($letter->updated_at)->timezone($tz)->locale('id');
+        }
+
+        return Carbon::now($tz)->locale('id');
+    }
+
+    /**
+     * @return array{fileName: string, relativePath: string, size: int|null}
+     */
+    private function writePdfVariant(SuratPeringatanDisipliner $letter, string $pdfBinary, bool $manual): array
+    {
+        $directory = public_path(self::STORAGE_DIR . '/' . $letter->karyawan_id);
+        if (!is_dir($directory) && !mkdir($directory, 0755, true) && !is_dir($directory)) {
+            throw new RuntimeException('Folder arsip surat peringatan gagal dibuat.');
+        }
+
+        $safeNumber = preg_replace('/[^A-Za-z0-9._-]+/', '_', (string) $letter->nomor_surat);
+        $fileName = $manual ? $safeNumber . '-TTD-BASAH.pdf' : $safeNumber . '.pdf';
+        $fullPath = $directory . DIRECTORY_SEPARATOR . $fileName;
+        $relativePath = self::STORAGE_DIR . '/' . $letter->karyawan_id . '/' . $fileName;
+
+        $previous = trim((string) ($manual ? ($letter->file_path_manual ?? '') : ($letter->file_path ?? '')));
+        if ($previous !== '' && $previous !== $relativePath) {
+            $this->unlinkPublicPdf($previous);
+        }
+
+        if (file_put_contents($fullPath, $pdfBinary) === false) {
+            throw new RuntimeException('Gagal menyimpan file PDF surat peringatan.');
+        }
+
+        return [
+            'fileName' => $fileName,
+            'relativePath' => $relativePath,
+            'size' => filesize($fullPath) ?: null,
+        ];
+    }
+
+    private function unlinkPublicPdf($relativePath): void
+    {
+        $relativePath = trim((string) $relativePath);
+        if ($relativePath === '') {
+            return;
+        }
+        $fullPath = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $relativePath));
+        if (is_file($fullPath)) {
+            @unlink($fullPath);
+        }
+    }
+
+    private function readPdfAtPath(string $relativePath): string
+    {
+        $fullPath = public_path(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $relativePath));
+        $binary = is_file($fullPath) ? file_get_contents($fullPath) : false;
+        if ($binary === false || $binary === '') {
+            throw new RuntimeException('File surat peringatan tidak dapat dibaca.');
+        }
+
+        return $binary;
+    }
+
+    /** @return array{nama: string, jabatan: string} */
+    private function resolveRecipientKnowingParty(?MasterKaryawan $employee): array
+    {
+        if ($employee === null) {
+            return ['nama' => '', 'jabatan' => ''];
+        }
+
+        $ids = app(DynamicApprovalChainService::class)->orderedApproverIds($employee);
+        $picked = null;
+        foreach ($ids as $id) {
+            $person = MasterKaryawan::query()->where('id', (int) $id)->where('is_active', true)->first();
+            if ($person === null) {
+                continue;
+            }
+            $grade = strtoupper(str_replace('_', ' ', trim((string) ($person->grade ?? ''))));
+            if (in_array($grade, ['MANAGER', 'SENIOR MANAGER', 'DIRECTOR'], true)) {
+                $picked = $person;
+                break;
+            }
+            if ($picked === null) {
+                $picked = $person;
+            }
+        }
+
+        if ($picked === null) {
+            return ['nama' => '', 'jabatan' => ''];
+        }
+
+        $namaRaw = trim((string) ($picked->nama_lengkap ?? ''));
+
+        return [
+            'nama' => $namaRaw !== '' ? Str::title(mb_strtolower($namaRaw, 'UTF-8')) : '',
+            'jabatan' => trim((string) ($picked->jabatan ?? '')),
+        ];
+    }
+
+    private function formatDateOnly($value): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        if ($value instanceof Carbon) {
+            return $value->timezone('Asia/Jakarta')->format('Y-m-d');
+        }
+
+        $raw = trim((string) $value);
+        if ($raw === '') {
+            return null;
+        }
+
+        if (preg_match('/^(\d{4}-\d{2}-\d{2})/', $raw, $m)) {
+            return $m[1];
+        }
+
+        return Carbon::parse($raw)->timezone('Asia/Jakarta')->format('Y-m-d');
+    }
+
+    private function parseDateOnlyCarbon(string $ymd): Carbon
+    {
+        if (preg_match('/^(\d{4}-\d{2}-\d{2})/', $ymd, $m)) {
+            $ymd = $m[1];
+        }
+
+        return Carbon::createFromFormat('Y-m-d', $ymd, 'Asia/Jakarta')->startOfDay();
     }
 
     private function resolveQrImageForPdf(?string $qrFile): ?string
@@ -463,6 +689,105 @@ class SuratPeringatanDocumentService
         return is_file($svgPath) ? str_replace('\\', '/', $svgPath) : null;
     }
 
+    /**
+     * @return array{mulai: ?string, selesai: ?string}
+     */
+    public static function computeValidityRange(?string $tanggalTerbit, int $bulan): array
+    {
+        $bulan = max(1, $bulan);
+        $startYmd = $tanggalTerbit ? substr($tanggalTerbit, 0, 10) : '';
+        if ($startYmd === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $startYmd)) {
+            return ['mulai' => null, 'selesai' => null];
+        }
+
+        $start = Carbon::createFromFormat('Y-m-d', $startYmd, 'Asia/Jakarta')->startOfDay();
+        $end = $start->copy()->addMonthsNoOverflow($bulan)->subDay();
+
+        return [
+            'mulai' => $start->format('Y-m-d'),
+            'selesai' => $end->format('Y-m-d'),
+        ];
+    }
+
+    public function assertCanIssue(string $jenisPeringatan, int $karyawanId, ?int $excludeId = null): void
+    {
+        $jenisPeringatan = strtoupper(trim($jenisPeringatan));
+
+        if ($jenisPeringatan === SuratPeringatanDisipliner::TYPE_SP1) {
+            return;
+        }
+
+        if ($jenisPeringatan === SuratPeringatanDisipliner::TYPE_SP2) {
+            if (!$this->hasIssuedType($karyawanId, SuratPeringatanDisipliner::TYPE_SP1, $excludeId)) {
+                throw new RuntimeException('SP2 hanya dapat diterbitkan jika karyawan sudah memiliki SP1 yang aktif.');
+            }
+
+            return;
+        }
+
+        if ($jenisPeringatan === SuratPeringatanDisipliner::TYPE_SP3) {
+            // SP3 boleh langsung tanpa SP1/SP2; rantai ke surat sebelumnya diisi jika SP2 pernah terbit.
+            return;
+        }
+
+        throw new RuntimeException('Jenis surat peringatan tidak valid.');
+    }
+
+    public function suggestJenisPeringatan(int $karyawanId): string
+    {
+        if (!$this->hasIssuedType($karyawanId, SuratPeringatanDisipliner::TYPE_SP1)) {
+            return SuratPeringatanDisipliner::TYPE_SP1;
+        }
+
+        if (!$this->hasIssuedType($karyawanId, SuratPeringatanDisipliner::TYPE_SP2)) {
+            return SuratPeringatanDisipliner::TYPE_SP2;
+        }
+
+        return SuratPeringatanDisipliner::TYPE_SP3;
+    }
+
+    public function resolveIdSuratSebelumnya(int $karyawanId, string $jenisPeringatan): ?int
+    {
+        $jenisPeringatan = strtoupper(trim($jenisPeringatan));
+        $lookupType = null;
+
+        if ($jenisPeringatan === SuratPeringatanDisipliner::TYPE_SP2) {
+            $lookupType = SuratPeringatanDisipliner::TYPE_SP1;
+        } elseif ($jenisPeringatan === SuratPeringatanDisipliner::TYPE_SP3) {
+            $lookupType = SuratPeringatanDisipliner::TYPE_SP2;
+        }
+
+        if ($lookupType === null) {
+            return null;
+        }
+
+        $previous = SuratPeringatanDisipliner::query()
+            ->where('karyawan_id', $karyawanId)
+            ->where('jenis_peringatan', $lookupType)
+            ->whereIn('status', SuratPeringatanStatus::postPengesahanStatuses())
+            ->where('is_active', true)
+            ->orderByDesc('tanggal_terbit')
+            ->orderByDesc('id')
+            ->first();
+
+        return $previous ? (int) $previous->id : null;
+    }
+
+    private function hasIssuedType(int $karyawanId, string $type, ?int $excludeId = null): bool
+    {
+        $query = SuratPeringatanDisipliner::query()
+            ->where('karyawan_id', $karyawanId)
+            ->where('jenis_peringatan', $type)
+            ->whereIn('status', SuratPeringatanStatus::postPengesahanStatuses())
+            ->where('is_active', true);
+
+        if ($excludeId) {
+            $query->where('id', '!=', $excludeId);
+        }
+
+        return $query->exists();
+    }
+
     private function resolveSpMeta(string $jenisPeringatan): array
     {
         $type = strtoupper(trim($jenisPeringatan));
@@ -475,36 +800,11 @@ class SuratPeringatanDocumentService
         $meta = $map[$type] ?? $map[SuratPeringatanDisipliner::TYPE_SP1];
 
         return [
-            'type' => $type,
+            'type' => $type ?: SuratPeringatanDisipliner::TYPE_SP1,
             'number' => $meta['number'],
             'roman' => $meta['roman'],
             'next_label' => $meta['next_label'],
         ];
-    }
-
-    private function formatRefNumber(SuratPeringatanDisipliner $letter, Carbon $issueDate, int $spNumber): string
-    {
-        $year = (int) ($letter->tahun_nomor ?: $issueDate->year);
-        $sequence = str_pad((string) ((int) $letter->urutan_nomor ?: 0), 4, '0', STR_PAD_LEFT);
-        $romanMonth = $this->romanMonth((int) $issueDate->month);
-
-        return sprintf(
-            'ISL/09-SP%d/%d-%s/%s',
-            $spNumber,
-            $year,
-            $romanMonth,
-            $sequence
-        );
-    }
-
-    private function romanMonth(int $month): string
-    {
-        $map = [
-            1 => 'I', 2 => 'II', 3 => 'III', 4 => 'IV', 5 => 'V', 6 => 'VI',
-            7 => 'VII', 8 => 'VIII', 9 => 'IX', 10 => 'X', 11 => 'XI', 12 => 'XII',
-        ];
-
-        return $map[$month] ?? (string) $month;
     }
 
     private function terbilang(int $number): string
@@ -523,13 +823,8 @@ class SuratPeringatanDocumentService
         if ($number < 100) {
             return trim($this->terbilang(intdiv($number, 10)) . ' puluh ' . $this->terbilang($number % 10));
         }
-        if ($number < 200) {
-            return trim('seratus ' . $this->terbilang($number - 100));
-        }
-        if ($number < 1000) {
-            return trim($this->terbilang(intdiv($number, 100)) . ' ratus ' . $this->terbilang($number % 100));
-        }
 
         return (string) $number;
     }
+
 }

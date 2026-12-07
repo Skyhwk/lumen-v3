@@ -41,6 +41,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
 use App\Models\LinkLhp;
+use App\Services\DraftLhpDatatableFilterService;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 
@@ -53,20 +54,17 @@ class DraftAirController extends Controller
             ->where('is_active', true)
             ->where('kategori_2', '1-Air')
             ->where('status', 2)
-            ->orderBy('tanggal_terima', 'desc')
-            ->get();
+            ->orderBy('tanggal_terima', 'desc');
 
-        $data->each(function ($item) {
-            $header = WsFinalAirParameterService::findSampelDiantarHeaderForSample(
-                (string) $item->no_order,
-                (string) $item->no_sampel,
-                $item->periode ?? null
-            );
-
-            $item->setRelation('sampelDiantar', $header);
-        });
-
-        return Datatables::of($data)->make(true);
+        return DraftLhpDatatableFilterService::apply(Datatables::of($data), 'lhps_air')
+            ->addColumn('sampelDiantar', function ($item) {
+                return WsFinalAirParameterService::findSampelDiantarHeaderForSample(
+                    (string) $item->no_order,
+                    (string) $item->no_sampel,
+                    $item->periode ?? null
+                );
+            })
+            ->make(true);
     }
 
     public function getRegulasi(Request $request)

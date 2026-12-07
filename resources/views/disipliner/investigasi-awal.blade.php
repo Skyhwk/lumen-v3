@@ -151,11 +151,6 @@
         <td class="fl-sep">:</td>
         <td colspan="5" class="fl-dot">{!! $valOrNbsp($jumlahBukti) !!}</td>
     </tr>
-    <tr>
-        <td class="fl-lbl" style="vertical-align:top;">Jenis Bukti</td>
-        <td class="fl-sep" style="vertical-align:top;">:</td>
-        <td colspan="5" class="fl-dot">{!! $valOrNbsp($jenisBukti) !!}</td>
-    </tr>
 </table>
 
 <p class="sec-title">B. &nbsp;PIHAK TERLIBAT</p>
@@ -186,7 +181,7 @@
 <table width="100%" style="border-collapse:collapse;margin:0.5mm 0 1.2mm 0;">
     <tr>
         <td style="width:2mm;border:none;"></td>
-        <td style="border:none;padding:1mm 0;line-height:1.35;text-align:justify;">
+        <td style="border:none;padding:1mm 0;line-height:1.45;text-align:justify;white-space:pre-line;">
             {!! $valOrNbsp($kronologiRingkasan) !!}
         </td>
     </tr>
@@ -284,6 +279,19 @@
             </td>
         </tr>
     @endforeach
+</table>
+
+<table class="form-lines" style="margin-bottom:1.8mm;">
+    <colgroup>
+        <col style="width:28mm;">
+        <col style="width:3.5mm;">
+        <col>
+    </colgroup>
+    <tr>
+        <td style="padding-left:2mm;">Catatan Tambahan</td>
+        <td class="fl-sep">:</td>
+        <td class="fl-dot">{!! $valOrNbsp($penyebabCatatan ?? '') !!}</td>
+    </tr>
 </table>
 
 <p class="sec-title">
@@ -404,7 +412,7 @@
         <col>
     </colgroup>
     <tr>
-        <td style="padding-left:2mm;">Catatan Khusus</td>
+        <td style="padding-left:2mm;">Catatan Tambahan</td>
         <td class="fl-sep">:</td>
         <td class="fl-dot">{!! $valOrNbsp($dampakCatatan) !!}</td>
     </tr>

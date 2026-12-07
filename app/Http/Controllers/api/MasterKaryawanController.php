@@ -786,7 +786,34 @@ class MasterKaryawanController extends Controller
     }
     public function getKaryawan(Request $request)
     {
-        $data = MasterKaryawan::where('is_active', true)->select('id', 'nama_lengkap', 'nik_karyawan')->get();
+        $rows = MasterKaryawan::query()
+            ->from('master_karyawan as mk')
+            ->leftJoin('master_divisi as md', 'mk.id_department', '=', 'md.id')
+            ->where('mk.is_active', true)
+            ->orderBy('mk.nama_lengkap')
+            ->get([
+                'mk.id',
+                'mk.nama_lengkap',
+                'mk.nik_karyawan',
+                'mk.department',
+                DB::raw('md.nama_divisi as nama_divisi'),
+            ]);
+
+        $data = $rows->map(static function ($row) {
+            $divisi = trim((string) ($row->nama_divisi ?? ''));
+            if ($divisi === '') {
+                $divisi = trim((string) ($row->department ?? ''));
+            }
+
+            return [
+                'id' => (int) $row->id,
+                'nama_lengkap' => (string) ($row->nama_lengkap ?? ''),
+                'nik_karyawan' => (string) ($row->nik_karyawan ?? ''),
+                'nama_divisi' => $divisi,
+                'department' => $divisi,
+            ];
+        })->values();
+
         return response()->json(['message' => 'Data hasbeen show', 'data' => $data], 200);
     }
 

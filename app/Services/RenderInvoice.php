@@ -1608,6 +1608,9 @@ class RenderInvoice
             $total_tagihan = 0;
             $sisa_tagihan = 0;
             $pajak = 0;
+            $discGroupAmount = 0;
+            $quotedTotalDpp = 0;
+            $hasQuotedTotalDpp = false;
 
             foreach ($harga1 as $idx => $detailHargaInvo) {
 
@@ -1616,6 +1619,20 @@ class RenderInvoice
                 $rowSub = $quoted
                     ? (int) round(QuotationPromoPresentation::displayedSubTotal($quoted, $el->sub_total, true))
                     : (int) round($el->sub_total);
+
+                if ($quoted) {
+                    $quotedRow = json_decode(json_encode($quoted));
+                    $groupAmt = isset($quotedRow->total_discount_group)
+                        ? (float) $quotedRow->total_discount_group
+                        : 0;
+                    if ($groupAmt > 0) {
+                        $discGroupAmount += (int) round($groupAmt);
+                    }
+                    if (isset($quotedRow->total_dpp) && $quotedRow->total_dpp !== null && $quotedRow->total_dpp !== '') {
+                        $quotedTotalDpp += (int) round((float) $quotedRow->total_dpp);
+                        $hasQuotedTotalDpp = true;
+                    }
+                }
 
                 //cek apakah ada biaya diluar pajak
                 if (isset($el->biaya_di_luar_pajak)) {
@@ -1651,6 +1668,18 @@ class RenderInvoice
                     $pajak = 1;
                 }
             };
+
+            // total_discount kadang sudah include group (mayoritas), kadang belum (custom-only).
+            // Samakan TOTAL SETELAH DISKON ke total_dpp QT bila ada; jangan double-count group.
+            $groupAlreadyInDiskon = false;
+            if ($discGroupAmount > 0) {
+                if ($hasQuotedTotalDpp) {
+                    $groupAlreadyInDiskon = abs(($sub_total - $diskon) - $quotedTotalDpp) <= 1;
+                } elseif ($diskon >= $discGroupAmount) {
+                    $groupAlreadyInDiskon = true;
+                }
+            }
+            $diskonEfektif = $groupAlreadyInDiskon ? $diskon : ($diskon + $discGroupAmount);
             $spk = '';
             if ($dataHead->no_spk != null && $dataHead->no_faktur != null) {
                 $spk = '<span style="font-size:10px">- No. SPK: ' . $dataHead->no_spk . ' - No. Faktur: ' . $dataHead->no_faktur . '</span>';
@@ -1728,18 +1757,19 @@ class RenderInvoice
                 
             ');
 
-            if ($diskon != 0 && $diskon != null) {
+            if ($diskonEfektif != 0) {
+                $afterDiskon = $hasQuotedTotalDpp ? $quotedTotalDpp : ($sub_total - $diskonEfektif);
 
                 $pdf->writeHTML('
                     <tr >
                     <td style="border: 1px solid; padding: 3px;" width:60%;><span style="font-size: 10px;"><b>DISKON</b></span><br><span style="font-size: 7px;">(*Total Diskon)</span></td>
-                    <td style="border: 1px solid; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($diskon) . '</td></tr>
+                    <td style="border: 1px solid; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($diskonEfektif) . '</td></tr>
                 ');
 
                 $pdf->writeHTML('
                     <tr >
                     <td style="border: 1px solid; padding: 3px;" width:60%;><span style="font-size: 10px;"><b>TOTAL SETELAH DISKON</b></span></td>
-                    <td style="border: 1px solid; width:33%; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($sub_total - $diskon) . '</td></tr>
+                    <td style="border: 1px solid; width:33%; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($afterDiskon) . '</td></tr>
                 ');
             }
 
@@ -1763,11 +1793,11 @@ class RenderInvoice
                     // cek apakah ada biaya diluar pajak atau tidak
                     if ($pajak == 0) {
                         // cek ada diskon atau tidak
-                        if ($diskon != 0 && $diskon != null) {
+                        if ($diskonEfektif != 0) {
                             $pdf->writeHTML('
                                 <tr >
                                 <td style="border: 1px solid; padding: 3px;" width:60%;><span style="font-size: 10px;"><b>TOTAL SETELAH PAJAK</b></span></td>
-                                <td style="border: 1px solid; width:33%; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($sub_total - $diskon + $ppn - $pph) . '</td></tr>
+                                <td style="border: 1px solid; width:33%; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($sub_total - $diskonEfektif + $ppn - $pph) . '</td></tr>
                             ');
                         } else {
                             $pdf->writeHTML('
@@ -1801,12 +1831,12 @@ class RenderInvoice
                     if ($pajak == 0) {
 
                         // cek ada diskon atau tidak
-                        if ($diskon != 0 && $diskon != null) {
+                        if ($diskonEfektif != 0) {
 
                             $pdf->writeHTML('
                                 <tr >
                                 <td style="border: 1px solid; padding: 3px;" width:60%;><span style="font-size: 10px;"><b>TOTAL SETELAH PAJAK</b></span></td>
-                                <td style="border: 1px solid; width:33%; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($sub_total - $diskon + $ppn) . '</td></tr>
+                                <td style="border: 1px solid; width:33%; font-size: 9px; text-align:center" class="text-right">' . self::rupiah($sub_total - $diskonEfektif + $ppn) . '</td></tr>
                             ');
                         } else {
 

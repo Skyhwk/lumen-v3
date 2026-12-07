@@ -47,6 +47,7 @@ class LhpSwabTesController extends Controller
             ->groupBy('cfr')
             ->get();
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_swab_udara');
         return Datatables::of($data)->make(true);
     }
 

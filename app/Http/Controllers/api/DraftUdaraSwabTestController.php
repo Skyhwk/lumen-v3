@@ -108,6 +108,7 @@ class DraftUdaraSwabTestController extends Controller
 
             return $item;
         });
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_swab_udara');
         return Datatables::of($data)->make(true);
     }
 
