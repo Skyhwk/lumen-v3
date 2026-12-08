@@ -5,8 +5,10 @@ namespace App\Http\Controllers\api;
 use App\Models\MasterPelanggan;
 use App\Models\GenerateLink;
 use App\Models\MasterKaryawan;
+use App\Services\SendEmail;
 use App\Services\SelfRegistration\SelfRegistrationMailer;
 use App\Http\Controllers\Controller;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
@@ -89,6 +91,8 @@ class RegistrasiCustomerController extends Controller
                 && $reg
                 && in_array($reg->status, ['pending', 'signed', 'expired'], true);
             $item->invite_sent = $reg && !empty($reg->last_sent_at);
+            $item->legacy_link_expired = $item->expired
+                && substr((string) $item->expired, 0, 10) < Carbon::today()->toDateString();
 
             if ($reg && $reg->last_sent_at) {
                 $item->emailed_at = $item->emailed_at ?: $reg->last_sent_at;
@@ -533,7 +537,55 @@ class RegistrasiCustomerController extends Controller
 
     public function handleGenerateLink(Request $request)
     {
-        return $this->sendLink($request);
+        $portal = DB::connection('portal_customer');
+        $portal->beginTransaction();
+        DB::beginTransaction();
+
+        try {
+            $user = Users::where('role_id', 2)->lockForUpdate()->find((int) $request->input('id'));
+            if (!$user) {
+                $portal->rollBack();
+                DB::rollBack();
+                return response()->json(['message' => 'Data customer tidak ditemukan'], 404);
+            }
+
+            $existing = $this->legacyRegistrationLink($user);
+            if ($existing && $existing->expired >= Carbon::today()->toDateString() && $user->is_generated) {
+                $portal->commit();
+                DB::commit();
+                return response()->json(['message' => 'Generate link success!']);
+            }
+
+            $now = Carbon::now();
+            $key = bin2hex(random_bytes(16));
+            $expires = $now->copy()->addYear()->toDateString();
+            $linkId = GenerateLink::insertGetId([
+                'token' => $this->encrypt($key . '|' . $this->encrypt($now->toDateString())),
+                'key' => $key,
+                'id_quotation' => $user->id,
+                'quotation_status' => 'registrasi',
+                'type' => 'registrasi_customer',
+                'expired' => $expires,
+                'created_at' => $now,
+                'created_by' => $this->karyawan,
+            ]);
+
+            $user->is_generated = true;
+            $user->generated_at = $now;
+            $user->generated_by = $this->karyawan;
+            $user->id_token = $linkId;
+            $user->expired = $expires;
+            $user->save();
+
+            DB::commit();
+            $portal->commit();
+            return response()->json(['message' => 'Generate link success!']);
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            $portal->rollBack();
+            Log::error('registrasi_customer_legacy_link_failed', ['id' => $request->input('id'), 'message' => $e->getMessage()]);
+            return response()->json(['message' => 'Generate link gagal'], 500);
+        }
     }
 
     public function handleDeleteUser(Request $request)
@@ -576,13 +628,86 @@ class RegistrasiCustomerController extends Controller
 
     public function sendEmail(Request $request)
     {
-        return $this->sendLink($request);
+        $user = Users::where('role_id', 2)->find((int) $request->input('id'));
+        $link = $user ? $this->legacyRegistrationLink($user) : null;
+        if (!$link || $link->expired < Carbon::today()->toDateString()) {
+            return response()->json(['message' => 'Link registrasi tidak tersedia atau sudah kedaluwarsa'], 404);
+        }
+
+        $attachments = $request->file('attachments', []);
+        if (!is_array($attachments)) {
+            return response()->json(['message' => 'Format lampiran tidak valid'], 422);
+        }
+        foreach ($attachments as $attachment) {
+            if (!$attachment instanceof \Illuminate\Http\UploadedFile || !$attachment->isValid()) {
+                return response()->json(['message' => 'Lampiran gagal diunggah'], 422);
+            }
+        }
+
+        $files = new Filesystem();
+        $attachmentDirectory = null;
+        try {
+            $attachmentPaths = [];
+            if ($attachments) {
+                $directory = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'customer-email-' . bin2hex(random_bytes(16));
+                if (!$files->makeDirectory($directory, 0700)) {
+                    throw new \RuntimeException('Folder sementara lampiran gagal dibuat');
+                }
+                $attachmentDirectory = $directory;
+
+                foreach (array_values($attachments) as $index => $attachment) {
+                    $filename = preg_replace('/[<>:"|?*\x00-\x1F]/', '_', $attachment->getClientOriginalName());
+                    $filename = rtrim($filename, '. ') ?: 'lampiran';
+                    $path = $directory . DIRECTORY_SEPARATOR . $index;
+                    $attachmentPaths[] = $attachment->move($path, $filename)->getPathname();
+                }
+            }
+
+            $sent = SendEmail::where('to', $request->input('to'))
+                ->where('subject', $request->input('subject'))
+                ->where('body', $request->input('content'))
+                ->where('cc', array_filter(array_map('trim', explode(',', (string) $request->input('cc')))))
+                ->where('bcc', array_filter(array_map('trim', explode(',', (string) $request->input('bcc')))))
+                ->where('attachment', $attachmentPaths)
+                ->where('karyawan', $this->karyawan)
+                ->noReply()
+                ->send();
+
+            if (!$sent) {
+                return response()->json(['message' => 'Email gagal dikirim'], 400);
+            }
+
+            $user->is_emailed = true;
+            $user->emailed_at = Carbon::now();
+            $user->emailed_by = $this->karyawan;
+            $user->save();
+
+            return response()->json(['message' => 'Email berhasil dikirim']);
+        } catch (\Throwable $e) {
+            Log::error('registrasi_customer_legacy_email_failed', ['id' => $user->id, 'message' => $e->getMessage()]);
+            return response()->json(['message' => 'Email registrasi gagal diproses'], 500);
+        } finally {
+            if ($attachmentDirectory !== null) {
+                $files->deleteDirectory($attachmentDirectory);
+            }
+        }
     }
 
     public function getLink(Request $request)
     {
         try {
             $userId = (int) ($request->id ?? 0);
+            $user = Users::where('role_id', 2)->find($userId);
+            $link = $user ? $this->legacyRegistrationLink($user) : null;
+            if ($link && $link->expired >= Carbon::today()->toDateString()) {
+                return response()->json([
+                    'link' => rtrim((string) env('PORTALV4'), '/') . '/ppi/form-online/' . $link->token,
+                ]);
+            }
+            if ($request->boolean('legacy')) {
+                return response()->json(['message' => 'Link registrasi tidak tersedia atau sudah kedaluwarsa'], 404);
+            }
+
             $reg = DB::table('self_registration_customer')
                 ->where('user_id', $userId)
                 ->whereIn('status', ['pending', 'signed'])
@@ -597,6 +722,16 @@ class RegistrasiCustomerController extends Controller
         } catch (\Exception $e) {
             return response()->json(['message' => $e->getMessage()], 400);
         }
+    }
+
+    private function legacyRegistrationLink(Users $user)
+    {
+        return GenerateLink::where('id_quotation', $user->id)
+            ->where('quotation_status', 'registrasi')
+            ->where('type', 'registrasi_customer')
+            ->orderByRaw('CASE WHEN id = ? THEN 0 ELSE 1 END', [(int) $user->id_token])
+            ->orderByDesc('id')
+            ->first();
     }
 
     public function encrypt($data)
