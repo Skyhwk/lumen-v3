@@ -156,7 +156,7 @@ class InformasiOperasionalController extends Controller
 
                 $ketOps = trim(html_entity_decode(strip_tags((string) ($mob['keterangan_operasional'] ?? $mob['keterangan_operasional_sp'] ?? '')), ENT_QUOTES, 'UTF-8'));
 
-                $transport = $this->resolveTransportDisplay(
+                $transport = IoPeralatanTimService::resolveTransportDisplay(
                     $tanggal,
                     $row->batch_id,
                     $row->sampler ?? '',
@@ -686,7 +686,7 @@ class InformasiOperasionalController extends Controller
         $tanggalEnd = $tanggal
             ? JadwalMobilisasiService::resolveEndDate($tanggal, $durasi)
             : null;
-        $transport = $this->formatTransportDisplay($transportSaved, $kendaraanFromJadwal, $driverFromJadwal);
+        $transport = IoPeralatanTimService::formatTransportDisplay($transportSaved, $kendaraanFromJadwal, $driverFromJadwal);
 
         return response()->json([
             'petugas_sampling' => $petugas,
@@ -1696,77 +1696,6 @@ class InformasiOperasionalController extends Controller
         return [];
     }
 
-    /**
-     * Tentukan plat/driver tampilan: aktual IO jika sudah disimpan, else dari jadwal SP.
-     *
-     * @return array{
-     *   kendaraan_jadwal:?string,
-     *   driver_jadwal:?string,
-     *   kendaraan_aktual:?string,
-     *   driver_aktual:?string,
-     *   kendaraan_display:?string,
-     *   driver_display:?string,
-     *   source:string
-     * }
-     */
-    private function resolveTransportDisplay(
-        string $tanggal,
-        $batchId,
-        string $sampler,
-        $kendaraanJadwal,
-        $driverJadwal
-    ): array {
-        $saved = null;
-        if (Schema::hasTable('io_peralatan_tim')) {
-            $petugasKey = IoPeralatanTimService::normalizePetugasKey($sampler);
-            if ($petugasKey !== '') {
-                $saved = IoPeralatanTimService::findActive($tanggal, $petugasKey);
-            }
-            if (!$saved) {
-                // Fallback: cari row yang memuat salah satu batch (tim multi-PT).
-                foreach (JadwalMobilisasiService::flattenBatchIds($batchId) as $bid) {
-                    $hit = IoPeralatanTim::query()
-                        ->where('is_active', true)
-                        ->whereDate('tanggal', $tanggal)
-                        ->where(function ($q) use ($bid) {
-                            $q->whereJsonContains('batch_ids', (int) $bid)
-                                ->orWhereJsonContains('batch_ids', (string) $bid);
-                        })
-                        ->orderByDesc('id')
-                        ->first();
-                    if ($hit) {
-                        $saved = $hit;
-                        break;
-                    }
-                }
-            }
-        }
-
-        return $this->formatTransportDisplay($saved, $kendaraanJadwal, $driverJadwal);
-    }
-
-    private function formatTransportDisplay(?IoPeralatanTim $saved, ?string $kendaraanJadwal, ?string $driverJadwal): array
-    {
-        $kendaraanJadwal = trim((string) $kendaraanJadwal) ?: null;
-        $driverJadwal = trim((string) $driverJadwal) ?: null;
-        $kendaraanAktual = ($saved && $saved->kendaraan !== null && trim((string) $saved->kendaraan) !== '')
-            ? trim((string) $saved->kendaraan)
-            : null;
-        $driverAktual = ($saved && $saved->driver !== null && trim((string) $saved->driver) !== '')
-            ? trim((string) $saved->driver)
-            : null;
-        $hasAktual = $kendaraanAktual !== null || $driverAktual !== null;
-
-        return [
-            'kendaraan_jadwal' => $kendaraanJadwal,
-            'driver_jadwal' => $driverJadwal,
-            'kendaraan_aktual' => $kendaraanAktual,
-            'driver_aktual' => $driverAktual,
-            'kendaraan_display' => $kendaraanAktual ?? $kendaraanJadwal,
-            'driver_display' => $driverAktual ?? $driverJadwal,
-            'source' => $hasAktual ? 'aktual' : 'jadwal',
-        ];
-    }
 
     /**
      * Gabung peralatan aktual per nama alat untuk tampilan IO.

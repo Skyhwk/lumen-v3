@@ -64,19 +64,37 @@ class InformasiOperasionalFdlController extends Controller
                     $peralatanAktual = $timPeralatanMap[$teamKey] ?? [];
                 }
 
-                $listPt = $group->map(function ($trip) use (&$peralatanAktual, $mapsLookup) {
+                // Sampler untuk match petugas_key: nama tim tanpa label "(Driver)" (sama normalisasi web).
+                $samplerForTransport = $this->samplerCsvForTransport($group);
+                $kendaraanJadwalTim = $group->pluck('kendaraan')
+                    ->map(fn ($v) => trim((string) $v))
+                    ->first(fn ($v) => $v !== '');
+                $driverJadwalTim = $group->pluck('driver')
+                    ->map(fn ($v) => trim((string) $v))
+                    ->first(fn ($v) => $v !== '');
+                $transportTim = IoPeralatanTimService::resolveTransportDisplay(
+                    $tanggal,
+                    $batchIds,
+                    $samplerForTransport,
+                    $kendaraanJadwalTim,
+                    $driverJadwalTim
+                );
+
+                $listPt = $group->map(function ($trip) use (&$peralatanAktual, $mapsLookup, $tanggal, $samplerForTransport) {
                     $mob = JadwalMobilisasiService::findActiveByBatchIds($trip->batch_id) ?: [];
                     if ($peralatanAktual === []) {
                         $peralatanAktual = $this->decodePeralatan($mob['peralatan_aktual'] ?? null);
                     }
-                    return $this->buildTripPayload($trip, $mob, $mapsLookup);
+                    return $this->buildTripPayload($trip, $mob, $mapsLookup, $tanggal, $samplerForTransport);
                 })->values();
                 $peralatanDisplay = $this->buildAktualDisplayLists($peralatanAktual);
 
                 $singleTrip = $listPt->count() === 1 ? $listPt->first() : null;
 
                 return [
-                    'kendaraan' => $singleTrip['kendaraan'] ?? null,
+                    'kendaraan' => $transportTim['kendaraan_display'],
+                    'driver' => $transportTim['driver_display'],
+                    'transport_source' => $transportTim['source'],
                     'tim_sampler' => $this->buildTimSamplerLabel($group),
                     'jadwal_mobil' => $singleTrip ? Arr::only($singleTrip, [
                         'waktu_berangkat', 'estimasi_jam', 'estimasi_menit', 'estimasi_perjalanan', 'rute_perjalanan',
@@ -111,8 +129,13 @@ class InformasiOperasionalFdlController extends Controller
             });
     }
 
-    private function buildTripPayload(object $trip, array $mob, array $mapsLookup = []): array
-    {
+    private function buildTripPayload(
+        object $trip,
+        array $mob,
+        array $mapsLookup = [],
+        ?string $tanggal = null,
+        ?string $samplerForTransport = null
+    ): array {
         $quotation = $this->resolveQuotation($trip->no_quotation);
         $googleMapsUrl = $this->resolveGoogleMapsUrlForTrip(
             $trip->no_quotation ?? null,
@@ -127,13 +150,34 @@ class InformasiOperasionalFdlController extends Controller
         $estimasiMenit = (int) ($mob['estimasi_menit'] ?? 0);
         $estimasiPerjalanan = trim((string) ($mob['estimasi_perjalanan'] ?? ''));
 
+        // Samakan dengan web: plat aktual Peralatan Tim → fallback jadwal sampling.
+        $sampler = trim((string) ($samplerForTransport ?? ''));
+        if ($sampler === '') {
+            $sampler = !empty($trip->team_members)
+                ? implode(', ', array_values($trip->team_members))
+                : (string) ($trip->sampler ?? '');
+        }
+        $transport = IoPeralatanTimService::resolveTransportDisplay(
+            $tanggal ?: date('Y-m-d'),
+            $trip->batch_id ?? $trip->id ?? null,
+            $sampler,
+            $trip->kendaraan ?? null,
+            $trip->driver ?? null
+        );
+
         return [
             'jadwal_id' => (int) $trip->trip_id,
             'batch_id' => $trip->batch_id,
             'no_quotation' => $trip->no_quotation,
             'nama_perusahaan' => $trip->nama_perusahaan,
             'wilayah' => $trip->wilayah,
-            'kendaraan' => $trip->kendaraan,
+            'kendaraan' => $transport['kendaraan_display'],
+            'kendaraan_jadwal' => $transport['kendaraan_jadwal'],
+            'kendaraan_aktual' => $transport['kendaraan_aktual'],
+            'driver' => $transport['driver_display'],
+            'driver_jadwal' => $transport['driver_jadwal'],
+            'driver_aktual' => $transport['driver_aktual'],
+            'transport_source' => $transport['source'],
             'jam_mulai' => $trip->jam_mulai,
             'jam_selesai' => $trip->jam_selesai,
             'durasi' => $trip->durasi,
@@ -261,6 +305,23 @@ class InformasiOperasionalFdlController extends Controller
 
         return collect($group->first()->team_members)
             ->map(fn ($name, $key) => $drivers->has($key) ? $name . ' (Driver)' : $name)
+            ->implode(', ');
+    }
+
+    /**
+     * CSV nama tim untuk petugas_key / resolveTransportDisplay (tanpa suffix Driver).
+     */
+    private function samplerCsvForTransport(Collection $group): string
+    {
+        $first = $group->first();
+        if ($first && !empty($first->team_members) && is_array($first->team_members)) {
+            return implode(', ', array_values($first->team_members));
+        }
+
+        return $group->pluck('sampler')
+            ->map(fn ($v) => trim((string) $v))
+            ->filter()
+            ->unique()
             ->implode(', ');
     }
 
