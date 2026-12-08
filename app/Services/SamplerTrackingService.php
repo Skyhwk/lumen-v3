@@ -1098,6 +1098,7 @@ class SamplerTrackingService
                     'nama_perusahaan' => $first->nama_perusahaan,
                     'alamat_sampling' => $first->alamat ?? ($orderHeader->alamat_sampling ?? null),
                     'google_maps_url' => $samplingPlan->google_maps_url ?? null,
+                    'id_cabang' => $first->id_cabang,
                     'kategori' => $this->normalizeJson($first->kategori),
                     'status' => $session->status ?: 'scheduled',
                     'is_active' => true,
@@ -1302,6 +1303,7 @@ class SamplerTrackingService
             $date,
             $row->jam_mulai ?: 'start-null',
             $row->jam_selesai ?: 'end-null',
+            $row->id_cabang ?: 'branch-null',
             mb_strtolower(trim((string) ($row->nama_perusahaan ?: 'company-null'))),
         ]);
     }
@@ -1329,8 +1331,9 @@ class SamplerTrackingService
     }
 
     /**
-     * Identitas kunjungan fisik (reschedule SP): order + tanggal + jam + klien.
+     * Identitas kunjungan fisik (reschedule SP): order + tanggal + jam + cabang + klien.
      * id_sampling / parsial / kendaraan sengaja tidak ikut.
+     * id_cabang ikut supaya pecahan tim beda kantor (HO vs RO) tidak dianggap 1 visit.
      */
     protected function rescheduleVisitKey($row)
     {
@@ -1352,6 +1355,7 @@ class SamplerTrackingService
             $date,
             $row->jam_mulai ?: 'start-null',
             $row->jam_selesai ?: 'end-null',
+            $row->id_cabang ?: 'branch-null',
             mb_strtolower(trim((string) ($row->nama_perusahaan ?: 'company-null'))),
         ]);
     }
