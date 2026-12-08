@@ -1803,12 +1803,22 @@ class SamplerTrackingService
 
         foreach ($sessions as $session) {
             foreach ($session->activeMembers as $member) {
-                if (SamplerTrackingActivity::hasEvent($member, 'departure')) continue;
-                $departure = $this->departureForMember($member, $session->tanggal_sampling);
-                if ($departure) {
-                    $reference = clone $departure;
-                    $reference->is_journey_reference = true;
-                    $member->setRelation('events', $member->events->prepend($reference)->values());
+                if (!SamplerTrackingActivity::hasEvent($member, 'departure')) {
+                    $departure = $this->departureForMember($member, $session->tanggal_sampling);
+                    if ($departure) {
+                        $reference = clone $departure;
+                        $reference->is_journey_reference = true;
+                        $member->setRelation('events', $member->events->prepend($reference)->values());
+                    }
+                }
+                // Pulang di PT take-out tetap jadi penutup journey untuk PT aktif.
+                if (!SamplerTrackingActivity::hasEvent($member, 'return')) {
+                    $return = $this->returnForMember($member, $session->tanggal_sampling);
+                    if ($return) {
+                        $reference = clone $return;
+                        $reference->is_journey_reference = true;
+                        $member->setRelation('events', $member->events->push($reference)->values());
+                    }
                 }
             }
         }
@@ -1919,16 +1929,11 @@ class SamplerTrackingService
         if (!$member->sampler_id) return null;
         // A recorded check-in binds this visit to the journey active at arrival.
         // A journey can span dates; only a later return closes its departure.
+        // Include inactive members/sessions so take-out PT pertama tidak memutus berangkat.
         $checkin = $member->events->where('event_type', 'checkin')->sortBy('event_at')->first();
         $at = $checkin ? $checkin->event_at : $this->now()->toDateTimeString();
-        $latest = SamplerTrackingEvent::whereIn('event_type', ['departure', 'return'])
+        $latest = $this->journeyMilestoneQuery($member->sampler_id, $date)
             ->where('event_at', '<=', $at)
-            ->whereHas('member', function ($query) use ($member, $date) {
-                $query->where('sampler_id', $member->sampler_id)->where('is_active', true)
-                    ->whereHas('session', function ($session) use ($date) {
-                        $session->where('is_active', true)->where('tanggal_sampling', '<=', $date);
-                    });
-            })
             ->when($checkin, function ($query) use ($checkin) {
                 $query->where(function ($before) use ($checkin) {
                     $before->where('event_at', '<', $checkin->event_at)
@@ -1939,6 +1944,58 @@ class SamplerTrackingService
             })
             ->orderByDesc('event_at')->orderByDesc('id')->first();
         return $latest && $latest->event_type === 'departure' ? $latest : null;
+    }
+
+    /**
+     * Pulang journey (termasuk dari PT yang sudah take-out) untuk sampler pada tanggal assignment.
+     * Hanya berlaku selama tanggal assignment masih di dalam journey yang ditutup return itu.
+     */
+    public function returnForMember($member, $date)
+    {
+        $own = $member->events->firstWhere('event_type', 'return');
+        if ($own) {
+            return $own;
+        }
+        if (!$member->sampler_id) {
+            return null;
+        }
+
+        $latest = $this->journeyMilestoneQuery($member->sampler_id, $date)
+            ->with('member.session')
+            ->orderByDesc('event_at')
+            ->orderByDesc('id')
+            ->first();
+
+        if (!$latest || $latest->event_type !== 'return') {
+            return null;
+        }
+
+        $returnDate = optional(optional($latest->member)->session)->tanggal_sampling;
+        // Assignment setelah hari pulang = journey baru; jangan inject pulang lama.
+        if ($returnDate && (string) $date > (string) $returnDate) {
+            return null;
+        }
+
+        return $latest;
+    }
+
+    /**
+     * Milestone berangkat/pulang sampler untuk journey assignment date.
+     * Tidak memfilter is_active — bukti di PT take-out tetap jadi anchor.
+     */
+    protected function journeyMilestoneQuery($samplerId, $date)
+    {
+        return SamplerTrackingEvent::whereIn('event_type', ['departure', 'return'])
+            ->whereHas('member', function ($query) use ($samplerId, $date) {
+                $query->where('sampler_id', $samplerId)
+                    ->whereHas('session', function ($session) use ($date) {
+                        $session->where('tanggal_sampling', '<=', $date)
+                            ->where(function ($company) {
+                                $company->whereNull('nama_perusahaan')
+                                    ->orWhereRaw('LOWER(TRIM(nama_perusahaan)) != ?', ['cuti']);
+                            });
+                    });
+            });
     }
 
     public function consolidateActivities($sessions)
@@ -3298,6 +3355,19 @@ public function buildTrackingRows($sessions)
             if ($eventType === 'start_sampling') {
                 return $this->storeStartSamplingEvent($member, $session, $payload);
             }
+            $member->setRelation(
+                'events',
+                SamplerTrackingEvent::where('sampler_tracking_member_id', $member->id)->get()
+            );
+            // Berangkat di PT take-out / lintas hari tetap menutup slot journey — jangan catat berangkat kedua.
+            if ($eventType === 'departure') {
+                $journeyDeparture = $this->departureForMember($member, $session->tanggal_sampling);
+                if ($journeyDeparture) {
+                    throw ValidationException::withMessages([
+                        'event_type' => ['Berangkat journey sudah tercatat (' . $journeyDeparture->event_at . ').'],
+                    ]);
+                }
+            }
             $this->ensureEventSequence($member, $eventType);
             $movementGroup = $member->current_movement_group ?: $this->makeMovementGroupCode($member->session);
 
@@ -3749,12 +3819,20 @@ public function buildTrackingRows($sessions)
                 throw ValidationException::withMessages(['event_type' => ['Event tersebut sudah tercatat untuk sampler ini.']]);
             }
 
-            // Berangkat journey: jangan catat ulang kalau perjalanan aktif sudah punya berangkat.
+            // Berangkat/pulang journey: jangan catat ulang meski sumbernya di PT take-out.
             if ($eventType === 'departure') {
                 $journeyDeparture = $this->departureForMember($member, $member->session->tanggal_sampling);
                 if ($journeyDeparture) {
                     throw ValidationException::withMessages([
                         'event_type' => ['Berangkat journey sudah tercatat (' . $journeyDeparture->event_at . ').'],
+                    ]);
+                }
+            }
+            if ($eventType === 'return') {
+                $journeyReturn = $this->returnForMember($member, $member->session->tanggal_sampling);
+                if ($journeyReturn) {
+                    throw ValidationException::withMessages([
+                        'event_type' => ['Pulang journey sudah tercatat (' . $journeyReturn->event_at . ').'],
                     ]);
                 }
             }
@@ -4141,6 +4219,7 @@ public function buildTrackingRows($sessions)
         }
 
         if ($eventType === 'checkin') {
+            // departureForMember include PT take-out — berangkat di PT1 yang di-keluarin tetap sah.
             if (!$this->departureForMember($this->sessionMemberForSampler($sessions->get($currentIndex), $member), $member->session->tanggal_sampling)) {
                 throw ValidationException::withMessages(['event_type' => ['Berangkat sampling harus dilakukan sebelum check in.']]);
             }
@@ -4151,11 +4230,6 @@ public function buildTrackingRows($sessions)
                 ]);
             }
             if ($currentIndex === 0) {
-                if (!SamplerTrackingActivity::hasEvent($this->sessionMemberForSampler($sessions->first(), $member), 'departure')) {
-                    throw ValidationException::withMessages([
-                        'event_type' => ['Berangkat sampling harus dilakukan sebelum check in lokasi pertama.'],
-                    ]);
-                }
                 return;
             }
 
@@ -4177,6 +4251,13 @@ public function buildTrackingRows($sessions)
                 ]);
             }
             return;
+        }
+
+        // Pulang di PT take-out tetap menutup journey — jangan catat pulang kedua.
+        if ($this->returnForMember($member, $member->session->tanggal_sampling)) {
+            throw ValidationException::withMessages([
+                'event_type' => ['Pulang journey sudah tercatat.'],
+            ]);
         }
 
         $unfinishedSessions = $sessions->filter(function ($session) use ($member) {
