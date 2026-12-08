@@ -457,6 +457,7 @@ class RegistrasiCustomerController extends Controller
                 ->update([
                     'email' => $email,
                     'user_id' => $user->id,
+                    'is_self_registration' => false,
                     'token' => $hash,
                     'link' => $link,
                     'id_pelanggan' => json_encode($ids),
@@ -707,6 +708,7 @@ class RegistrasiCustomerController extends Controller
                 ->update([
                     'email' => $email,
                     'user_id' => $userId,
+                    'is_self_registration' => false,
                     'id_pelanggan' => $jsonIds,
                     'status' => $existing->status === 'signed' ? 'signed' : 'pending',
                     'updated_at' => $now,
@@ -723,6 +725,7 @@ class RegistrasiCustomerController extends Controller
             'link' => null,
             'id_pelanggan' => $jsonIds,
             'user_id' => $userId,
+            'is_self_registration' => false,
             'status' => 'pending',
             'expired_at' => null,
             'last_sent_at' => null,
