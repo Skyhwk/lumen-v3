@@ -64,19 +64,21 @@ class InformasiOperasionalFdlController extends Controller
                     $peralatanAktual = $timPeralatanMap[$teamKey] ?? [];
                 }
 
-                $listPt = $group->map(function ($trip) use (&$peralatanAktual, $mapsLookup) {
+                $listPt = $group->map(function ($trip) use (&$peralatanAktual, $mapsLookup, $tanggal) {
                     $mob = JadwalMobilisasiService::findActiveByBatchIds($trip->batch_id) ?: [];
                     if ($peralatanAktual === []) {
                         $peralatanAktual = $this->decodePeralatan($mob['peralatan_aktual'] ?? null);
                     }
-                    return $this->buildTripPayload($trip, $mob, $mapsLookup);
+                    return $this->buildTripPayload($trip, $mob, $tanggal, $mapsLookup);
                 })->values();
                 $peralatanDisplay = $this->buildAktualDisplayLists($peralatanAktual);
 
                 $singleTrip = $listPt->count() === 1 ? $listPt->first() : null;
 
                 return [
-                    'kendaraan' => $singleTrip['kendaraan'] ?? null,
+                    'kendaraan' => $transportTim['kendaraan_display'],
+                    'driver' => $transportTim['driver_display'],
+                    'transport_source' => $transportTim['source'],
                     'tim_sampler' => $this->buildTimSamplerLabel($group),
                     'jadwal_mobil' => $singleTrip ? Arr::only($singleTrip, [
                         'waktu_berangkat', 'estimasi_jam', 'estimasi_menit', 'estimasi_perjalanan', 'rute_perjalanan',
@@ -101,7 +103,13 @@ class InformasiOperasionalFdlController extends Controller
             ->map(function (Collection $tripRows) {
                 $trip = $tripRows->first();
                 $trip->batch_id = $tripRows->pluck('id')->implode(',');
-                $trip->team_members = $this->tripMembers($tripRows->pluck('sampler')->implode(','), $trip->driver);
+                $samplers = $tripRows->pluck('sampler');
+                $trip->team_members = $this->tripMembers($samplers->implode(','), $trip->driver);
+                $trip->sampler = $samplers
+                    ->map(fn ($sampler) => trim((string) $sampler))
+                    ->filter(fn ($sampler) => $sampler !== '')
+                    ->unique(fn ($sampler) => mb_strtolower($sampler))
+                    ->implode(', ');
                 return $trip;
             })
             ->filter(fn ($trip) => $seeAllSchedules || isset($trip->team_members[$samplerLogin]))
@@ -111,7 +119,7 @@ class InformasiOperasionalFdlController extends Controller
             });
     }
 
-    private function buildTripPayload(object $trip, array $mob, array $mapsLookup = []): array
+    private function buildTripPayload(object $trip, array $mob, string $tanggal, array $mapsLookup): array
     {
         $quotation = $this->resolveQuotation($trip->no_quotation);
         $googleMapsUrl = $this->resolveGoogleMapsUrlForTrip(
@@ -126,6 +134,43 @@ class InformasiOperasionalFdlController extends Controller
         $estimasiJam = (int) ($mob['estimasi_jam'] ?? 0);
         $estimasiMenit = (int) ($mob['estimasi_menit'] ?? 0);
         $estimasiPerjalanan = trim((string) ($mob['estimasi_perjalanan'] ?? ''));
+        $transport = IoPeralatanTimService::resolveTransportDisplay(
+            $tanggal,
+            $trip->batch_id,
+            $trip->sampler,
+            $trip->kendaraan,
+            $trip->driver
+        );
+
+        // Samakan dengan web: plat aktual Peralatan Tim → fallback jadwal sampling.
+        $sampler = trim((string) ($samplerForTransport ?? ''));
+        if ($sampler === '') {
+            $sampler = !empty($trip->team_members)
+                ? implode(', ', array_values($trip->team_members))
+                : (string) ($trip->sampler ?? '');
+        }
+        $transport = IoPeralatanTimService::resolveTransportDisplay(
+            $tanggal ?: date('Y-m-d'),
+            $trip->batch_id ?? $trip->id ?? null,
+            $sampler,
+            $trip->kendaraan ?? null,
+            $trip->driver ?? null
+        );
+
+        // Samakan dengan web: plat aktual Peralatan Tim → fallback jadwal sampling.
+        $sampler = trim((string) ($samplerForTransport ?? ''));
+        if ($sampler === '') {
+            $sampler = !empty($trip->team_members)
+                ? implode(', ', array_values($trip->team_members))
+                : (string) ($trip->sampler ?? '');
+        }
+        $transport = IoPeralatanTimService::resolveTransportDisplay(
+            $tanggal ?: date('Y-m-d'),
+            $trip->batch_id ?? $trip->id ?? null,
+            $sampler,
+            $trip->kendaraan ?? null,
+            $trip->driver ?? null
+        );
 
         return [
             'jadwal_id' => (int) $trip->trip_id,
@@ -133,7 +178,7 @@ class InformasiOperasionalFdlController extends Controller
             'no_quotation' => $trip->no_quotation,
             'nama_perusahaan' => $trip->nama_perusahaan,
             'wilayah' => $trip->wilayah,
-            'kendaraan' => $trip->kendaraan,
+            'kendaraan' => $transport['kendaraan_display'],
             'jam_mulai' => $trip->jam_mulai,
             'jam_selesai' => $trip->jam_selesai,
             'durasi' => $trip->durasi,
@@ -261,6 +306,23 @@ class InformasiOperasionalFdlController extends Controller
 
         return collect($group->first()->team_members)
             ->map(fn ($name, $key) => $drivers->has($key) ? $name . ' (Driver)' : $name)
+            ->implode(', ');
+    }
+
+    /**
+     * CSV nama tim untuk petugas_key / resolveTransportDisplay (tanpa suffix Driver).
+     */
+    private function samplerCsvForTransport(Collection $group): string
+    {
+        $first = $group->first();
+        if ($first && !empty($first->team_members) && is_array($first->team_members)) {
+            return implode(', ', array_values($first->team_members));
+        }
+
+        return $group->pluck('sampler')
+            ->map(fn ($v) => trim((string) $v))
+            ->filter()
+            ->unique()
             ->implode(', ');
     }
 
