@@ -17,6 +17,7 @@ class SelfRegistrasiCustomerController extends Controller
 
         $rows = DB::table('self_registration_customer as r')
             ->leftJoin($portalDb . '.users as u', 'u.id', '=', 'r.user_id')
+            ->where('is_self_registration', true)
             ->orderByDesc('r.id')
             ->get([
                 'r.id',
