@@ -157,6 +157,21 @@ class InformasiOperasionalFdlController extends Controller
             $trip->driver ?? null
         );
 
+        // Samakan dengan web: plat aktual Peralatan Tim → fallback jadwal sampling.
+        $sampler = trim((string) ($samplerForTransport ?? ''));
+        if ($sampler === '') {
+            $sampler = !empty($trip->team_members)
+                ? implode(', ', array_values($trip->team_members))
+                : (string) ($trip->sampler ?? '');
+        }
+        $transport = IoPeralatanTimService::resolveTransportDisplay(
+            $tanggal ?: date('Y-m-d'),
+            $trip->batch_id ?? $trip->id ?? null,
+            $sampler,
+            $trip->kendaraan ?? null,
+            $trip->driver ?? null
+        );
+
         return [
             'jadwal_id' => (int) $trip->trip_id,
             'batch_id' => $trip->batch_id,
