@@ -76,9 +76,9 @@ class InformasiOperasionalFdlController extends Controller
                 $singleTrip = $listPt->count() === 1 ? $listPt->first() : null;
 
                 return [
-                    'kendaraan' => $transportTim['kendaraan_display'],
-                    'driver' => $transportTim['driver_display'],
-                    'transport_source' => $transportTim['source'],
+                    'kendaraan' => $singleTrip['kendaraan'] ?? null,
+                    'driver' => $singleTrip['driver'] ?? null,
+                    'transport_source' => $singleTrip['transport_source'] ?? null,
                     'tim_sampler' => $this->buildTimSamplerLabel($group),
                     'jadwal_mobil' => $singleTrip ? Arr::only($singleTrip, [
                         'waktu_berangkat', 'estimasi_jam', 'estimasi_menit', 'estimasi_perjalanan', 'rute_perjalanan',
@@ -142,36 +142,6 @@ class InformasiOperasionalFdlController extends Controller
             $trip->driver
         );
 
-        // Samakan dengan web: plat aktual Peralatan Tim → fallback jadwal sampling.
-        $sampler = trim((string) ($samplerForTransport ?? ''));
-        if ($sampler === '') {
-            $sampler = !empty($trip->team_members)
-                ? implode(', ', array_values($trip->team_members))
-                : (string) ($trip->sampler ?? '');
-        }
-        $transport = IoPeralatanTimService::resolveTransportDisplay(
-            $tanggal ?: date('Y-m-d'),
-            $trip->batch_id ?? $trip->id ?? null,
-            $sampler,
-            $trip->kendaraan ?? null,
-            $trip->driver ?? null
-        );
-
-        // Samakan dengan web: plat aktual Peralatan Tim → fallback jadwal sampling.
-        $sampler = trim((string) ($samplerForTransport ?? ''));
-        if ($sampler === '') {
-            $sampler = !empty($trip->team_members)
-                ? implode(', ', array_values($trip->team_members))
-                : (string) ($trip->sampler ?? '');
-        }
-        $transport = IoPeralatanTimService::resolveTransportDisplay(
-            $tanggal ?: date('Y-m-d'),
-            $trip->batch_id ?? $trip->id ?? null,
-            $sampler,
-            $trip->kendaraan ?? null,
-            $trip->driver ?? null
-        );
-
         return [
             'jadwal_id' => (int) $trip->trip_id,
             'batch_id' => $trip->batch_id,
@@ -179,6 +149,8 @@ class InformasiOperasionalFdlController extends Controller
             'nama_perusahaan' => $trip->nama_perusahaan,
             'wilayah' => $trip->wilayah,
             'kendaraan' => $transport['kendaraan_display'],
+            'driver' => $transport['driver_display'],
+            'transport_source' => $transport['source'],
             'jam_mulai' => $trip->jam_mulai,
             'jam_selesai' => $trip->jam_selesai,
             'durasi' => $trip->durasi,
@@ -306,23 +278,6 @@ class InformasiOperasionalFdlController extends Controller
 
         return collect($group->first()->team_members)
             ->map(fn ($name, $key) => $drivers->has($key) ? $name . ' (Driver)' : $name)
-            ->implode(', ');
-    }
-
-    /**
-     * CSV nama tim untuk petugas_key / resolveTransportDisplay (tanpa suffix Driver).
-     */
-    private function samplerCsvForTransport(Collection $group): string
-    {
-        $first = $group->first();
-        if ($first && !empty($first->team_members) && is_array($first->team_members)) {
-            return implode(', ', array_values($first->team_members));
-        }
-
-        return $group->pluck('sampler')
-            ->map(fn ($v) => trim((string) $v))
-            ->filter()
-            ->unique()
             ->implode(', ');
     }
 
