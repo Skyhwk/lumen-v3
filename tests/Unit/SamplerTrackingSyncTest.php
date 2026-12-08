@@ -1551,6 +1551,53 @@ class SamplerTrackingSyncTest extends TestCase
         $this->assertEquals($departureId, $this->service->departureForMember($b->fresh(), '2026-09-21')->id);
     }
 
+    public function testTakeOutFirstPtKeepsJourneyDepartureAndReturnActive(): void
+    {
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-09-21 14:00:00', 'Asia/Jakarta'));
+        [$first, $a] = $this->troubleAssignment('takeout-pt1');
+        [$second, $b] = $this->troubleAssignment('takeout-pt2');
+        $events = $this->db->getConnection('mysql')->table('sampler_tracking_events');
+        $departureId = $events->insertGetId([
+            'sampler_tracking_session_id' => $first->id,
+            'sampler_tracking_member_id' => $a->id,
+            'event_type' => 'departure',
+            'event_at' => '2026-09-21 08:00:00',
+        ]);
+        $events->insert([
+            'sampler_tracking_session_id' => $first->id,
+            'sampler_tracking_member_id' => $a->id,
+            'event_type' => 'checkin',
+            'event_at' => '2026-09-21 09:00:00',
+        ]);
+
+        // Take-out PT pertama: member + session nonaktif, event tetap di DB.
+        $a->is_active = false;
+        $a->save();
+        $first->is_active = false;
+        $first->save();
+
+        $this->assertEquals($departureId, $this->service->departureForMember($b->fresh(), '2026-09-21')->id);
+
+        $visible = $this->service->listByDate('2026-09-21', 10, null, [$second->id]);
+        $pt2Member = $visible->first()->activeMembers->firstWhere('sampler_id', 10);
+        $this->assertTrue((bool) optional($pt2Member->events->firstWhere('event_type', 'departure'))->is_journey_reference);
+
+        $returnId = $events->insertGetId([
+            'sampler_tracking_session_id' => $first->id,
+            'sampler_tracking_member_id' => $a->id,
+            'event_type' => 'return',
+            'event_at' => '2026-09-21 13:00:00',
+        ]);
+        $this->assertNull($this->service->departureForMember($b->fresh(), '2026-09-21'));
+        $this->assertEquals($returnId, $this->service->returnForMember($b->fresh(), '2026-09-21')->id);
+
+        $visibleAfterReturn = $this->service->listByDate('2026-09-21', 10, null, [$second->id]);
+        $pt2After = $visibleAfterReturn->first()->activeMembers->firstWhere('sampler_id', 10);
+        $returnRef = $pt2After->events->firstWhere('event_type', 'return');
+        $this->assertTrue((bool) optional($returnRef)->is_journey_reference);
+        $this->assertEquals($first->id, $returnRef->sampler_tracking_session_id);
+    }
+
     public function testRecoveryClearsWithReferencedDepartureAndOwnReturn(): void
     {
         \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-09-23 12:00:00', 'Asia/Jakarta'));

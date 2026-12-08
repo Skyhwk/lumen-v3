@@ -246,11 +246,12 @@ class SamplerTrackingJourney
     /** Keep the query separate from the materialized event cache. */
     protected function eventsQueryForSampler($samplerId): \Illuminate\Database\Eloquent\Builder
     {
+        // Include inactive members/sessions so take-out PT tetap jadi anchor berangkat/pulang.
         return SamplerTrackingEvent::whereNotNull('event_at')
             ->whereHas('member', function ($query) use ($samplerId) {
-                $query->where('sampler_id', $samplerId)->where('is_active', true)
+                $query->where('sampler_id', $samplerId)
                     ->whereHas('session', function ($session) {
-                        $session->where('is_active', true)->where(function ($company) {
+                        $session->where(function ($company) {
                             $company->whereNull('nama_perusahaan')
                                 ->orWhereRaw('LOWER(TRIM(nama_perusahaan)) != ?', ['cuti']);
                         });
