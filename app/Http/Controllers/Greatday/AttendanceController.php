@@ -139,7 +139,8 @@ class AttendanceController extends Controller
             $fileName = null;
             if ($request->hasFile('selfie')) {
                 $selfieFile = $request->file('selfie');
-                $fileName = str_replace('.', '', (string) microtime(true)) . '.webp';
+                // Prefix karyawan_id biar absen bareng tidak collision/overwrite file selfie.
+                $fileName = (int) $this->user_id . '_' . str_replace('.', '', (string) microtime(true)) . '.webp';
                 $targetDir = GreatdayAssetPaths::absensiPublicDir();
                 if (!is_dir($targetDir)) {
                     mkdir($targetDir, 0777, true);

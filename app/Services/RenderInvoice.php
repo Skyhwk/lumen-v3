@@ -2066,7 +2066,8 @@ class RenderInvoice
             $jab_pic = '';
 
             $fileName = 'INVOICE' . '_' . preg_replace('/\\//', '_', $dataHead->no_invoice) . '.pdf';
-            $jab_pic = $customInvoice->data[0]->jabatan_pic;
+            if ($customInvoice->data[0]->jabatan_pic != '')
+                $jab_pic = ' (' . $customInvoice->data[0]->jabatan_pic . ')';
 
             // $qr_img = '';
             // if ($dataHead->is_generate == 1) {
