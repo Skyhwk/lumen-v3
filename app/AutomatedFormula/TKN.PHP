@@ -49,11 +49,12 @@ class TKN
             }
         }
 
-        if(count($all_value) == 4){
+        if(count($all_value) == 2){
 
-            $hasil = str_replace(',','',number_format(array_sum($all_value) * 0.5715, 4));
-            if($hasil < 0.5715){
-                $hasil = '<0,5715';
+            // $hasil = str_replace(',','',number_format(array_sum($all_value) * 0.5715, 4)); // rumus lama
+            $hasil = str_replace(',','',number_format(array_sum($all_value), 4));
+            if($hasil < 0.056){
+                $hasil = '<0.056';
             }
             
             $insert                     = new Colorimetri();
