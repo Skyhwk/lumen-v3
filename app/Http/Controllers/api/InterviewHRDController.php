@@ -570,6 +570,7 @@ class InterviewHRDController extends Controller
                 ->where('body', $bodi)
                 ->where('karyawan', $this->karyawan)
                 ->noReply()
+                ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())
                 ->send();
             //  ============================== END EMAIL KANDIDAT ===================
 
@@ -727,6 +728,7 @@ class InterviewHRDController extends Controller
                 ->where('body', $bodi)
                 ->where('karyawan', $this->karyawan)
                 ->noReply()
+                ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())
                 ->send();
 
             // ============================== BEGIN WHATSAPP KANDIDAT ===================
@@ -799,6 +801,7 @@ class InterviewHRDController extends Controller
                 ->where('body', $bodi)
                 ->where('karyawan', $this->karyawan)
                 ->noReply()
+                ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())
                 ->send();
 
             // DISABLED: WhatsApp rejection info (kebijakan HRD — notifikasi rejection via email saja)
@@ -913,6 +916,7 @@ class InterviewHRDController extends Controller
                     ->where('body', $bodi)
                     ->where('karyawan', $this->karyawan)
                     ->noReply()
+                    ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())
                     ->send();
                 // ============================== END EMAIL KANDIDAT ===================
 

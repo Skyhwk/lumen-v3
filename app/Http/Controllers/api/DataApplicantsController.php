@@ -304,7 +304,7 @@ class DataApplicantsController extends Controller
                     ->where('body', $bodyEmail)
                     ->where('karyawan', $user)
                     ->noReply()
-                    ->replyToAtsHrd()
+                    ->where('cc', GenerateMessageAtsEmail::hrManagementCcEmails())->replyToAtsHrd()
                     ->send();
             }
 
@@ -370,7 +370,7 @@ class DataApplicantsController extends Controller
                     ->where('body', $bodyEmail)
                     ->where('karyawan', $user)
                     ->noReply()
-                    ->replyToAtsHrd()
+                    ->where('cc', GenerateMessageAtsEmail::hrManagementCcEmails())->replyToAtsHrd()
                     ->send();
             }
 
