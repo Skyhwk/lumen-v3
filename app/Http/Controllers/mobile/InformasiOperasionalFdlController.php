@@ -64,28 +64,12 @@ class InformasiOperasionalFdlController extends Controller
                     $peralatanAktual = $timPeralatanMap[$teamKey] ?? [];
                 }
 
-                // Sampler untuk match petugas_key: nama tim tanpa label "(Driver)" (sama normalisasi web).
-                $samplerForTransport = $this->samplerCsvForTransport($group);
-                $kendaraanJadwalTim = $group->pluck('kendaraan')
-                    ->map(fn ($v) => trim((string) $v))
-                    ->first(fn ($v) => $v !== '');
-                $driverJadwalTim = $group->pluck('driver')
-                    ->map(fn ($v) => trim((string) $v))
-                    ->first(fn ($v) => $v !== '');
-                $transportTim = IoPeralatanTimService::resolveTransportDisplay(
-                    $tanggal,
-                    $batchIds,
-                    $samplerForTransport,
-                    $kendaraanJadwalTim,
-                    $driverJadwalTim
-                );
-
-                $listPt = $group->map(function ($trip) use (&$peralatanAktual, $mapsLookup, $tanggal, $samplerForTransport) {
+                $listPt = $group->map(function ($trip) use (&$peralatanAktual, $mapsLookup, $tanggal) {
                     $mob = JadwalMobilisasiService::findActiveByBatchIds($trip->batch_id) ?: [];
                     if ($peralatanAktual === []) {
                         $peralatanAktual = $this->decodePeralatan($mob['peralatan_aktual'] ?? null);
                     }
-                    return $this->buildTripPayload($trip, $mob, $mapsLookup, $tanggal, $samplerForTransport);
+                    return $this->buildTripPayload($trip, $mob, $tanggal, $mapsLookup);
                 })->values();
                 $peralatanDisplay = $this->buildAktualDisplayLists($peralatanAktual);
 
@@ -119,7 +103,13 @@ class InformasiOperasionalFdlController extends Controller
             ->map(function (Collection $tripRows) {
                 $trip = $tripRows->first();
                 $trip->batch_id = $tripRows->pluck('id')->implode(',');
-                $trip->team_members = $this->tripMembers($tripRows->pluck('sampler')->implode(','), $trip->driver);
+                $samplers = $tripRows->pluck('sampler');
+                $trip->team_members = $this->tripMembers($samplers->implode(','), $trip->driver);
+                $trip->sampler = $samplers
+                    ->map(fn ($sampler) => trim((string) $sampler))
+                    ->filter(fn ($sampler) => $sampler !== '')
+                    ->unique(fn ($sampler) => mb_strtolower($sampler))
+                    ->implode(', ');
                 return $trip;
             })
             ->filter(fn ($trip) => $seeAllSchedules || isset($trip->team_members[$samplerLogin]))
@@ -129,13 +119,8 @@ class InformasiOperasionalFdlController extends Controller
             });
     }
 
-    private function buildTripPayload(
-        object $trip,
-        array $mob,
-        array $mapsLookup = [],
-        ?string $tanggal = null,
-        ?string $samplerForTransport = null
-    ): array {
+    private function buildTripPayload(object $trip, array $mob, string $tanggal, array $mapsLookup): array
+    {
         $quotation = $this->resolveQuotation($trip->no_quotation);
         $googleMapsUrl = $this->resolveGoogleMapsUrlForTrip(
             $trip->no_quotation ?? null,
@@ -149,6 +134,28 @@ class InformasiOperasionalFdlController extends Controller
         $estimasiJam = (int) ($mob['estimasi_jam'] ?? 0);
         $estimasiMenit = (int) ($mob['estimasi_menit'] ?? 0);
         $estimasiPerjalanan = trim((string) ($mob['estimasi_perjalanan'] ?? ''));
+        $transport = IoPeralatanTimService::resolveTransportDisplay(
+            $tanggal,
+            $trip->batch_id,
+            $trip->sampler,
+            $trip->kendaraan,
+            $trip->driver
+        );
+
+        // Samakan dengan web: plat aktual Peralatan Tim → fallback jadwal sampling.
+        $sampler = trim((string) ($samplerForTransport ?? ''));
+        if ($sampler === '') {
+            $sampler = !empty($trip->team_members)
+                ? implode(', ', array_values($trip->team_members))
+                : (string) ($trip->sampler ?? '');
+        }
+        $transport = IoPeralatanTimService::resolveTransportDisplay(
+            $tanggal ?: date('Y-m-d'),
+            $trip->batch_id ?? $trip->id ?? null,
+            $sampler,
+            $trip->kendaraan ?? null,
+            $trip->driver ?? null
+        );
 
         // Samakan dengan web: plat aktual Peralatan Tim → fallback jadwal sampling.
         $sampler = trim((string) ($samplerForTransport ?? ''));
@@ -172,12 +179,6 @@ class InformasiOperasionalFdlController extends Controller
             'nama_perusahaan' => $trip->nama_perusahaan,
             'wilayah' => $trip->wilayah,
             'kendaraan' => $transport['kendaraan_display'],
-            'kendaraan_jadwal' => $transport['kendaraan_jadwal'],
-            'kendaraan_aktual' => $transport['kendaraan_aktual'],
-            'driver' => $transport['driver_display'],
-            'driver_jadwal' => $transport['driver_jadwal'],
-            'driver_aktual' => $transport['driver_aktual'],
-            'transport_source' => $transport['source'],
             'jam_mulai' => $trip->jam_mulai,
             'jam_selesai' => $trip->jam_selesai,
             'durasi' => $trip->durasi,

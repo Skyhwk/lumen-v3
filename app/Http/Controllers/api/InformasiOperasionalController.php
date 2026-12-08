@@ -4,7 +4,6 @@ namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
 use App\Models\GaAsset;
-use App\Models\IoPeralatanTim;
 use App\Models\Jadwal;
 use App\Models\JadwalMobilisasi;
 use App\Models\JadwalMobilisasiAset;
