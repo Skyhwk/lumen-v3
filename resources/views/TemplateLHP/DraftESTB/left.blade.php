@@ -55,7 +55,16 @@
                     <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{!! $yy['terkoreksi'] ?? '' !!}</td>
                 @endif
 
-                <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{{ htmlspecialchars($yy['baku_mutu'] ?? '') }}</td>
+                <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">
+                    @php
+                        $bakuMutu = $yy['baku_mutu'] ?? '';
+                        $attr = $yy['attr'] ?? '';
+                        $bakuDisplay = ($bakuMutu !== '' && $bakuMutu !== '-')
+                            ? trim($bakuMutu . (!empty($attr) ? ' ' . $attr : ''))
+                            : ($bakuMutu !== '' ? $bakuMutu : '-');
+                    @endphp
+                    {{ htmlspecialchars($bakuDisplay) }}
+                </td>
                 <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{{ htmlspecialchars($yy['satuan'] ?? '') }}</td>
                 <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{{ htmlspecialchars($yy['spesifikasi_metode'] ?? '') }}</td>
             </tr>
