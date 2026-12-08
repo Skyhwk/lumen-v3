@@ -119,11 +119,16 @@ class InformasiOperasionalController extends Controller
             })
             ->addColumn('mobilisasi', function ($row) use ($timPeralatanMap, $tanggal) {
                 if (empty($row->batch_id)) {
+                    $row->status_pengaturan = 'belum_diset';
                     return null;
                 }
 
+                $mobRecord = JadwalMobilisasiService::findActiveByBatchIds($row->batch_id);
+                $isDiset = $mobRecord !== null;
+                $row->status_pengaturan = $isDiset ? 'sudah_diset' : 'belum_diset';
+
                 // jadwal_mobilisasi bisa absen; bawaan aktual tetap dari io_peralatan_tim.
-                $mob = JadwalMobilisasiService::findActiveByBatchIds($row->batch_id) ?: [];
+                $mob = $mobRecord ?: [];
                 $peralatan = $this->decodePeralatan($mob['peralatan_sampling'] ?? []);
 
                 // Prioritas: irisan batch_id (akurat untuk tim multi-sampler),
@@ -174,6 +179,8 @@ class InformasiOperasionalController extends Controller
                     'rute_perjalanan' => $mob['rute_perjalanan'] ?? null,
                     'estimasi_perjalanan' => $mob['estimasi_perjalanan'] ?? null,
                     'status_rilis_io' => $mob['status_rilis_io'] ?? 'draft',
+                    'status_pengaturan' => $row->status_pengaturan,
+                    'is_diset' => $isDiset,
                     'has_keterangan' => $ketOps !== '',
                     'keterangan_operasional' => $ketOps,
                     'peralatan_summary' => $this->requestSummary($peralatan),
@@ -193,6 +200,19 @@ class InformasiOperasionalController extends Controller
                     'driver_display' => $transport['driver_display'],
                     'transport_source' => $transport['source'],
                 ];
+            })
+            ->addColumn('status_pengaturan', function ($row) {
+                // Sumber status: record aktif jadwal_mobilisasi yang terhubung batch_id.
+                // Independent dari isi tampilan fallback peralatan/tim.
+                if (empty($row->batch_id)) {
+                    return 'belum_diset';
+                }
+                if (isset($row->status_pengaturan) && in_array($row->status_pengaturan, ['belum_diset', 'sudah_diset'], true)) {
+                    return $row->status_pengaturan;
+                }
+                return JadwalMobilisasiService::findActiveRecordByBatchIds($row->batch_id)
+                    ? 'sudah_diset'
+                    : 'belum_diset';
             })
             ->addColumn('keterangan_qs', function ($row) {
                 $items = array_merge(
@@ -287,8 +307,8 @@ class InformasiOperasionalController extends Controller
             return response()->json(['message' => 'Kategori persiapan (warna) tidak valid.'], 422);
         }
 
-        $items = array_values(array_filter($request->input('items', []), fn ($item) => !empty($item['id_aset'])));
-        $ids = array_map(fn ($item) => (int) $item['id_aset'], $items);
+        $items = array_values(array_filter($request->input('items', []), fn($item) => !empty($item['id_aset'])));
+        $ids = array_map(fn($item) => (int) $item['id_aset'], $items);
         if (count($ids) !== count(array_unique($ids))) {
             return response()->json(['message' => 'Nomor alat yang sama tidak boleh dipilih lebih dari sekali dalam tim ini.'], 422);
         }
@@ -808,7 +828,7 @@ class InformasiOperasionalController extends Controller
                 $flatBatchIds[] = (int) $id;
             }
         }
-        $flatBatchIds = array_values(array_unique(array_filter($flatBatchIds, fn ($id) => $id > 0)));
+        $flatBatchIds = array_values(array_unique(array_filter($flatBatchIds, fn($id) => $id > 0)));
 
         if ($tanggal === null || trim($petugas) === '') {
             return response()->json([
@@ -860,7 +880,7 @@ class InformasiOperasionalController extends Controller
             $kodeById = \App\Models\Peralatan::query()
                 ->whereIn('id', $peralatanIds)
                 ->pluck('kode_aset', 'id')
-                ->mapWithKeys(fn ($kode, $id) => [(int) $id => trim((string) $kode)])
+                ->mapWithKeys(fn($kode, $id) => [(int) $id => trim((string) $kode)])
                 ->all();
         }
         foreach ($peralatanIds as $idPeralatan) {
@@ -1123,10 +1143,10 @@ class InformasiOperasionalController extends Controller
         $peralatan = $this->decodePeralatan($record ? $record->peralatan_sampling : []);
         $assigned = $record
             ? JadwalMobilisasiAset::query()
-                ->where('id_mobilisasi', $record->id)
-                ->where('is_active', true)
-                ->orderBy('id')
-                ->get()
+            ->where('id_mobilisasi', $record->id)
+            ->where('is_active', true)
+            ->orderBy('id')
+            ->get()
             : collect();
 
         $assetMap = [];
@@ -1145,7 +1165,7 @@ class InformasiOperasionalController extends Controller
             $kategoriId = $this->nullableInt($item['kategori_aset_id'] ?? null);
             $subKategoriId = $this->nullableInt($item['sub_kategori_aset_id'] ?? null);
             $matched = $this->takeAssigned($remainingAssigned, $nama, $kategoriId, $subKategoriId);
-            $pickedIds = array_map(fn ($aset) => (int) $aset->id_aset, $matched);
+            $pickedIds = array_map(fn($aset) => (int) $aset->id_aset, $matched);
             $slots = array_pad($pickedIds, $jumlah, null);
             $nomorAlat = [];
             foreach ($pickedIds as $idAset) {
@@ -1525,7 +1545,7 @@ class InformasiOperasionalController extends Controller
                     ? $request->id_cabang_filter
                     : [$request->id_cabang_filter];
                 $query->where(function ($q) use ($idCabang, $jadwalTable) {
-                    $filtered = array_filter($idCabang, fn ($v) => $v !== 'null' && $v !== '');
+                    $filtered = array_filter($idCabang, fn($v) => $v !== 'null' && $v !== '');
                     if (!empty($filtered)) {
                         $q->whereIn($jadwalTable . '.id_cabang', $filtered);
                     }
@@ -1555,7 +1575,7 @@ class InformasiOperasionalController extends Controller
             $query->whereIn('id', $privileges);
         }
 
-        return $query->get()->map(fn ($item) => [
+        return $query->get()->map(fn($item) => [
             'value' => $item->id,
             'label' => $item->nama_cabang,
         ])->values()->all();
@@ -1584,12 +1604,17 @@ class InformasiOperasionalController extends Controller
             if ($currentMobilisasiId) {
                 $usedQuery->where('m.id', '!=', $currentMobilisasiId);
             }
-            $usedIds = $usedQuery->pluck('a.id_aset')->map(fn ($id) => (int) $id)->all();
+            $usedIds = $usedQuery->pluck('a.id_aset')->map(fn($id) => (int) $id)->all();
         }
 
         $columns = [
-            'id', 'name', 'cs_code', 'brand', 'model_spec',
-            'kategori_aset_id', 'sub_kategori_aset_id',
+            'id',
+            'name',
+            'cs_code',
+            'brand',
+            'model_spec',
+            'kategori_aset_id',
+            'sub_kategori_aset_id',
         ];
 
         $buildQuery = function ($useKategori, $useBranch) use ($namaAlat, $kategoriId, $subKategoriId, $branchId, $usedIds) {
@@ -1639,7 +1664,7 @@ class InformasiOperasionalController extends Controller
         }
 
         $keepIds = array_values(array_unique(array_filter(array_map('intval', $keepIds))));
-        $missing = array_diff($keepIds, $options->pluck('id')->map(fn ($id) => (int) $id)->all());
+        $missing = array_diff($keepIds, $options->pluck('id')->map(fn($id) => (int) $id)->all());
         if ($missing) {
             $options = $options->concat(GaAsset::whereIn('id', $missing)->get($columns));
         }
@@ -1841,13 +1866,13 @@ class InformasiOperasionalController extends Controller
         }
 
         return collect($items)
-            ->map(fn ($item) => trim(($item['nama_alat'] ?? 'Alat') . ' x' . (int) ($item['jumlah_alat'] ?? $item['jumlah'] ?? 0)))
+            ->map(fn($item) => trim(($item['nama_alat'] ?? 'Alat') . ' x' . (int) ($item['jumlah_alat'] ?? $item['jumlah'] ?? 0)))
             ->implode(', ');
     }
 
     private function requestCount(array $items): int
     {
-        return (int) collect($items)->sum(fn ($item) => (int) ($item['jumlah_alat'] ?? $item['jumlah'] ?? 0));
+        return (int) collect($items)->sum(fn($item) => (int) ($item['jumlah_alat'] ?? $item['jumlah'] ?? 0));
     }
 
     private function hasKeterangan($record): bool
