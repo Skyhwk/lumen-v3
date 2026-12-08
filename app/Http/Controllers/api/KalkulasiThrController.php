@@ -7,9 +7,10 @@ use App\Models\ThrDetail;
 use App\Models\ThrHeader;
 use App\Services\PayrollRecordSyncService;
 use App\Services\ThrCalculationService;
+use App\Support\ThrMenuPermissions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Yajra\Datatables\Datatables;
+use Yajra\DataTables\Facades\DataTables;
 
 class KalkulasiThrController extends Controller
 {
@@ -24,19 +25,27 @@ class KalkulasiThrController extends Controller
 
     public function index(Request $request)
     {
+        if (!ThrMenuPermissions::allows($request, 'Kalkulasi THR', ['view', 'create', 'update', 'delete'])) {
+            return response()->json(['message' => 'Anda tidak memiliki akses untuk tindakan ini.'], 403);
+        }
+
         $tahun = (int) ($request->search ?: date('Y'));
 
-        $data = ThrHeader::with('details')
+        $data = ThrHeader::withCount('details')
             ->where('tahun', $tahun)
             ->where('is_active', true)
             ->orderByDesc('id')
             ->get();
 
-        return Datatables::of($data)->make(true);
+        return DataTables::of($data)->make(true);
     }
 
     public function generateData(Request $request)
     {
+        if (!ThrMenuPermissions::allows($request, 'Kalkulasi THR', ['create'])) {
+            return response()->json(['message' => 'Anda tidak memiliki akses untuk tindakan ini.'], 403);
+        }
+
         $this->validate($request, [
             'tahun' => 'required|integer|min:2000|max:2100',
             'jenis_thr' => 'required|string',
@@ -73,23 +82,25 @@ class KalkulasiThrController extends Controller
         $header->tahun = $tahun;
         $header->jenis_thr = $jenisThr;
         $header->pilihan = $pilihan;
-        $header->status = 'DRAFT';
         $header->keterangan = $request->keterangan;
         $header->is_active = true;
-        $header->is_finalize = false;
         $header->created_by = $this->karyawan;
         $header->created_at = date('Y-m-d H:i:s');
         $header->save();
 
         return response()->json([
             'success' => true,
-            'message' => 'Header THR berhasil dibuat (Draft).',
+            'message' => 'Header THR berhasil dibuat.',
             'data' => $header,
         ], 201);
     }
 
     public function showData(Request $request)
     {
+        if (!ThrMenuPermissions::allows($request, 'Kalkulasi THR', ['create', 'update'])) {
+            return response()->json(['message' => 'Anda tidak memiliki akses untuk tindakan ini.'], 403);
+        }
+
         $this->validate($request, [
             'id_header' => 'required|integer|min:1',
         ]);
@@ -102,18 +113,21 @@ class KalkulasiThrController extends Controller
             return response()->json(['success' => false, 'message' => 'Header THR tidak ditemukan.'], 404);
         }
 
-        if ($header->is_finalize || $header->status === 'FINAL') {
-            return $this->showStoredDetails($header);
+        if ($header->tgl_transfer) {
+            return response()->json(['message' => 'Pembayaran THR sedang diproses atau sudah dicatat. Gunakan View Data.'], 409);
         }
 
-        // Draft: kandidat live; baris tersubmit pakai snapshot (mode SUBMIT per baris)
-        $rows = $this->buildCandidateRows($header, true, true);
+        $rows = $this->buildCandidateRows($header);
 
-        return Datatables::of(collect($rows))->make(true);
+        return DataTables::of(collect($rows))->escapeColumns([])->make(true);
     }
 
     public function showDataThr(Request $request)
     {
+        if (!ThrMenuPermissions::allows($request, 'Kalkulasi THR', ['view'])) {
+            return response()->json(['message' => 'Anda tidak memiliki akses untuk tindakan ini.'], 403);
+        }
+
         $this->validate($request, [
             'id_header' => 'required|integer|min:1',
         ]);
@@ -131,96 +145,95 @@ class KalkulasiThrController extends Controller
 
     public function writeData(Request $request)
     {
+        if (!ThrMenuPermissions::allows($request, 'Kalkulasi THR', ['create', 'update'])) {
+            return response()->json(['message' => 'Anda tidak memiliki akses untuk tindakan ini.'], 403);
+        }
+
         $this->validate($request, [
             'id_header' => 'required|integer|min:1',
             'id_karyawan' => 'required|integer|min:1',
             'potongan' => 'required',
         ]);
 
-        $header = ThrHeader::where('id', $request->id_header)
-            ->where('is_active', true)
-            ->first();
+        return $this->editHeader((int) $request->id_header, function (ThrHeader $header) use ($request) {
+            $idKaryawan = (int) $request->id_karyawan;
+            $now = date('Y-m-d H:i:s');
+            $detail = ThrDetail::where('thr_header_id', $header->id)
+                ->where('id_karyawan', $idKaryawan)
+                ->first();
 
-        if (!$header) {
-            return response()->json(['success' => false, 'message' => 'Header THR tidak ditemukan.'], 404);
-        }
+            if ($detail && $detail->is_active) {
+                return response()->json(['success' => true, 'message' => 'Data THR sudah tersubmit.']);
+            }
 
-        if ($header->is_finalize || $header->status === 'FINAL') {
-            return response()->json([
-                'success' => false,
-                'message' => 'Header sudah difinalisasi. Data tidak dapat diubah.',
-            ], 422);
-        }
+            $candidate = $this->buildCandidateRows($header, $idKaryawan)[0] ?? null;
+            if (!$candidate) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Karyawan tidak termasuk kandidat header ini.',
+                ], 422);
+            }
 
-        $candidates = collect($this->buildCandidateRows($header, false, false))->keyBy('id_karyawan');
-        $idKaryawan = (int) $request->id_karyawan;
-        if (!$candidates->has($idKaryawan)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Karyawan tidak termasuk kandidat header ini.',
-            ], 422);
-        }
+            $calc = $this->thrService->calculateJumlahThr(
+                (float) $candidate['thr_sebelum_potongan'],
+                $request->potongan
+            );
 
-        $candidate = $candidates->get($idKaryawan);
-        $calc = $this->thrService->calculateJumlahThr(
-            (float) $candidate['thr_sebelum_potongan'],
-            $request->potongan
-        );
-
-        if (!$calc['ok']) {
-            return response()->json([
-                'success' => false,
-                'message' => $calc['error'],
-                'row_error' => [
-                    'id_karyawan' => $idKaryawan,
-                    'nik_karyawan' => $candidate['nik_karyawan'],
-                    'nama_karyawan' => $candidate['nama_karyawan'],
+            if (!$calc['ok']) {
+                return response()->json([
+                    'success' => false,
                     'message' => $calc['error'],
-                ],
-            ], 422);
-        }
+                    'row_error' => [
+                        'id_karyawan' => $idKaryawan,
+                        'nik_karyawan' => $candidate['nik_karyawan'],
+                        'nama_karyawan' => $candidate['nama_karyawan'],
+                        'message' => $calc['error'],
+                    ],
+                ], 422);
+            }
 
-        $now = date('Y-m-d H:i:s');
-        $detail = ThrDetail::where('thr_header_id', $header->id)
-            ->where('id_karyawan', $idKaryawan)
-            ->first();
+            if (!$detail) {
+                $detail = new ThrDetail();
+                $detail->thr_header_id = $header->id;
+                $detail->id_karyawan = $idKaryawan;
+                $detail->created_by = $this->karyawan;
+                $detail->created_at = $now;
+            }
 
-        if (!$detail) {
-            $detail = new ThrDetail();
-            $detail->thr_header_id = $header->id;
-            $detail->id_karyawan = $idKaryawan;
-            $detail->created_by = $this->karyawan;
-            $detail->created_at = $now;
-        }
+            $detail->nik_karyawan = $candidate['nik_karyawan'];
+            $detail->nama_karyawan = $candidate['nama_karyawan'];
+            $detail->status_kerja = $candidate['status_kerja'];
+            $detail->masa_kerja = $candidate['masa_kerja'];
+            $detail->masa_kerja_bulan = $candidate['masa_kerja_bulan'];
+            $detail->gaji_pokok = $candidate['gaji_pokok'];
+            $detail->thr_sebelum_potongan = $candidate['thr_sebelum_potongan'];
+            $detail->potongan = $calc['potongan'];
+            $detail->jumlah_thr = $calc['jumlah_thr'];
+            $detail->nama_bank = $candidate['nama_bank'];
+            $detail->no_rekening = $candidate['no_rekening'];
+            $detail->is_active = true;
+            $detail->updated_by = $this->karyawan;
+            $detail->updated_at = $now;
+            $detail->save();
 
-        $detail->nik_karyawan = $candidate['nik_karyawan'];
-        $detail->nama_karyawan = $candidate['nama_karyawan'];
-        $detail->status_kerja = $candidate['status_kerja'];
-        $detail->masa_kerja = $candidate['masa_kerja'];
-        $detail->masa_kerja_bulan = $candidate['masa_kerja_bulan'];
-        $detail->gaji_pokok = $candidate['gaji_pokok'];
-        $detail->thr_sebelum_potongan = $candidate['thr_sebelum_potongan'];
-        $detail->potongan = $calc['potongan'];
-        $detail->jumlah_thr = $calc['jumlah_thr'];
-        $detail->nama_bank = $candidate['nama_bank'];
-        $detail->no_rekening = $candidate['no_rekening'];
-        $detail->is_active = true;
-        $detail->updated_by = $this->karyawan;
-        $detail->updated_at = $now;
-        $detail->save();
+            $header->returned_at = null;
+            $header->updated_by = $this->karyawan;
+            $header->updated_at = $now;
+            $header->save();
 
-        $header->updated_by = $this->karyawan;
-        $header->updated_at = $now;
-        $header->save();
-
-        return response()->json([
-            'success' => true,
-            'message' => 'Data THR berhasil disubmit.',
-        ]);
+            return response()->json([
+                'success' => true,
+                'message' => 'Data THR berhasil disubmit.',
+            ]);
+        });
     }
 
     public function cancelDetail(Request $request)
     {
+        if (!ThrMenuPermissions::allows($request, 'Kalkulasi THR', ['create', 'update'])) {
+            return response()->json(['message' => 'Anda tidak memiliki akses untuk tindakan ini.'], 403);
+        }
+
         $this->validate($request, [
             'id' => 'required|integer|min:1',
         ]);
@@ -233,391 +246,114 @@ class KalkulasiThrController extends Controller
             return response()->json(['success' => false, 'message' => 'Detail THR tidak ditemukan.'], 404);
         }
 
-        $header = ThrHeader::where('id', $detail->thr_header_id)
-            ->where('is_active', true)
-            ->first();
-
-        if (!$header) {
-            return response()->json(['success' => false, 'message' => 'Header THR tidak ditemukan.'], 404);
-        }
-
-        if ($header->is_finalize || $header->status === 'FINAL') {
-            return response()->json([
-                'success' => false,
-                'message' => 'Header sudah difinalisasi. Data tidak dapat diubah.',
-            ], 422);
-        }
-
-        $now = date('Y-m-d H:i:s');
-        $detail->is_active = false;
-        $detail->updated_by = $this->karyawan;
-        $detail->updated_at = $now;
-        $detail->save();
-
-        $header->updated_by = $this->karyawan;
-        $header->updated_at = $now;
-        $header->save();
-
-        return response()->json([
-            'success' => true,
-            'message' => 'Data THR berhasil dicancel.',
-        ]);
-    }
-
-    public function saveData(Request $request)
-    {
-        $this->validate($request, [
-            'id_header' => 'required|integer|min:1',
-            'rows' => 'required|array',
-        ]);
-
-        $header = ThrHeader::where('id', $request->id_header)
-            ->where('is_active', true)
-            ->first();
-
-        if (!$header) {
-            return response()->json(['success' => false, 'message' => 'Header THR tidak ditemukan.'], 404);
-        }
-
-        if ($header->is_finalize || $header->status === 'FINAL') {
-            return response()->json([
-                'success' => false,
-                'message' => 'Header sudah difinalisasi. Data tidak dapat diubah.',
-            ], 422);
-        }
-
-        $candidates = collect($this->buildCandidateRows($header, false, false))->keyBy('id_karyawan');
-        $rowErrors = [];
-        $now = date('Y-m-d H:i:s');
-
-        DB::beginTransaction();
-        try {
-            foreach ($request->rows as $index => $row) {
-                $idKaryawan = (int) ($row['id_karyawan'] ?? 0);
-                if ($idKaryawan < 1 || !$candidates->has($idKaryawan)) {
-                    $rowErrors[] = [
-                        'index' => $index,
-                        'id_karyawan' => $idKaryawan,
-                        'nik_karyawan' => $row['nik_karyawan'] ?? null,
-                        'message' => 'Karyawan tidak termasuk kandidat header ini.',
-                    ];
-                    continue;
-                }
-
-                $candidate = $candidates->get($idKaryawan);
-                $calc = $this->thrService->calculateJumlahThr(
-                    (float) $candidate['thr_sebelum_potongan'],
-                    $row['potongan'] ?? 0
-                );
-
-                if (!$calc['ok']) {
-                    $rowErrors[] = [
-                        'index' => $index,
-                        'id_karyawan' => $idKaryawan,
-                        'nik_karyawan' => $candidate['nik_karyawan'],
-                        'nama_karyawan' => $candidate['nama_karyawan'],
-                        'message' => $calc['error'],
-                    ];
-                    continue;
-                }
-
-                $detail = ThrDetail::where('thr_header_id', $header->id)
-                    ->where('id_karyawan', $idKaryawan)
-                    ->first();
-
-                if (!$detail) {
-                    $detail = new ThrDetail();
-                    $detail->thr_header_id = $header->id;
-                    $detail->id_karyawan = $idKaryawan;
-                    $detail->created_by = $this->karyawan;
-                    $detail->created_at = $now;
-                }
-
-                $detail->nik_karyawan = $candidate['nik_karyawan'];
-                $detail->nama_karyawan = $candidate['nama_karyawan'];
-                $detail->status_kerja = $candidate['status_kerja'];
-                $detail->masa_kerja = $candidate['masa_kerja'];
-                $detail->masa_kerja_bulan = $candidate['masa_kerja_bulan'];
-                $detail->gaji_pokok = $candidate['gaji_pokok'];
-                $detail->thr_sebelum_potongan = $candidate['thr_sebelum_potongan'];
-                $detail->potongan = $calc['potongan'];
-                $detail->jumlah_thr = $calc['jumlah_thr'];
-                $detail->nama_bank = $candidate['nama_bank'];
-                $detail->no_rekening = $candidate['no_rekening'];
-                $detail->is_active = true;
-                $detail->updated_by = $this->karyawan;
-                $detail->updated_at = $now;
-                $detail->save();
+        return $this->editHeader((int) $detail->thr_header_id, function (ThrHeader $header) use ($detail) {
+            $detail->refresh();
+            if (!$detail->is_active) {
+                return response()->json(['success' => true, 'message' => 'Data THR sudah dicancel.']);
             }
 
-            if ($rowErrors) {
-                DB::rollBack();
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Terdapat potongan yang tidak valid. Perbaiki baris yang bermasalah.',
-                    'row_errors' => $rowErrors,
-                ], 422);
-            }
-
-            // Nonaktifkan detail karyawan yang tidak lagi masuk kandidat
-            ThrDetail::where('thr_header_id', $header->id)
-                ->where('is_active', true)
-                ->whereNotIn('id_karyawan', $candidates->keys()->all())
-                ->update([
-                    'is_active' => false,
-                    'updated_by' => $this->karyawan,
-                    'updated_at' => $now,
-                ]);
+            $now = date('Y-m-d H:i:s');
+            $detail->is_active = false;
+            $detail->updated_by = $this->karyawan;
+            $detail->updated_at = $now;
+            $detail->save();
 
             $header->updated_by = $this->karyawan;
             $header->updated_at = $now;
             $header->save();
 
-            DB::commit();
-        } catch (\Throwable $e) {
-            DB::rollBack();
             return response()->json([
-                'success' => false,
-                'message' => 'Gagal menyimpan detail THR: ' . $e->getMessage(),
-            ], 500);
-        }
-
-        return response()->json([
-            'success' => true,
-            'message' => 'Detail THR berhasil disimpan.',
-        ]);
-    }
-
-    public function recalculate(Request $request)
-    {
-        $this->validate($request, [
-            'id_header' => 'required|integer|min:1',
-        ]);
-
-        $header = ThrHeader::where('id', $request->id_header)
-            ->where('is_active', true)
-            ->first();
-
-        if (!$header) {
-            return response()->json(['success' => false, 'message' => 'Header THR tidak ditemukan.'], 404);
-        }
-
-        if ($header->is_finalize || $header->status === 'FINAL') {
-            return response()->json([
-                'success' => false,
-                'message' => 'Header sudah final. Hitung ulang tidak diizinkan.',
-            ], 422);
-        }
-
-        $rows = $this->buildCandidateRows($header, true, false);
-        $now = date('Y-m-d H:i:s');
-        $rowErrors = [];
-        $keptIds = [];
-
-        DB::beginTransaction();
-        try {
-            foreach ($rows as $row) {
-                $calc = $this->thrService->calculateJumlahThr(
-                    (float) $row['thr_sebelum_potongan'],
-                    $row['potongan']
-                );
-
-                if (!$calc['ok']) {
-                    // Clamp potongan ke thr_sebelum jika master gaji turun
-                    $safePotongan = min((float) $row['potongan'], (float) $row['thr_sebelum_potongan']);
-                    $safePotongan = max(0, $safePotongan);
-                    $calc = $this->thrService->calculateJumlahThr(
-                        (float) $row['thr_sebelum_potongan'],
-                        $safePotongan
-                    );
-                    if (!$calc['ok']) {
-                        $rowErrors[] = [
-                            'id_karyawan' => $row['id_karyawan'],
-                            'nik_karyawan' => $row['nik_karyawan'],
-                            'message' => $calc['error'],
-                        ];
-                        continue;
-                    }
-                }
-
-                $detail = ThrDetail::where('thr_header_id', $header->id)
-                    ->where('id_karyawan', $row['id_karyawan'])
-                    ->first();
-
-                if (!$detail) {
-                    $detail = new ThrDetail();
-                    $detail->thr_header_id = $header->id;
-                    $detail->id_karyawan = $row['id_karyawan'];
-                    $detail->created_by = $this->karyawan;
-                    $detail->created_at = $now;
-                }
-
-                $detail->fill([
-                    'nik_karyawan' => $row['nik_karyawan'],
-                    'nama_karyawan' => $row['nama_karyawan'],
-                    'status_kerja' => $row['status_kerja'],
-                    'masa_kerja' => $row['masa_kerja'],
-                    'masa_kerja_bulan' => $row['masa_kerja_bulan'],
-                    'gaji_pokok' => $row['gaji_pokok'],
-                    'thr_sebelum_potongan' => $row['thr_sebelum_potongan'],
-                    'potongan' => $calc['potongan'],
-                    'jumlah_thr' => $calc['jumlah_thr'],
-                    'nama_bank' => $row['nama_bank'],
-                    'no_rekening' => $row['no_rekening'],
-                    'is_active' => true,
-                    'updated_by' => $this->karyawan,
-                    'updated_at' => $now,
-                ]);
-                $detail->save();
-                $keptIds[] = $detail->id;
-            }
-
-            ThrDetail::where('thr_header_id', $header->id)
-                ->where('is_active', true)
-                ->when(count($keptIds), fn ($q) => $q->whereNotIn('id', $keptIds))
-                ->update([
-                    'is_active' => false,
-                    'updated_by' => $this->karyawan,
-                    'updated_at' => $now,
-                ]);
-
-            $header->updated_by = $this->karyawan;
-            $header->updated_at = $now;
-            $header->save();
-
-            DB::commit();
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            return response()->json([
-                'success' => false,
-                'message' => 'Gagal hitung ulang: ' . $e->getMessage(),
-            ], 500);
-        }
-
-        return response()->json([
-            'success' => true,
-            'message' => 'Hitung ulang berhasil. Potongan manual karyawan yang masih masuk daftar tetap terbawa.',
-            'row_errors' => $rowErrors,
-        ]);
-    }
-
-    public function finalizeHeader(Request $request)
-    {
-        $this->validate($request, [
-            'id' => 'required|integer|min:1',
-        ]);
-
-        $header = ThrHeader::where('id', $request->id)
-            ->where('is_active', true)
-            ->first();
-
-        if (!$header) {
-            return response()->json(['success' => false, 'message' => 'Header THR tidak ditemukan.'], 404);
-        }
-
-        if ($header->is_finalize || $header->status === 'FINAL') {
-            return response()->json(['success' => false, 'message' => 'Header sudah difinalisasi.'], 422);
-        }
-
-        $count = ThrDetail::where('thr_header_id', $header->id)->where('is_active', true)->count();
-        if ($count < 1) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Belum ada data tersubmit. Submit karyawan terlebih dahulu.',
-            ], 422);
-        }
-
-        $header->status = 'FINAL';
-        $header->is_finalize = true;
-        $header->finalized_by = $this->karyawan;
-        $header->finalized_at = date('Y-m-d H:i:s');
-        $header->updated_by = $this->karyawan;
-        $header->updated_at = date('Y-m-d H:i:s');
-        $header->save();
-
-        return response()->json([
-            'success' => true,
-            'message' => 'Header THR berhasil difinalisasi.',
-        ]);
+                'success' => true,
+                'message' => 'Data THR berhasil dicancel.',
+            ]);
+        });
     }
 
     public function deleteHeader(Request $request)
     {
+        if (!ThrMenuPermissions::allows($request, 'Kalkulasi THR', ['delete'])) {
+            return response()->json(['message' => 'Anda tidak memiliki akses untuk tindakan ini.'], 403);
+        }
+
         $this->validate($request, [
             'id' => 'required|integer|min:1',
         ]);
 
-        $header = ThrHeader::where('id', $request->id)
-            ->where('is_active', true)
-            ->first();
+        return $this->editHeader((int) $request->id, function (ThrHeader $header) {
+            $now = date('Y-m-d H:i:s');
+            if ($header->details()->exists()) {
+                return response()->json(['message' => 'Cancel semua data karyawan sebelum menghapus header.'], 422);
+            }
 
-        if (!$header) {
-            return response()->json(['success' => false, 'message' => 'Header THR tidak ditemukan.'], 404);
-        }
+            $header->is_active = false;
+            $header->deleted_by = $this->karyawan;
+            $header->deleted_at = $now;
+            $header->updated_by = $this->karyawan;
+            $header->updated_at = $now;
+            $header->save();
 
-        if ($header->is_finalize || $header->status === 'FINAL') {
             return response()->json([
-                'success' => false,
-                'message' => 'Header final tidak dapat dihapus.',
-            ], 422);
-        }
-
-        $now = date('Y-m-d H:i:s');
-        ThrDetail::where('thr_header_id', $header->id)
-            ->where('is_active', true)
-            ->update([
-                'is_active' => false,
-                'updated_by' => $this->karyawan,
-                'updated_at' => $now,
+                'success' => true,
+                'message' => 'Header THR berhasil dihapus.',
             ]);
+        });
+    }
 
-        $header->is_active = false;
-        $header->deleted_by = $this->karyawan;
-        $header->deleted_at = $now;
-        $header->updated_by = $this->karyawan;
-        $header->updated_at = $now;
-        $header->save();
+    private function editHeader(int $id, callable $edit)
+    {
+        return DB::transaction(function () use ($id, $edit) {
+            $header = ThrHeader::where('is_active', true)->lockForUpdate()->find($id);
+            if (!$header) {
+                return response()->json(['message' => 'Header THR tidak ditemukan.'], 404);
+            }
 
-        return response()->json([
-            'success' => true,
-            'message' => 'Header THR berhasil dihapus.',
-        ]);
+            if ($header->tgl_transfer) {
+                return response()->json(['message' => 'Pembayaran THR sedang diproses atau sudah dicatat.'], 422);
+            }
+
+            return $edit($header);
+        });
     }
 
     private function showStoredDetails(ThrHeader $header)
     {
             $data = ThrDetail::where('thr_header_id', $header->id)
             ->where('is_active', true)
+            ->with(['karyawan:id,id_department,is_active,effective_date', 'karyawan.divisi:id,nama_divisi'])
             ->orderBy('nik_karyawan')
             ->get()
-            ->map(function ($row) {
-                return [
-                    'thr_detail_id' => $row->id,
-                    'thr_header_id' => $row->thr_header_id,
-                    'id_karyawan' => $row->id_karyawan,
-                    'nik_karyawan' => $row->nik_karyawan,
-                    'nama_karyawan' => $row->nama_karyawan,
-                    'status_kerja' => $row->status_kerja,
-                    'masa_kerja' => $row->masa_kerja,
-                    'masa_kerja_bulan' => $row->masa_kerja_bulan,
-                    'gaji_pokok' => (float) $row->gaji_pokok,
-                    'thr_sebelum_potongan' => (float) $row->thr_sebelum_potongan,
-                    'potongan' => (float) $row->potongan,
-                    'jumlah_thr' => (float) $row->jumlah_thr,
-                    'nama_bank' => $row->nama_bank,
-                    'no_rekening' => (string) $row->no_rekening,
-                    'error' => null,
-                ];
+            ->map(function (ThrDetail $row) {
+                return $this->detailRow($row);
             });
 
-        return Datatables::of($data)->make(true);
+        return DataTables::of($data)->escapeColumns([])->make(true);
     }
 
-    /**
-     * @param bool $keepExistingPotongan bawa potongan dari detail aktif
-     * @param bool $preferSnapshot true = tampilan draft pakai snapshot baris tersubmit
-     */
-    private function buildCandidateRows(ThrHeader $header, bool $keepExistingPotongan = true, bool $preferSnapshot = true): array
+    private function detailRow(ThrDetail $row): array
+    {
+        return [
+            'thr_detail_id' => $row->id,
+            'thr_header_id' => $row->thr_header_id,
+            'id_karyawan' => $row->id_karyawan,
+            'nik_karyawan' => $row->nik_karyawan,
+            'nama_karyawan' => $row->nama_karyawan,
+            'nama_divisi' => $row->karyawan->divisi->nama_divisi ?? null,
+            'karyawan_is_active' => $row->karyawan->is_active ?? null,
+            'karyawan_effective_date' => $row->karyawan->effective_date ?? null,
+            'status_kerja' => $row->status_kerja,
+            'masa_kerja' => $row->masa_kerja,
+            'masa_kerja_bulan' => $row->masa_kerja_bulan,
+            'gaji_pokok' => (float) $row->gaji_pokok,
+            'thr_sebelum_potongan' => (float) $row->thr_sebelum_potongan,
+            'potongan' => (float) $row->potongan,
+            'jumlah_thr' => (float) $row->jumlah_thr,
+            'nama_bank' => $row->nama_bank,
+            'no_rekening' => (string) $row->no_rekening,
+            'error' => null,
+        ];
+    }
+
+    private function buildCandidateRows(ThrHeader $header, ?int $employeeId = null): array
     {
         $referenceDate = $this->thrService->resolveReferenceDate(
             (int) $header->tahun,
@@ -627,10 +363,15 @@ class KalkulasiThrController extends Controller
 
         $existing = ThrDetail::where('thr_header_id', $header->id)
             ->where('is_active', true)
+            ->with(['karyawan:id,id_department,is_active,effective_date', 'karyawan.divisi:id,nama_divisi'])
+            ->when($employeeId !== null, function ($query) use ($employeeId) {
+                $query->where('id_karyawan', $employeeId);
+            })
             ->get()
             ->keyBy('id_karyawan');
 
         $query = DB::table('master_karyawan')
+            ->leftJoin('master_divisi', 'master_karyawan.id_department', '=', 'master_divisi.id')
             ->leftJoin('master_sallary', function ($join) {
                 PayrollRecordSyncService::applyJoinMasterSalary($join);
             })
@@ -639,6 +380,9 @@ class KalkulasiThrController extends Controller
                     ->whereRaw(PayrollRecordSyncService::sqlJoinLatestRow('rekening_karyawan'));
             })
             ->where('master_karyawan.is_active', true)
+            ->when($employeeId !== null, function ($query) use ($employeeId) {
+                $query->where('master_karyawan.id', $employeeId);
+            })
             // Training & Magang/Intern tidak masuk THR
             ->where(function ($q) {
                 $q->whereNotIn('master_karyawan.status_karyawan', ThrCalculationService::EXCLUDED_STATUS)
@@ -650,6 +394,7 @@ class KalkulasiThrController extends Controller
                 'master_karyawan.id as id_karyawan',
                 'master_karyawan.nik_karyawan',
                 'master_karyawan.nama_lengkap as nama_karyawan',
+                'master_divisi.nama_divisi',
                 'master_karyawan.status_karyawan as status_kerja',
                 'master_karyawan.tgl_mulai_kerja',
                 DB::raw('ROUND(IFNULL(master_sallary.gaji_pokok, 0), 0) as gaji_pokok'),
@@ -663,24 +408,9 @@ class KalkulasiThrController extends Controller
         foreach ($query->get() as $item) {
             $detail = $existing->get($item->id_karyawan);
 
-            if ($preferSnapshot && $detail) {
-                $rows[] = [
-                    'thr_detail_id' => (int) $detail->id,
-                    'thr_header_id' => (int) $header->id,
-                    'id_karyawan' => (int) $item->id_karyawan,
-                    'nik_karyawan' => $detail->nik_karyawan,
-                    'nama_karyawan' => $detail->nama_karyawan,
-                    'status_kerja' => $detail->status_kerja,
-                    'masa_kerja' => $detail->masa_kerja,
-                    'masa_kerja_bulan' => (int) $detail->masa_kerja_bulan,
-                    'gaji_pokok' => (float) $detail->gaji_pokok,
-                    'thr_sebelum_potongan' => (float) $detail->thr_sebelum_potongan,
-                    'potongan' => (float) $detail->potongan,
-                    'jumlah_thr' => (float) $detail->jumlah_thr,
-                    'nama_bank' => $detail->nama_bank,
-                    'no_rekening' => $detail->no_rekening !== null ? (string) $detail->no_rekening : '',
-                    'error' => null,
-                ];
+            if ($detail) {
+                $rows[] = $this->detailRow($detail);
+                $existing->forget($item->id_karyawan);
                 continue;
             }
 
@@ -690,23 +420,15 @@ class KalkulasiThrController extends Controller
                 (int) $masa['bulan']
             );
 
-            $potongan = 0;
-            if ($keepExistingPotongan && $detail) {
-                $potongan = (float) $detail->potongan;
-            }
-
-            $calc = $this->thrService->calculateJumlahThr($thrSebelum, $potongan);
-            if (!$calc['ok']) {
-                $safe = max(0, min($potongan, $thrSebelum));
-                $calc = $this->thrService->calculateJumlahThr($thrSebelum, $safe);
-            }
+            $calc = $this->thrService->calculateJumlahThr($thrSebelum, 0);
 
             $rows[] = [
-                'thr_detail_id' => $detail ? (int) $detail->id : null,
+                'thr_detail_id' => null,
                 'thr_header_id' => (int) $header->id,
                 'id_karyawan' => (int) $item->id_karyawan,
                 'nik_karyawan' => $item->nik_karyawan,
                 'nama_karyawan' => $item->nama_karyawan,
+                'nama_divisi' => $item->nama_divisi,
                 'status_kerja' => $item->status_kerja,
                 'masa_kerja' => $masa['label'],
                 'masa_kerja_bulan' => $masa['bulan'],
@@ -718,6 +440,10 @@ class KalkulasiThrController extends Controller
                 'no_rekening' => $item->no_rekening !== null ? (string) $item->no_rekening : '',
                 'error' => $calc['ok'] ? null : $calc['error'],
             ];
+        }
+
+        foreach ($existing as $detail) {
+            $rows[] = $this->detailRow($detail);
         }
 
         return $rows;
