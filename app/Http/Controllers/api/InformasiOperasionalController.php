@@ -1695,6 +1695,7 @@ class InformasiOperasionalController extends Controller
         return [];
     }
 
+
     /**
      * Gabung peralatan aktual per nama alat untuk tampilan IO.
      * Kode + warna digabung ke 1 baris nama agar sejajar dengan jumlah.

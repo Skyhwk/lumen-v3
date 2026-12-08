@@ -76,7 +76,9 @@ class InformasiOperasionalFdlController extends Controller
                 $singleTrip = $listPt->count() === 1 ? $listPt->first() : null;
 
                 return [
-                    'kendaraan' => $singleTrip['kendaraan'] ?? null,
+                    'kendaraan' => $transportTim['kendaraan_display'],
+                    'driver' => $transportTim['driver_display'],
+                    'transport_source' => $transportTim['source'],
                     'tim_sampler' => $this->buildTimSamplerLabel($group),
                     'jadwal_mobil' => $singleTrip ? Arr::only($singleTrip, [
                         'waktu_berangkat', 'estimasi_jam', 'estimasi_menit', 'estimasi_perjalanan', 'rute_perjalanan',
@@ -138,6 +140,21 @@ class InformasiOperasionalFdlController extends Controller
             $trip->sampler,
             $trip->kendaraan,
             $trip->driver
+        );
+
+        // Samakan dengan web: plat aktual Peralatan Tim → fallback jadwal sampling.
+        $sampler = trim((string) ($samplerForTransport ?? ''));
+        if ($sampler === '') {
+            $sampler = !empty($trip->team_members)
+                ? implode(', ', array_values($trip->team_members))
+                : (string) ($trip->sampler ?? '');
+        }
+        $transport = IoPeralatanTimService::resolveTransportDisplay(
+            $tanggal ?: date('Y-m-d'),
+            $trip->batch_id ?? $trip->id ?? null,
+            $sampler,
+            $trip->kendaraan ?? null,
+            $trip->driver ?? null
         );
 
         return [
@@ -274,6 +291,23 @@ class InformasiOperasionalFdlController extends Controller
 
         return collect($group->first()->team_members)
             ->map(fn ($name, $key) => $drivers->has($key) ? $name . ' (Driver)' : $name)
+            ->implode(', ');
+    }
+
+    /**
+     * CSV nama tim untuk petugas_key / resolveTransportDisplay (tanpa suffix Driver).
+     */
+    private function samplerCsvForTransport(Collection $group): string
+    {
+        $first = $group->first();
+        if ($first && !empty($first->team_members) && is_array($first->team_members)) {
+            return implode(', ', array_values($first->team_members));
+        }
+
+        return $group->pluck('sampler')
+            ->map(fn ($v) => trim((string) $v))
+            ->filter()
+            ->unique()
             ->implode(', ');
     }
 
