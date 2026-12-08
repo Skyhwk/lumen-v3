@@ -508,7 +508,13 @@ class GenerateInvoiceController extends Controller
 
             $simpanHarga = 0;
             foreach ($orders as $key => $value) {
-                $getDetail = OrderHeader::select('order_header.biaya_akhir', 'invoice.periode', 'invoice.custom_invoice', 'invoice.is_custom')
+                $getDetail = OrderHeader::select(
+                        'order_header.biaya_akhir',
+                        'invoice.periode',
+                        'invoice.custom_invoice',
+                        'invoice.is_custom',
+                        'invoice.no_quotation'
+                    )
                     ->where('order_header.no_order', $value)
                     ->leftJoin('invoice', function ($join) use ($request) {
                         $join->on('invoice.no_order', '=', 'order_header.no_order')
@@ -536,11 +542,47 @@ class GenerateInvoiceController extends Controller
                         throw new \RuntimeException('Data custom invoice tidak valid. Silakan custom ulang invoice sebelum diperbarui.');
                     }
 
-                    $customInvoice['harga']['nilai_tagihan'] = preg_replace('/[Rp., ]/', '', $request->nilai_tagihan);
-                    $customInvoice['harga']['sisa_tagihan'] = $customInvoice['harga']['total_custom']
-                        + $customInvoice['harga']['total_ppn']
-                        - $customInvoice['harga']['total_diskon']
-                        - $customInvoice['harga']['nilai_tagihan'];
+                    // Sync data utama custom (kecuali invoiceDetails). harga selain nilai_tagihan tidak diubah.
+                    $jabatanPicRequest = trim((string) $request->jabatan_pic);
+                    if ($jabatanPicRequest === '') {
+                        $jabatanPicCustom = '';
+                    } elseif (preg_match('/^\(.*\)$/', $jabatanPicRequest)) {
+                        $jabatanPicCustom = ' ' . $jabatanPicRequest;
+                    } else {
+                        $jabatanPicCustom = ' (' . $jabatanPicRequest . ')';
+                    }
+
+                    foreach ($customInvoice['data'] as $idx => $item) {
+                        if (!is_array($item)) {
+                            continue;
+                        }
+
+                        if (array_key_exists('nama_perusahaan', $item)) {
+                            $customInvoice['data'][$idx]['nama_perusahaan'] = $request->nama_perusahaan;
+                        }
+                        if (array_key_exists('jabatan_pic', $item)) {
+                            $customInvoice['data'][$idx]['jabatan_pic'] = $jabatanPicCustom;
+                        }
+                        if (array_key_exists('konsultan', $item) && $request->filled('konsultan')) {
+                            $customInvoice['data'][$idx]['konsultan'] = $request->konsultan;
+                        }
+
+                        // no_document di custom = no_quotation di invoice (match per no_order)
+                        $sameOrder = !isset($item['no_order']) || (string) $item['no_order'] === (string) $value;
+                        if ($sameOrder && array_key_exists('no_document', $item) && !empty($getDetail->no_quotation)) {
+                            $customInvoice['data'][$idx]['no_document'] = $getDetail->no_quotation;
+                        }
+                        // invoiceDetails, no_order, id_cabang tidak disentuh
+                    }
+
+                    $nilaiTagihanCustom = preg_replace('/[Rp., ]/', '', (string) $request->nilai_tagihan);
+                    $customInvoice['harga']['nilai_tagihan'] = $nilaiTagihanCustom;
+                    $customInvoice['harga']['sisa_tagihan'] = (
+                        (float) ($customInvoice['harga']['total_custom'] ?? 0)
+                        + (float) ($customInvoice['harga']['total_ppn'] ?? 0)
+                        - (float) ($customInvoice['harga']['total_diskon'] ?? 0)
+                        - (float) $nilaiTagihanCustom
+                    );
                     $encodedCustomInvoice = json_encode($customInvoice);
                 }
 
