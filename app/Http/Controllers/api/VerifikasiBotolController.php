@@ -111,7 +111,7 @@ class VerifikasiBotolController extends Controller
             })
             ->leftJoinSub($labelStats, 'ls', function ($join) {
                 $join->on('ls.no_sampel', '=', 'scan_sampel_tc.no_sampel');
-            });
+            })->orderBy('scan_sampel_tc.created_at', 'desc');
 
         return Datatables::of($data)
             ->orderColumn('id', 'scan_sampel_tc.id $1')
