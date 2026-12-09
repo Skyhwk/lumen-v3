@@ -631,6 +631,25 @@ class JadwalServices
         }
     }
 
+    public static function resolveWilayahForUpdate(string $noQuotation): ?string
+    {
+        $type = explode('/', $noQuotation)[1] ?? null;
+        if ($type === 'QTC') {
+            $wilayah = QuotationKontrakH::where('no_document', $noQuotation)->value('wilayah');
+        } elseif ($type === 'QT') {
+            $wilayah = QuotationNonKontrak::where('no_document', $noQuotation)->value('wilayah');
+        } else {
+            return null;
+        }
+
+        $parts = explode('-', (string) $wilayah);
+        if (!isset($parts[1])) {
+            throw new Exception('Wilayah quotation tidak tersedia atau formatnya tidak valid.', 422);
+        }
+
+        return $parts[1];
+    }
+
     // tinggal di test
     public function updateJadwalSP()
     {
@@ -741,14 +760,7 @@ class JadwalServices
 
             $tipe_qt = explode("/", $dataUpdate->no_quotation)[1];
 
-            $wilayah = null;
-            if (explode('/', $dataUpdate->no_quotation)[1] == 'QTC') {
-                $cek = QuotationKontrakH::where('no_document', $dataUpdate->no_quotation)->select('wilayah')->first();
-                $wilayah = explode('-', $cek->wilayah)[1];
-            } else if (explode('/', $dataUpdate->no_quotation)[1] == 'QT') {
-                $cek = QuotationNonKontrak::where('no_document', $dataUpdate->no_quotation)->select('wilayah')->first();
-                $wilayah = explode('-', $cek->wilayah)[1];
-            }
+            $wilayah = self::resolveWilayahForUpdate($dataUpdate->no_quotation);
 
             $newBatchIds = [];
             if ($lama == $baru) { //tidak ada perubhan jumlah sampler
@@ -1061,14 +1073,7 @@ class JadwalServices
 
             $tipe_qt = explode("/", $dataUpdate->no_quotation)[1];
 
-            $wilayah = null;
-            if (explode('/', $dataUpdate->no_quotation)[1] == 'QTC') {
-                $cek = QuotationKontrakH::where('no_document', $dataUpdate->no_quotation)->select('wilayah')->first();
-                $wilayah = explode('-', $cek->wilayah)[1];
-            } else if (explode('/', $dataUpdate->no_quotation)[1] == 'QT') {
-                $cek = QuotationNonKontrak::where('no_document', $dataUpdate->no_quotation)->select('wilayah')->first();
-                $wilayah = explode('-', $cek->wilayah)[1];
-            }
+            $wilayah = self::resolveWilayahForUpdate($dataUpdate->no_quotation);
 
             $newBatchIds = [];
             if ($lama == $baru) { // tidak ada perubahan jumlah sampler

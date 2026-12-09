@@ -302,7 +302,7 @@ class PersistJadwalOrchestrator
             'sampler' => $this->normSamplerNames($payload->sampler ?? []),
             'id_cabang' => $this->normCabangValue($payload->id_cabang ?? null),
             'alamat' => $this->normTextValue($payload->alamat ?? null),
-            'wilayah' => $this->normTextValue($payload->wilayah ?? null),
+            'wilayah' => $this->normTextValue(JadwalServices::resolveWilayahForUpdate($payload->no_quotation)),
             'periode' => $this->normTextValue($payload->periode ?? null),
             'urutan' => (string) ($payload->urutan ?? ''),
             'durasi_personal' => $this->normDurasiPersonalValue($payload->durasi_personal ?? null),
