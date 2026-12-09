@@ -35,9 +35,14 @@ class SummaryInvoice extends Command
                 ->leftJoin('master_karyawan', 'order_header.sales_id', '=', 'master_karyawan.id')
                 ->where([
                     ['invoice.is_active', true],
-                    ['invoice.is_emailed', true],
                     ['invoice.is_whitelist', false],
                 ])
+                // Final invoice: tetap wajib emailed.
+                // Proforma (punya no_proforma_invoice): boleh masuk summary sebelum email.
+                ->where(function ($q) {
+                    $q->where('invoice.is_emailed', true)
+                        ->orWhereNotNull('invoice.no_proforma_invoice');
+                })
                 ->select([
                     DB::raw('MAX(invoice.id) AS id'),
                     'invoice.no_invoice',
@@ -68,6 +73,8 @@ class SummaryInvoice extends Command
 
                     DB::raw('MAX(invoice.tgl_jatuh_tempo) AS tgl_jatuh_tempo'),
                     DB::raw('MAX(invoice.filename) AS filename'),
+                    DB::raw('MAX(invoice.filename_proforma) AS filename_proforma'),
+                    DB::raw('MAX(invoice.no_proforma_invoice) AS no_proforma_invoice'),
                     DB::raw('MAX(invoice.upload_file) AS upload_file'),
                     DB::raw('MAX(invoice.file_pph) AS file_pph'),
 
@@ -205,6 +212,8 @@ class SummaryInvoice extends Command
                     "no_spk" => $row->no_spk,
                     "tgl_jatuh_tempo" => $row->tgl_jatuh_tempo,
                     "filename" => $row->filename,
+                    "filename_proforma" => $row->filename_proforma,
+                    "no_proforma_invoice" => $row->no_proforma_invoice,
                     "upload_file" => $row->upload_file,
                     "file_pph" => $row->file_pph,
                     "consultant" => $row->consultant,
@@ -266,6 +275,8 @@ class SummaryInvoice extends Command
                             "no_spk",
                             "tgl_jatuh_tempo",
                             "filename",
+                            "filename_proforma",
+                            "no_proforma_invoice",
                             "upload_file",
                             "file_pph",
                             "consultant",

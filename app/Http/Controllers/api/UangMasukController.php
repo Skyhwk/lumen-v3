@@ -204,6 +204,16 @@ class UangMasukController extends Controller
                         ]);
                 }
 
+                // Lunas / kelebihan → keluar dari status proforma (flag 0). Nomor proforma tetap tersimpan.
+                if ((float) $sisaPembayaran <= 0) {
+                    Invoice::where('no_invoice', $no_invoice)
+                        ->where('is_active', true)
+                        ->update(['is_proforma_invoice' => 0]);
+                }
+
+                // Sync summary supaya portal/PPI langsung ikut status lunas + view final.
+                \App\Services\SummaryInvoiceSync::upsertByNoInvoice($no_invoice);
+
                 if (isset($request->jenis_pelunasan[$no_invoice]) && $nilai_pengurangan) {
                     $withdraw = new Withdraw();
                     $withdraw->id_sales_in_detail = $dataDetail->id;
@@ -269,6 +279,22 @@ class UangMasukController extends Controller
             $invoice->updated_by = $this->karyawan;
             $invoice->updated_at = Carbon::now()->format('Y-m-d H:i:s');
             $invoice->save();
+
+            // Rollback flag proforma jika setelah hapus detail jadi belum lunas lagi
+            $noInvoiceKey = $salesInDetail->no_invoice ?: $invoice->no_invoice;
+            $aktifRows = Invoice::where('no_invoice', $noInvoiceKey)->where('is_active', true)->get();
+            $tagihan = (float) $aktifRows->sum(function ($row) {
+                return (float) ($row->nilai_tagihan ?? $row->total_tagihan ?? 0);
+            });
+            $pelunasan = (float) $aktifRows->sum(function ($row) {
+                return (float) ($row->nilai_pelunasan ?? 0);
+            });
+            $masihBelumLunas = $tagihan <= 0 || $pelunasan <= 0 || ($tagihan - $pelunasan) > 10;
+            if ($masihBelumLunas && $aktifRows->contains(fn ($row) => !empty($row->no_proforma_invoice))) {
+                Invoice::where('no_invoice', $noInvoiceKey)
+                    ->where('is_active', true)
+                    ->update(['is_proforma_invoice' => 1]);
+            }
 
             // UPDATE SALES IN
             $sumPelunasan = SalesInDetail::where('id_header', $salesIn->id)

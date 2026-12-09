@@ -10,6 +10,7 @@ use App\Models\QrDocument;
 use App\Models\SamplingPlan;
 use App\Models\Jadwal;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use setasign\Fpdi\Tcpdf\Fpdi;
 use Mpdf;
 
@@ -19,35 +20,83 @@ class RenderInvoice
     protected $data;
     protected $fileName;
 
-    public function renderInvoice($noInvoice, $forceSignature = false, $ignoreUploadFile = false)
+    /**
+     * Render final + proforma (jika no_proforma_invoice ada).
+     * Invoice lama tanpa proforma → hanya final.
+     */
+    public function renderInvoicePair($noInvoice, $forceSignature = false, $ignoreUploadFile = false)
+    {
+        $this->renderInvoice($noInvoice, $forceSignature, $ignoreUploadFile, false);
+
+        $invoice = Invoice::where('is_active', true)
+            ->where(function ($query) use ($noInvoice) {
+                $query->where('no_invoice', $noInvoice)
+                    ->orWhere('no_proforma_invoice', $noInvoice);
+            })
+            ->first();
+
+        if ($invoice && !empty($invoice->no_proforma_invoice)) {
+            $this->renderInvoice($noInvoice, $forceSignature, $ignoreUploadFile, true);
+        }
+
+        return true;
+    }
+
+    public function renderInvoice($noInvoice, $forceSignature = false, $ignoreUploadFile = false, $asProforma = false)
     {
         try {
             $invoice = Invoice::where('is_active', true)
-                ->where('no_invoice', $noInvoice)
+                ->where(function ($query) use ($noInvoice) {
+                    $query->where('no_invoice', $noInvoice)
+                        ->orWhere('no_proforma_invoice', $noInvoice);
+                })
                 ->firstOrFail();
 
+            $canonicalNo = $invoice->no_invoice;
+            $displayNo = $asProforma ? $invoice->no_proforma_invoice : $invoice->no_invoice;
+
+            if ($asProforma && empty($displayNo)) {
+                throw new \Exception("Invoice {$canonicalNo} tidak memiliki nomor proforma.");
+            }
+
             // 1. Generate PDF invoice utama
-            if ($invoice->upload_file && !$ignoreUploadFile) {
+            // Proforma selalu dari template (bukan upload_file final).
+            if (!$asProforma && $invoice->upload_file && !$ignoreUploadFile) {
                 $filename = $invoice->upload_file;
             } else {
                 if ($invoice->is_custom == true) {
-                    $filename = $this->renderCustom($noInvoice, $forceSignature);
+                    $filename = $this->renderCustom($canonicalNo, $forceSignature, $displayNo, $asProforma);
                 } else {
-                    $filename = $this->renderHeader($noInvoice, $forceSignature);
+                    $filename = $this->renderHeader($canonicalNo, $forceSignature, $displayNo, $asProforma);
                 }
             }
 
             if (!$filename) {
-                throw new \Exception("Gagal membuat file header untuk invoice: $noInvoice");
+                throw new \Exception("Gagal membuat file header untuk invoice: {$canonicalNo}");
             }
-            // 2. Protect invoice final. Faktur pajak tetap disimpan terpisah, tidak digabung ke PDF invoice.
-            $filename = $this->mergeInvoiceWithFaktur($filename, $invoice->file_faktur, $ignoreUploadFile ? null : $invoice->upload_file);
 
-            // 3. Update filename final
-            DB::transaction(function () use ($noInvoice, $filename) {
-                Invoice::where('no_invoice', $noInvoice)->update([
-                    'filename' => $filename
+            // 2. Protect invoice final. Faktur pajak tetap disimpan terpisah, tidak digabung ke PDF invoice.
+            // Proforma tidak digabung faktur pajak.
+            if (!$asProforma) {
+                $filename = $this->mergeInvoiceWithFaktur($filename, $invoice->file_faktur, $ignoreUploadFile ? null : $invoice->upload_file);
+            }
+
+            // 3. Update filename final / proforma (+ sync summary untuk portal/PPI)
+            $filenameColumn = $asProforma ? 'filename_proforma' : 'filename';
+            DB::transaction(function () use ($canonicalNo, $filename, $filenameColumn, $invoice) {
+                Invoice::where('no_invoice', $canonicalNo)->update([
+                    $filenameColumn => $filename
                 ]);
+
+                // Proforma: pastikan row summary ada walau belum emailed.
+                // Final emailed / proforma sama-sama di-sync lewat helper.
+                if (!empty($invoice->no_proforma_invoice) || !empty($invoice->is_emailed)) {
+                    SummaryInvoiceSync::upsertByNoInvoice($canonicalNo);
+                } elseif (Schema::hasTable('summary_invoice') && Schema::hasColumn('summary_invoice', $filenameColumn)) {
+                    DB::table('summary_invoice')->where('no_invoice', $canonicalNo)->update([
+                        $filenameColumn => $filename,
+                    ]);
+                }
             });
 
             return true;
@@ -56,12 +105,13 @@ class RenderInvoice
         }
     }
 
-    static function renderHeader($noInvoice, $forceSignature = false)
+    static function renderHeader($noInvoice, $forceSignature = false, $displayNoInvoice = null, $asProforma = false)
     {
         try {
             $dataHead = Invoice::where('is_active', true)
                 ->where('no_invoice', $noInvoice)
                 ->first();
+            $docNo = $displayNoInvoice ?: ($dataHead->no_invoice ?? $noInvoice);
 
             $getDetailQt = Invoice::where('is_active', true)
                 ->where('no_invoice', $noInvoice)
@@ -190,7 +240,7 @@ class RenderInvoice
 
 
             // $strReplace = Helpers::escapeStr('INVOICE_' . $dataHead->no_invoice . '_' . $konsultant);
-            $fileName = 'INVOICE' . '_' . preg_replace('/\\//', '_', $dataHead->no_invoice) . '.pdf';
+            $fileName = 'INVOICE' . '_' . preg_replace('/\\//', '_', $docNo) . '.pdf';
             if ($dataHead->jabatan_pic != '')
                 $jab_pic = ' (' . $dataHead->jabatan_pic . ')';
 
@@ -235,8 +285,9 @@ class RenderInvoice
             $qr_img = '';
             $qr_name = \str_replace("/", "_", $dataHead->no_invoice);
             $qr = DB::table('qr_documents')->where('file', $qr_name)->where('type_document', 'invoice')->first();
+            $needsPhysicalSignature = self::shouldRenderSignature($dataHead->nilai_tagihan, $forceSignature, $asProforma);
             if ($qr) {
-                if (self::shouldRenderSignature($dataHead->nilai_tagihan, $forceSignature)) {
+                if ($needsPhysicalSignature) {
                     $qr_img = '<img src="' . public_path() . '/qr_documents/' . $qr->file . '.svg" width="50px" height="50px"><br>' . $qr->kode_qr . '';
                 } else {
                     $qr_img = '<img src="' . public_path() . '/qr_documents/' . $qr->file . '.svg" width="50px" height="50px"><br>';
@@ -261,7 +312,7 @@ class RenderInvoice
                         'color' => '#000000'
                     ),
                     'L' => array(
-                        'content' =>  self::shouldRenderSignature($dataHead->nilai_tagihan, $forceSignature) ? '' . $qr_img . '' : '',
+                        'content' =>  $needsPhysicalSignature ? '' . $qr_img . '' : '',
                         'font-size' => 4,
                         'font-style' => 'I',
                         // 'font-style' => 'B',
@@ -289,7 +340,7 @@ class RenderInvoice
                         </td>
                         <td style="width: 33.33%; text-align: center;">
                             <h5 style="text-align:center; font-size:10px;"><b><u>INVOICE</u></b></h5>
-                            <p style="font-size: 10px;text-align:center;margin-top: -10px;">' . $dataHead->no_invoice . '
+                            <p style="font-size: 10px;text-align:center;margin-top: -10px;">' . $docNo . '
                             </p>
                         </td>
                         <td style="text-align: right;">
@@ -333,7 +384,7 @@ class RenderInvoice
                 </table>
             ');
 
-            $isIV = explode('/', $dataHead->no_invoice)[1] == 'IV' ? true : false;
+            $isIV = self::isNonPpnDocumentNumber($docNo);
             if ($isIV) {
                 $pdf->writeHTML('
                     <table style="border-collapse: collapse;">
@@ -1710,7 +1761,7 @@ class RenderInvoice
                         <p style="font-size:10px">- Pembayaran baru dianggap sah apabila cek / giro telah dapat dicairkan</p>
                         <p style="font-size:10px">- Bukti Pembayaran agar dapat di e-mail ke : billing@intilab.com</p>
                         <p style="font-size:10px">- Invoice asli ini berlaku juga sebagai kwitansi asli yang sah</p>
-                        ' . (($dataHead->nilai_tagihan < 4999999)
+                        ' . (($asProforma || $dataHead->nilai_tagihan < 4999999)
                 ? '<p style="font-size:10px">- Invoice ini diterbitkan secara elektronik dan berlaku sebagai dokumen sah tanpa memerlukan tanda tangan fisik</p>'
                 : '') . '
                         ' . $spk . '
@@ -1929,7 +1980,7 @@ class RenderInvoice
                 </table>
             ');
 
-            $needsSignature = self::shouldRenderSignature($nilai_tagihan, $forceSignature);
+            $needsSignature = self::shouldRenderSignature($nilai_tagihan, $forceSignature, $asProforma);
             $pageBreakTrigger = isset($pdf->PageBreakTrigger) ? $pdf->PageBreakTrigger : ($pdf->h - 25);
             $signatureRequiredHeight = $needsSignature ? 115 : 25;
             $signatureSafeStartY = 165;
@@ -1985,7 +2036,7 @@ class RenderInvoice
             ');
             }
 
-            $filePath = public_path('invoice/' . $fileName);
+            $filePath = self::invoiceOutputPath($fileName, $asProforma);
             $pdf->Output($filePath, \Mpdf\Output\Destination::FILE);
             return $fileName;
         } catch (\Exception $e) {
@@ -2001,13 +2052,14 @@ class RenderInvoice
         }
     }
 
-    static function renderCustom($noInvoice, $forceSignature = false)
+    static function renderCustom($noInvoice, $forceSignature = false, $displayNoInvoice = null, $asProforma = false)
     {
         try {
 
             $dataHead = Invoice::where('is_active', true)
                 ->where('no_invoice', $noInvoice)
                 ->first();
+            $docNo = $displayNoInvoice ?: ($dataHead->no_invoice ?? $noInvoice);
 
             $mpdfConfig = array(
                 'mode' => 'utf-8',
@@ -2065,9 +2117,9 @@ class RenderInvoice
             $konsultant = $dataHead->nama_perusahaan;
             $jab_pic = '';
 
-            $fileName = 'INVOICE' . '_' . preg_replace('/\\//', '_', $dataHead->no_invoice) . '.pdf';
-            if ($customInvoice->data[0]->jabatan_pic != '') {
-                $jab_pic = ' (' . $customInvoice->data[0]->jabatan_pic . ')';
+            $fileName = 'INVOICE' . '_' . preg_replace('/\\//', '_', $docNo) . '.pdf';
+            if ($dataHead->jabatan_pic != '') {
+                $jab_pic = ' (' . $dataHead->jabatan_pic . ')';
             }
 
             // $qr_img = '';
@@ -2111,7 +2163,7 @@ class RenderInvoice
             $qr_img = '';
             $qr_name = \str_replace('/', '_', $dataHead->no_invoice);
             $qr = DB::table('qr_documents')->where('file', $qr_name)->where('type_document', 'invoice')->first();
-            $customNeedsSignature = self::shouldRenderSignature($customInvoice->harga->nilai_tagihan, $forceSignature);
+            $customNeedsSignature = self::shouldRenderSignature($customInvoice->harga->nilai_tagihan, $forceSignature, $asProforma);
             if ($qr) {
                 $qr_img = '<img src="' . public_path() . '/qr_documents/' . $qr->file . '.svg" width="50px" height="50px"><br>'
                     . ($customNeedsSignature ? $qr->kode_qr : '');
@@ -2141,7 +2193,7 @@ class RenderInvoice
                 </td>
                 <td style="width: 33.33%; text-align: center;">
                 <h5 style="text-align:center; font-size:10px;"><b><u>INVOICE</u></b></h5>
-                <p style="font-size: 10px;text-align:center;margin-top: -10px;">' . $dataHead->no_invoice . '
+                <p style="font-size: 10px;text-align:center;margin-top: -10px;">' . $docNo . '
                 </p>
                 </td>
                 <td style="text-align: right;">
@@ -2371,7 +2423,7 @@ class RenderInvoice
             $qr_img = '';
             $qr_name = \str_replace("/", "_", $dataHead->no_invoice);
             $qr = DB::table('qr_documents')->where('file', $qr_name)->where('type_document', 'invoice')->first();
-            $customNeedsSignature = self::shouldRenderSignature($customInvoice->harga->nilai_tagihan, $forceSignature);
+            $customNeedsSignature = self::shouldRenderSignature($customInvoice->harga->nilai_tagihan, $forceSignature, $asProforma);
             if ($qr) {
                 if ($customNeedsSignature) {
                     $qr_img = '<img src="' . public_path() . '/qr_documents/' . $qr->file . '.svg" width="50px" height="50px"><br>' . $qr->kode_qr . '';
@@ -2465,7 +2517,7 @@ class RenderInvoice
                     </table>
                 ');
             }
-            $filePath = public_path('invoice/' . $fileName);
+            $filePath = self::invoiceOutputPath($fileName, $asProforma);
             $pdf->Output($filePath, \Mpdf\Output\Destination::FILE);
             return $fileName;
         } catch (\Throwable $e) {
@@ -2477,9 +2529,36 @@ class RenderInvoice
         }
     }
 
-    private static function shouldRenderSignature($amount, $forceSignature = false)
+    /**
+     * true = blank area tanda tangan fisik / materai (invoice final > 5jt).
+     * Proforma selalu false → pakai QR digital meski nilai > 5jt.
+     */
+    private static function shouldRenderSignature($amount, $forceSignature = false, $asProforma = false)
     {
+        if ($asProforma) {
+            return false;
+        }
+
         return $forceSignature || (float) $amount > 4999999;
+    }
+
+    private static function isNonPpnDocumentNumber(string $documentNumber): bool
+    {
+        $prefix = explode('/', $documentNumber)[1] ?? '';
+
+        return in_array($prefix, ['IV', 'PRO-IV'], true);
+    }
+
+    /** Final → public/invoice ; Proforma → public/invoice-proforma */
+    private static function invoiceOutputPath(string $fileName, bool $asProforma = false): string
+    {
+        $folder = $asProforma ? 'invoice-proforma' : 'invoice';
+        $dir = public_path($folder);
+        if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
+            throw new \RuntimeException("Gagal membuat folder penyimpanan: {$folder}");
+        }
+
+        return $dir . DIRECTORY_SEPARATOR . $fileName;
     }
     protected static function terbilang($angka)
     {

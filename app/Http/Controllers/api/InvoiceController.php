@@ -30,8 +30,7 @@ class InvoiceController extends Controller
 
     public static function generatePDF($noInvoice)
     {
-        $render = new RenderInvoice();
-        $render->renderInvoice($noInvoice);
+        (new RenderInvoice())->renderInvoicePair($noInvoice);
         return true;
     }
 
@@ -171,8 +170,15 @@ class InvoiceController extends Controller
                 'keterangan_pelunasan' => $request->keterangan_pelunasan,
             ];
 
+            // Lunas / kelebihan → keluar dari status proforma
+            if ((float) $sisaPembayaran <= 0) {
+                $update['is_proforma_invoice'] = 0;
+            }
+
             Invoice::where('no_invoice', $request->no_invoice)
                 ->update($update);
+
+            \App\Services\SummaryInvoiceSync::upsertByNoInvoice($request->no_invoice);
 
             DB::commit();
             return response()->json(['message' => 'Successfully Create Pelunasan', 'status' => 200], 200);
