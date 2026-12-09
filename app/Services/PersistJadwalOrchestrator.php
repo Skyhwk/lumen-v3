@@ -265,86 +265,275 @@ class PersistJadwalOrchestrator
         ];
     }
 
+    /**
+     * Skip update hanya jika SELURUH field penentu sama (jadwal + mobilisasi).
+     * Satu field berubah saja → lanjut persist.
+     */
     private function isUpdatePayloadIdentical(object $payload, $snapshot): bool
     {
-        $normDate = function ($v) {
-            if ($v === null || $v === '') {
-                return '';
-            }
-            try {
-                return Carbon::parse($v)->format('Y-m-d');
-            } catch (\Throwable $e) {
-                return (string) $v;
-            }
-        };
+        $incoming = $this->buildUpdateFingerprintFromPayload($payload);
+        $current = $this->buildUpdateFingerprintFromCurrent($payload, $snapshot);
 
-        $normTime = function ($v) {
-            if ($v === null || $v === '') {
-                return '';
-            }
-            $s = (string) $v;
-            return strlen($s) >= 5 ? substr($s, 0, 5) : $s;
-        };
+        return $incoming === $current;
+    }
 
-        $normKat = function ($v) {
-            if (is_string($v)) {
-                $decoded = json_decode($v, true);
-                if (json_last_error() === JSON_ERROR_NONE) {
-                    $v = $decoded;
-                }
+    private function buildUpdateFingerprintFromPayload(object $payload): string
+    {
+        $batchIds = $this->normalizeBatchIdList($payload->batch_id ?? null);
+
+        return $this->encodeUpdateFingerprint([
+            'tanggal' => $this->normDateValue($payload->tanggal ?? null),
+            'jam_mulai' => $this->normTimeValue($payload->jam_mulai ?? null),
+            'jam_selesai' => $this->normTimeValue($payload->jam_selesai ?? null),
+            'kategori' => $this->normKategoriValue($payload->kategori ?? null),
+            'durasi' => (string) ($payload->durasi ?? ''),
+            'status' => (string) ($payload->status ?? ''),
+            'warna' => $this->normTextValue($payload->warna ?? null),
+            'note' => $this->normTextValue($payload->note ?? null),
+            'driver' => $this->normTextValue($payload->driver ?? null),
+            'isokinetic' => (int) ($payload->isokinetic ?? 0),
+            'pendampingan_k3' => (int) ($payload->pendampingan_k3 ?? 0),
+            'kendaraan' => JadwalServices::normalizePlatKey(
+                is_array($payload->kendaraan ?? null)
+                    ? ($payload->kendaraan[0] ?? '')
+                    : ($payload->kendaraan ?? '')
+            ),
+            'tebeng_dengan' => (string) (JadwalServices::normalizeTebengDengan($payload->tebeng_dengan ?? null) ?? ''),
+            'sampler' => $this->normSamplerNames($payload->sampler ?? []),
+            'id_cabang' => $this->normCabangValue($payload->id_cabang ?? null),
+            'alamat' => $this->normTextValue($payload->alamat ?? null),
+            'wilayah' => $this->normTextValue($payload->wilayah ?? null),
+            'periode' => $this->normTextValue($payload->periode ?? null),
+            'urutan' => (string) ($payload->urutan ?? ''),
+            'durasi_personal' => $this->normDurasiPersonalValue($payload->durasi_personal ?? null),
+            'tujuan_sampling' => $this->normTextValue($payload->tujuan_sampling ?? null),
+            'estimasi_perjalanan' => $this->normTextValue($payload->estimasi_perjalanan ?? null),
+            'waktu_berangkat' => $this->normTextValue($payload->waktu_berangkat_estimasi ?? null),
+            'keterangan_akomodasi' => $this->normTextValue($payload->keterangan_akomodasi ?? null),
+            'rute_perjalanan' => $this->normTextValue($payload->rute_perjalanan ?? null),
+            'keterangan_operasional' => $this->normTextValue($payload->keterangan_operasional ?? null),
+            'peralatan_sampling' => $this->normPeralatanValue($payload->peralatan_sampling ?? []),
+            'batch_id' => $batchIds,
+        ]);
+    }
+
+    private function buildUpdateFingerprintFromCurrent(object $payload, $snapshot): string
+    {
+        $batchIds = $this->normalizeBatchIdList($payload->batch_id ?? ($snapshot->batch_id ?? null));
+        $mobilisasi = JadwalMobilisasiService::findActiveByBatchIds($batchIds) ?: [];
+
+        $durasiPersonal = [];
+        if (!empty($batchIds)) {
+            $durasiPersonal = Jadwal::whereIn('id', $batchIds)
+                ->where('is_active', true)
+                ->orderBy('id')
+                ->pluck('durasi_personal')
+                ->map(static function ($v) {
+                    return (string) ($v ?? '');
+                })
+                ->values()
+                ->all();
+        }
+
+        $alamat = (string) ($snapshot->alamat ?? '');
+        if ($alamat === '' && !empty($batchIds)) {
+            $alamat = (string) (Jadwal::whereIn('id', $batchIds)->where('is_active', true)->value('alamat') ?? '');
+        }
+
+        return $this->encodeUpdateFingerprint([
+            'tanggal' => $this->normDateValue($snapshot->tanggal ?? null),
+            'jam_mulai' => $this->normTimeValue($snapshot->jam_mulai ?? null),
+            'jam_selesai' => $this->normTimeValue($snapshot->jam_selesai ?? null),
+            'kategori' => $this->normKategoriValue($snapshot->kategori ?? null),
+            'durasi' => (string) ($snapshot->durasi ?? ''),
+            'status' => (string) ($snapshot->status ?? ''),
+            'warna' => $this->normTextValue($snapshot->warna ?? null),
+            'note' => $this->normTextValue($snapshot->note ?? null),
+            'driver' => $this->normTextValue($snapshot->driver ?? null),
+            'isokinetic' => (int) ($snapshot->isokinetic ?? 0),
+            'pendampingan_k3' => (int) ($snapshot->pendampingan_k3 ?? 0),
+            'kendaraan' => JadwalServices::normalizePlatKey($snapshot->kendaraan ?? ''),
+            'tebeng_dengan' => (string) (JadwalServices::normalizeTebengDengan($snapshot->tebeng_dengan ?? null) ?? ''),
+            'sampler' => $this->normSamplerNames(explode(',', (string) ($snapshot->sampler ?? ''))),
+            'id_cabang' => $this->normCabangValue($snapshot->id_cabang ?? null),
+            'alamat' => $this->normTextValue($alamat),
+            'wilayah' => $this->normTextValue($snapshot->wilayah ?? null),
+            'periode' => $this->normTextValue($snapshot->periode ?? null),
+            'urutan' => (string) ($snapshot->urutan ?? ''),
+            'durasi_personal' => $this->normDurasiPersonalValue($durasiPersonal),
+            'tujuan_sampling' => $this->normTextValue($mobilisasi['tujuan_sampling'] ?? ($mobilisasi['tujuan_sampling_pilihan'] ?? '')),
+            'estimasi_perjalanan' => $this->normTextValue($mobilisasi['estimasi_perjalanan'] ?? ''),
+            'waktu_berangkat' => $this->normTextValue($mobilisasi['waktu_berangkat'] ?? ''),
+            'keterangan_akomodasi' => $this->normTextValue($mobilisasi['keterangan_akomodasi'] ?? ''),
+            'rute_perjalanan' => $this->normTextValue($mobilisasi['rute_perjalanan'] ?? ''),
+            'keterangan_operasional' => $this->normTextValue(
+                $mobilisasi['keterangan_operasional'] ?? ($mobilisasi['keterangan_operasional_sp'] ?? '')
+            ),
+            'peralatan_sampling' => $this->normPeralatanValue($mobilisasi['peralatan_sampling'] ?? []),
+            'batch_id' => $batchIds,
+        ]);
+    }
+
+    private function encodeUpdateFingerprint(array $state): string
+    {
+        ksort($state);
+
+        return json_encode($state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    private function normDateValue($v): string
+    {
+        if ($v === null || $v === '') {
+            return '';
+        }
+        try {
+            return Carbon::parse($v)->format('Y-m-d');
+        } catch (\Throwable $e) {
+            return (string) $v;
+        }
+    }
+
+    private function normTimeValue($v): string
+    {
+        if ($v === null || $v === '') {
+            return '';
+        }
+        $s = (string) $v;
+
+        return strlen($s) >= 5 ? substr($s, 0, 5) : $s;
+    }
+
+    private function normTextValue($v): string
+    {
+        $s = trim((string) ($v ?? ''));
+        if ($s === '') {
+            return '';
+        }
+        $plain = trim(html_entity_decode(strip_tags($s), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+        $plain = preg_replace('/\s+/u', ' ', $plain);
+
+        return (string) $plain;
+    }
+
+    private function normKategoriValue($v): string
+    {
+        if (is_string($v)) {
+            $decoded = json_decode($v, true);
+            if (json_last_error() === JSON_ERROR_NONE) {
+                $v = $decoded;
             }
-            if (!is_array($v)) {
-                $v = [$v];
+        }
+        if (!is_array($v)) {
+            $v = [$v];
+        }
+        $v = array_values(array_filter(array_map('strval', $v), static function ($x) {
+            return $x !== '';
+        }));
+        sort($v);
+
+        return json_encode($v, JSON_UNESCAPED_UNICODE);
+    }
+
+    private function normSamplerNames($raw): string
+    {
+        if (!is_array($raw)) {
+            $raw = [$raw];
+        }
+        $names = [];
+        foreach ($raw as $s) {
+            $s = trim((string) $s);
+            if ($s === '') {
+                continue;
             }
-            $v = array_values(array_filter(array_map('strval', $v), static function ($x) {
+            if (strpos($s, ',') !== false) {
+                $names[] = trim(explode(',', $s)[1] ?? $s);
+            } else {
+                $names[] = $s;
+            }
+        }
+        sort($names);
+
+        return json_encode(array_values($names), JSON_UNESCAPED_UNICODE);
+    }
+
+    private function normCabangValue($v): string
+    {
+        if (is_array($v)) {
+            $ids = array_values(array_filter(array_map('strval', $v), static function ($x) {
                 return $x !== '';
             }));
-            sort($v);
-            return json_encode($v);
-        };
+            sort($ids);
 
-        $payloadSamplers = $payload->sampler ?? [];
-        if (!is_array($payloadSamplers)) {
-            $payloadSamplers = [$payloadSamplers];
+            return json_encode($ids, JSON_UNESCAPED_UNICODE);
         }
-        $payloadSamplerNames = [];
-        foreach ($payloadSamplers as $s) {
-            if (is_string($s) && strpos($s, ',') !== false) {
-                $payloadSamplerNames[] = trim(explode(',', $s)[1] ?? $s);
-            } else {
-                $payloadSamplerNames[] = trim((string) $s);
+
+        return trim((string) ($v ?? ''));
+    }
+
+    private function normDurasiPersonalValue($raw): string
+    {
+        if ($raw === null || $raw === '') {
+            return '[]';
+        }
+        if (is_string($raw) && strpos($raw, ',') !== false) {
+            $raw = explode(',', $raw);
+        }
+        if (!is_array($raw)) {
+            $raw = [$raw];
+        }
+        $vals = array_map(static function ($v) {
+            return (string) ($v ?? '');
+        }, array_values($raw));
+
+        return json_encode($vals, JSON_UNESCAPED_UNICODE);
+    }
+
+    private function normPeralatanValue($raw): string
+    {
+        if (is_string($raw)) {
+            $decoded = json_decode($raw, true);
+            $raw = is_array($decoded) ? $decoded : [];
+        }
+        if (!is_array($raw)) {
+            return '[]';
+        }
+
+        $rows = [];
+        foreach ($raw as $item) {
+            if (!is_array($item) && !is_object($item)) {
+                continue;
             }
+            $row = (array) $item;
+            $nama = trim((string) ($row['nama_alat'] ?? ''));
+            if ($nama === '') {
+                continue;
+            }
+            $rows[] = [
+                'nama' => mb_strtolower($nama),
+                'jumlah' => (int) ($row['jumlah_alat'] ?? $row['jumlah'] ?? 0),
+                'jenis' => trim((string) ($row['jenis_peralatan'] ?? '')),
+                'warna' => trim((string) ($row['warna'] ?? '')),
+                'cabang' => (string) ($row['id_cabang'] ?? $row['branch_id'] ?? ''),
+            ];
         }
-        sort($payloadSamplerNames);
+        usort($rows, static function ($a, $b) {
+            return strcmp($a['nama'], $b['nama']);
+        });
 
-        $snapSamplers = array_values(array_filter(array_map('trim', explode(',', (string) ($snapshot->sampler ?? '')))));
-        sort($snapSamplers);
+        return json_encode($rows, JSON_UNESCAPED_UNICODE);
+    }
 
-        // Kendaraan / tebeng wajib ikut dicek — update plat saja sebelumnya selalu dianggap "tidak ada perubahan".
-        $payloadKendaraan = JadwalServices::normalizePlatKey(
-            is_array($payload->kendaraan ?? null)
-                ? ($payload->kendaraan[0] ?? '')
-                : ($payload->kendaraan ?? '')
-        );
-        $snapKendaraan = JadwalServices::normalizePlatKey($snapshot->kendaraan ?? '');
+    private function normalizeBatchIdList($batchIds): array
+    {
+        if (!is_array($batchIds)) {
+            $batchIds = array_filter(array_map('intval', explode(',', (string) $batchIds)));
+        } else {
+            $batchIds = array_filter(array_map('intval', $batchIds));
+        }
+        $batchIds = array_values($batchIds);
+        sort($batchIds);
 
-        $payloadTebeng = (string) (JadwalServices::normalizeTebengDengan($payload->tebeng_dengan ?? null) ?? '');
-        $snapTebeng = (string) (JadwalServices::normalizeTebengDengan($snapshot->tebeng_dengan ?? null) ?? '');
-
-        return $normDate($payload->tanggal ?? null) === $normDate($snapshot->tanggal ?? null)
-            && $normTime($payload->jam_mulai ?? null) === $normTime($snapshot->jam_mulai ?? null)
-            && $normTime($payload->jam_selesai ?? null) === $normTime($snapshot->jam_selesai ?? null)
-            && $normKat($payload->kategori ?? null) === $normKat($snapshot->kategori ?? null)
-            && (string) ($payload->durasi ?? '') === (string) ($snapshot->durasi ?? '')
-            && (string) ($payload->status ?? '') === (string) ($snapshot->status ?? '')
-            && (string) ($payload->warna ?? '') === (string) ($snapshot->warna ?? '')
-            && (string) ($payload->note ?? '') === (string) ($snapshot->note ?? '')
-            && (string) ($payload->driver ?? '') === (string) ($snapshot->driver ?? '')
-            && (int) ($payload->isokinetic ?? 0) === (int) ($snapshot->isokinetic ?? 0)
-            && (int) ($payload->pendampingan_k3 ?? 0) === (int) ($snapshot->pendampingan_k3 ?? 0)
-            && $payloadKendaraan === $snapKendaraan
-            && $payloadTebeng === $snapTebeng
-            && $payloadSamplerNames === $snapSamplers;
+        return $batchIds;
     }
 
     public function runSideEffects(array $sideEffects, string $actor = null): void
