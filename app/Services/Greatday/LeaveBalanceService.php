@@ -55,20 +55,29 @@ class LeaveBalanceService
         return [$from, $to];
     }
 
-    public function isEligibleForAnnualLeave(MasterKaryawan $employee): bool
+    public function isEligibleForAnnualLeave(MasterKaryawan $employee, ?Carbon $asOf = null): bool
     {
         $key = $this->normalizeStatusKey($employee->status_karyawan ?? '');
+        if ($key === 'training') {
+            $join = $this->joinDate($employee);
+            $date = ($asOf ?? Carbon::now())->copy()->startOfDay();
+
+            return $join !== null && $date->gt($join->addYearNoOverflow());
+        }
 
         return in_array($key, self::ELIGIBLE_STATUS_KEYS, true);
     }
 
     /**
-     * Kuota otomatis: Permanent/Khusus = 12 (periode aktif).
+     * Kuota otomatis: Permanent/Khusus dan Training yang sudah berhak = 12.
      * Kontrak: pro-rata bulan penuh masa kerja di periode pertama (<12 bln sebelum period_start), else 12.
      */
     public function computeQuotaDays(MasterKaryawan $employee, Carbon $periodStart, Carbon $periodEnd, ?Carbon $asOf = null): int
     {
-        if (!$this->isEligibleForAnnualLeave($employee)) {
+        $asOf = ($asOf ?? Carbon::now())->copy()->startOfDay();
+        $status = $this->normalizeStatusKey($employee->status_karyawan ?? '');
+        $eligibilityDate = $status === 'training' ? $asOf->min($periodEnd->copy()->startOfDay()) : $asOf;
+        if (!$this->isEligibleForAnnualLeave($employee, $eligibilityDate)) {
             return 0;
         }
 
@@ -77,10 +86,7 @@ class LeaveBalanceService
             return 0;
         }
 
-        $asOf = ($asOf ?? Carbon::now())->copy()->startOfDay();
-        $status = $this->normalizeStatusKey($employee->status_karyawan ?? '');
-
-        if (in_array($status, ['permanent', 'khusus'], true)) {
+        if (in_array($status, ['permanent', 'khusus', 'training'], true)) {
             return self::FULL_ANNUAL_QUOTA;
         }
 
@@ -116,7 +122,11 @@ class LeaveBalanceService
                 $existing->save();
             }
 
-            if ($existing->opening_source === null) {
+            $needsTrainingQuota = (int) $existing->quota_days === 0
+                && $this->normalizeStatusKey($employee->status_karyawan ?? '') === 'training'
+                && $this->isEligibleForAnnualLeave($employee, $asOf);
+
+            if ($existing->opening_source === null || $needsTrainingQuota) {
                 $existing->quota_days = $this->computeQuotaDays($employee, $from, $to->copy()->startOfDay(), $asOf);
                 $existing->save();
             }
@@ -663,7 +673,7 @@ class LeaveBalanceService
     }
 
     /**
-     * Semua hari kerja cuti tahunan (pending + approved pasca cutover) pada periode aktif.
+     * Hari kerja cuti tahunan yang masuk batas pengajuan pada periode aktif.
      *
      * @return list<string>
      */
@@ -675,14 +685,14 @@ class LeaveBalanceService
         $period = $this->ensureActivePeriod($employee);
         $dates = [];
 
-        foreach ($this->approvedAnnualLeaveRows($employee, $period) as $row) {
+        foreach ($this->approvedAnnualLeaveRows($employee, $period, false) as $row) {
             if ($excludeHrRequestId !== null && (int) ($row['id'] ?? 0) === $excludeHrRequestId) {
                 continue;
             }
             $dates = array_merge($dates, $this->expandWeekdayDates($row['start_date'] ?? null, $row['end_date'] ?? null));
         }
 
-        foreach ($this->reservedAnnualLeaveRows($employee, $period, $excludeHrRequestId, $excludeLegacyId) as $row) {
+        foreach ($this->reservedAnnualLeaveRows($employee, $period, $excludeHrRequestId, $excludeLegacyId, false) as $row) {
             $dates = array_merge($dates, $this->expandWeekdayDates($row['start_date'] ?? null, $row['end_date'] ?? null));
         }
 
@@ -861,7 +871,8 @@ class LeaveBalanceService
         MasterKaryawan $employee,
         HrLeaveBalancePeriod $period,
         ?int $excludeHrRequestId = null,
-        ?int $excludeLegacyId = null
+        ?int $excludeLegacyId = null,
+        bool $includeUrgent = true
     ): array {
         $periodStart = $this->periodStartAt($period);
         $periodEnd = $this->periodEndAt($period);
@@ -870,7 +881,7 @@ class LeaveBalanceService
         if (HrTableMode::usesLegacyHrTables()) {
             $query = LeaveRequest::where('employee_id', $employee->id)
                 ->where('is_active', true)
-                ->whereIn('type', ['Annual Leave', 'Urgent Leave'])
+                ->whereIn('type', $includeUrgent ? ['Annual Leave', 'Urgent Leave'] : ['Annual Leave'])
                 ->whereBetween('created_at', [$periodStart, $periodEnd]);
 
             if ($excludeLegacyId !== null) {
@@ -910,7 +921,8 @@ class LeaveBalanceService
         $out = [];
         foreach ($rows as $row) {
             $detail = $row->leaveDetail;
-            if (!$detail || !self::countsTowardAnnualBalance($detail->leave_kind ?? null)) {
+            $kind = $detail->leave_kind ?? 'annual';
+            if (!$detail || !self::countsTowardAnnualBalance($kind) || (!$includeUrgent && $kind === 'urgent')) {
                 continue;
             }
             $out[] = [
@@ -997,7 +1009,7 @@ class LeaveBalanceService
     /**
      * @return list<array<string, mixed>>
      */
-    private function approvedAnnualLeaveRows(MasterKaryawan $employee, HrLeaveBalancePeriod $period): array
+    private function approvedAnnualLeaveRows(MasterKaryawan $employee, HrLeaveBalancePeriod $period, bool $includeUrgent = true): array
     {
         $cutover = $this->cutoverAt();
         $periodStart = $this->periodStartAt($period);
@@ -1006,7 +1018,7 @@ class LeaveBalanceService
         if (HrTableMode::usesLegacyHrTables()) {
             $models = LeaveRequest::where('employee_id', $employee->id)
                 ->where('is_active', true)
-                ->whereIn('type', ['Annual Leave', 'Urgent Leave'])
+                ->whereIn('type', $includeUrgent ? ['Annual Leave', 'Urgent Leave'] : ['Annual Leave'])
                 ->whereBetween('created_at', [$periodStart, $periodEnd])
                 ->where('created_at', '>=', $cutover)
                 ->orderByDesc('id')
@@ -1044,7 +1056,8 @@ class LeaveBalanceService
         $out = [];
         foreach ($rows as $row) {
             $detail = $row->leaveDetail;
-            if (!$detail || !self::countsTowardAnnualBalance($detail->leave_kind ?? null)) {
+            $kind = $detail->leave_kind ?? 'annual';
+            if (!$detail || !self::countsTowardAnnualBalance($kind) || (!$includeUrgent && $kind === 'urgent')) {
                 continue;
             }
             $out[] = [

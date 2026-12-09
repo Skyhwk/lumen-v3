@@ -895,6 +895,126 @@ class SamplerTrackingSyncTest extends TestCase
         }
     }
 
+    public function testMissingActivityEventFixCanRecordCheckinBeforePicAndStartSampling(): void
+    {
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-09-23 10:00:00', 'Asia/Jakarta'));
+        [$session, $member] = $this->troubleAssignment('missing-checkin-fix');
+        $this->db->getConnection('mysql')->table('sampler_tracking_events')->insert([
+            'sampler_tracking_session_id' => $session->id,
+            'sampler_tracking_member_id' => $member->id,
+            'event_type' => 'departure',
+            'event_at' => '2026-09-21 06:00:00',
+        ]);
+
+        $checkin = $this->service->createMissingActivityEvent(
+            $session->id, 10, 'checkin', '2026-09-21 08:00:00', 'Check-in hilang', 601, 'Programmer'
+        );
+        $pic = $this->service->createMissingActivityEvent(
+            $session->id, 10, 'meet_pic', '2026-09-21 08:10:00', 'PIC hilang', 601, 'Programmer',
+            [['nama' => 'Siti', 'jabatan' => 'PIC', 'telepon' => '0812']]
+        );
+        $start = $this->service->createMissingActivityEvent(
+            $session->id, 10, 'start_sampling', '2026-09-21 08:15:00', 'Start hilang', 601, 'Programmer'
+        );
+
+        $this->assertSame('checkin', $checkin->event_type);
+        $this->assertSame('meet_pic', $pic->event_type);
+        $this->assertSame('start_sampling', $start->event_type);
+        $this->assertFalse((bool) $checkin->is_auto);
+        $picContacts = is_string($pic->pic_contacts) ? json_decode($pic->pic_contacts, true) : $pic->pic_contacts;
+        $this->assertIsArray($picContacts);
+        $this->assertSame('Siti', $picContacts['pic'][0]['nama'] ?? null);
+        $this->assertArrayHasKey('dokumentasi', $picContacts);
+        $this->assertSame(3, $member->events()->whereIn('event_type', ['checkin', 'meet_pic', 'start_sampling'])->count());
+    }
+
+    public function testMissingActivityEventFixFansOutToTeammateOnSameSession(): void
+    {
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-09-23 10:00:00', 'Asia/Jakarta'));
+        $session = SamplerTrackingSession::create([
+            'team_key' => 'fix-team-fanout',
+            'tanggal_sampling' => '2026-09-21',
+            'nama_perusahaan' => 'Client Fix Team',
+            'no_quotation' => 'Q-FIX-TEAM',
+            'is_active' => true,
+        ]);
+        $memberA = SamplerTrackingMember::create([
+            'sampler_tracking_session_id' => $session->id,
+            'sampler_id' => 10,
+            'sampler_name' => 'Sampler A',
+            'effective_duration' => 1,
+            'is_active' => true,
+        ]);
+        $memberB = SamplerTrackingMember::create([
+            'sampler_tracking_session_id' => $session->id,
+            'sampler_id' => 11,
+            'sampler_name' => 'Sampler B',
+            'effective_duration' => 1,
+            'is_active' => true,
+        ]);
+
+        $connection = $this->db->getConnection('mysql');
+        foreach ([$memberA, $memberB] as $member) {
+            $connection->table('sampler_tracking_events')->insert([
+                'sampler_tracking_session_id' => $session->id,
+                'sampler_tracking_member_id' => $member->id,
+                'event_type' => 'departure',
+                'event_at' => '2026-09-21 06:00:00',
+            ]);
+        }
+
+        $checkin = $this->service->createMissingActivityEvent(
+            $session->id,
+            10,
+            'checkin',
+            '2026-09-21 08:00:00',
+            'Check-in hilang untuk A',
+            601,
+            'Programmer'
+        );
+
+        $this->assertSame('checkin', $checkin->event_type);
+        $this->assertFalse((bool) $checkin->is_auto);
+        $this->assertCount(1, $checkin->synced_teammates ?? []);
+        $this->assertSame(11, (int) ($checkin->synced_teammates[0]['sampler_id'] ?? 0));
+
+        $this->assertSame(1, $memberA->events()->where('event_type', 'checkin')->count());
+        $this->assertSame(1, $memberB->events()->where('event_type', 'checkin')->count());
+
+        $autoForB = $memberB->events()->where('event_type', 'checkin')->first();
+        $this->assertTrue((bool) $autoForB->is_auto);
+        $this->assertSame((int) $memberA->id, (int) $autoForB->triggered_by_member_id);
+        $this->assertSame('2026-09-21 08:00:00', (string) $autoForB->event_at);
+    }
+
+    public function testMissingActivityEventFixAllowsOutOfOrderButRejectsDuplicateAndBadTime(): void
+    {
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-09-23 10:00:00', 'Asia/Jakarta'));
+        [$session, $member] = $this->troubleAssignment('missing-checkin-order-fix');
+
+        // Fixing boleh isi tanpa Berangkat/Check In dulu.
+        $pic = $this->service->createMissingActivityEvent(
+            $session->id, 10, 'meet_pic', '2026-09-21 08:10:00', 'PIC hilang', 601, 'Programmer',
+            [['nama' => 'Siti', 'jabatan' => 'PIC']]
+        );
+        $this->assertSame('meet_pic', $pic->event_type);
+        $this->assertSame(1, $member->events()->where('event_type', 'meet_pic')->count());
+
+        $this->db->getConnection('mysql')->table('sampler_tracking_events')->insert([
+            'sampler_tracking_session_id' => $session->id,
+            'sampler_tracking_member_id' => $member->id,
+            'event_type' => 'departure',
+            'event_at' => '2026-09-21 06:00:00',
+        ]);
+        $this->service->createMissingActivityEvent(
+            $session->id, 10, 'checkin', '2026-09-21 08:00:00', 'Check-in hilang', 601, 'Programmer'
+        );
+        $this->expectException(ValidationException::class);
+        $this->service->createMissingActivityEvent(
+            $session->id, 10, 'checkin', '2026-09-21 08:00:00', 'Duplikat', 601, 'Programmer'
+        );
+    }
+
     public function testTwoAssignmentsSameSamplerAndDateCreateIndependentTroublesIdempotently(): void
     {
         \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-09-23 10:00:00', 'Asia/Jakarta'));
@@ -1429,6 +1549,53 @@ class SamplerTrackingSyncTest extends TestCase
             'event_type' => 'checkin', 'event_at' => '2026-09-21 09:00:00',
         ]);
         $this->assertEquals($departureId, $this->service->departureForMember($b->fresh(), '2026-09-21')->id);
+    }
+
+    public function testTakeOutFirstPtKeepsJourneyDepartureAndReturnActive(): void
+    {
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-09-21 14:00:00', 'Asia/Jakarta'));
+        [$first, $a] = $this->troubleAssignment('takeout-pt1');
+        [$second, $b] = $this->troubleAssignment('takeout-pt2');
+        $events = $this->db->getConnection('mysql')->table('sampler_tracking_events');
+        $departureId = $events->insertGetId([
+            'sampler_tracking_session_id' => $first->id,
+            'sampler_tracking_member_id' => $a->id,
+            'event_type' => 'departure',
+            'event_at' => '2026-09-21 08:00:00',
+        ]);
+        $events->insert([
+            'sampler_tracking_session_id' => $first->id,
+            'sampler_tracking_member_id' => $a->id,
+            'event_type' => 'checkin',
+            'event_at' => '2026-09-21 09:00:00',
+        ]);
+
+        // Take-out PT pertama: member + session nonaktif, event tetap di DB.
+        $a->is_active = false;
+        $a->save();
+        $first->is_active = false;
+        $first->save();
+
+        $this->assertEquals($departureId, $this->service->departureForMember($b->fresh(), '2026-09-21')->id);
+
+        $visible = $this->service->listByDate('2026-09-21', 10, null, [$second->id]);
+        $pt2Member = $visible->first()->activeMembers->firstWhere('sampler_id', 10);
+        $this->assertTrue((bool) optional($pt2Member->events->firstWhere('event_type', 'departure'))->is_journey_reference);
+
+        $returnId = $events->insertGetId([
+            'sampler_tracking_session_id' => $first->id,
+            'sampler_tracking_member_id' => $a->id,
+            'event_type' => 'return',
+            'event_at' => '2026-09-21 13:00:00',
+        ]);
+        $this->assertNull($this->service->departureForMember($b->fresh(), '2026-09-21'));
+        $this->assertEquals($returnId, $this->service->returnForMember($b->fresh(), '2026-09-21')->id);
+
+        $visibleAfterReturn = $this->service->listByDate('2026-09-21', 10, null, [$second->id]);
+        $pt2After = $visibleAfterReturn->first()->activeMembers->firstWhere('sampler_id', 10);
+        $returnRef = $pt2After->events->firstWhere('event_type', 'return');
+        $this->assertTrue((bool) optional($returnRef)->is_journey_reference);
+        $this->assertEquals($first->id, $returnRef->sampler_tracking_session_id);
     }
 
     public function testRecoveryClearsWithReferencedDepartureAndOwnReturn(): void

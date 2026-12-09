@@ -2276,7 +2276,7 @@ class PersonnelRequestController extends Controller
                                     ->where('subject', $subject)
                                     ->where('body', $emailContent)
                                     ->noReply()
-                                    ->replyToAtsHrd()
+                                    ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())->replyToAtsHrd()
                                     ->send();
                     }
 

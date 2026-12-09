@@ -18,7 +18,9 @@ use App\Models\PengalamanKerjaKaryawan;
 use App\Models\RfidCard;
 use App\Models\SertifikatKaryawan;
 use App\Models\User;
+use App\Models\HiredLog;
 use App\Services\GenerateDokumenKaryawanService;
+use App\Services\HiredLogService;
 use App\Services\KaryawanArsipDokumenService;
 use App\Services\RecruitmentPictureService;
 use App\Services\AtsNotificationService;
@@ -447,6 +449,88 @@ class AtsHiredCandidatesController extends Controller
             'status' => true,
             'message' => 'Options loaded successfully',
             'data' => $data,
+        ], 200);
+    }
+
+    /**
+     * Validasi Step Payroll saat tombol Lanjut. Nama endpoint dipertahankan untuk klien lama.
+     */
+    public function savePayrollStepLog(Request $request)
+    {
+        $this->validate($request, [
+            'id' => 'required|integer',
+            'payroll' => 'required|array',
+        ]);
+
+        $payrollSettingsError = $this->validatePayrollSettings($request);
+        if ($payrollSettingsError !== null) {
+            return response()->json(['status' => false, 'message' => $payrollSettingsError], 422);
+        }
+
+        $tipePengembalian = data_get($request, 'payroll.tipe_pengembalian');
+        if ($tipePengembalian !== null && !in_array($tipePengembalian, ['setelah_potongan', 'setelah_kontrak'], true)) {
+            return response()->json(['status' => false, 'message' => 'Tipe pengembalian tidak valid.'], 422);
+        }
+
+        $recruitment = $this->findRecruitmentForMigration($request->input('id'), false);
+        if (!$recruitment) {
+            return response()->json(['status' => false, 'message' => 'Data kandidat tidak ditemukan.'], 404);
+        }
+
+        if ($this->isEmployeeMigrated($recruitment)) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Data karyawan sudah pernah dimigrasikan ke Master Karyawan.',
+            ], 409);
+        }
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Isian Step Payroll valid.',
+        ], 200);
+    }
+
+    /**
+     * Riwayat hired_log per kandidat (rekening & nominal hanya untuk hak akses payroll).
+     */
+    public function listHiredLogs(Request $request)
+    {
+        $this->validate($request, [
+            'id' => 'required|integer',
+        ]);
+
+        $service = app(HiredLogService::class);
+        if (!$service->tableReady()) {
+            return response()->json([
+                'status' => true,
+                'message' => 'Hired log belum tersedia.',
+                'data' => [],
+            ], 200);
+        }
+
+        $canView = $service->canAccessPayrollLog($this->grade, $this->department, $this->user_id);
+        if (!$canView) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Anda tidak memiliki hak akses untuk melihat data payroll pada hired log.',
+            ], 403);
+        }
+
+        $recruitment = $this->findRecruitmentForMigration($request->input('id'), false);
+        if (!$recruitment) {
+            return response()->json(['status' => false, 'message' => 'Data kandidat tidak ditemukan.'], 404);
+        }
+
+        $rows = $service->listByRecruitment((int) $recruitment->id)
+            ->map(function ($log) use ($service) {
+                return $service->presentLog($log, true);
+            })
+            ->values();
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Hired log berhasil dimuat.',
+            'data' => $rows,
         ], 200);
     }
 
@@ -1019,6 +1103,19 @@ class AtsHiredCandidatesController extends Controller
         $karyawan->updated_by = $this->karyawan;
         $karyawan->updated_at = $timestamp;
         $karyawan->save();
+
+        // Snapshot migrasi di transaksi yang sama, sebelum transform ke tabel payroll tujuan.
+        $hiredLog = app(HiredLogService::class)->record(
+            (int) $recruitment->id,
+            HiredLog::ACTION_MIGRATE,
+            data_get($request, 'payroll', []),
+            $this->karyawan,
+            (int) $karyawan->id,
+            $timestamp
+        );
+        if (!$hiredLog) {
+            throw new Exception('Gagal menyimpan snapshot Step Payroll. Pastikan tabel hired_log tersedia.');
+        }
 
         $nikKaryawan = $karyawan->nik_karyawan;
         $namaKaryawan = $karyawan->nama_lengkap;

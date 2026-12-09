@@ -7,6 +7,31 @@ use App\Services\RecruitmentPictureService;
 
 class GenerateMessageAtsEmail
 {
+    /**
+     * CC HR Management dari env ATS_HR_MANAGEMENT_CC (multi, pisah koma).
+     * Dipakai di pemanggilan SendEmail ke kandidat — bukan di class SendEmail.
+     *
+     * @return array<int, string>
+     */
+    public static function hrManagementCcEmails(): array
+    {
+        $raw = trim((string) env('ATS_HR_MANAGEMENT_CC', ''));
+        if ($raw === '') {
+            return [];
+        }
+
+        $out = [];
+        foreach (preg_split('/[,;]+/', $raw) as $part) {
+            $email = strtolower(trim($part));
+            if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                continue;
+            }
+            $out[] = $email;
+        }
+
+        return array_values(array_unique($out));
+    }
+
     /** Portal rekrutmen (PORTALV4): salary-decision, candidate-offering, assessment, dll. */
     private static function recruitmentCandidatePortalBaseUrl(): string
     {
@@ -507,6 +532,7 @@ class GenerateMessageAtsEmail
                 ->where('body', $bodyEmail)
                 ->where('karyawan', $sender)
                 ->noReply('PT Inti Surya Laboratorium')
+                ->where('cc', self::hrManagementCcEmails())
                 ->replyToAtsHrd()
                 ->send();
 
@@ -547,6 +573,7 @@ class GenerateMessageAtsEmail
                 ->where('body', $bodyEmail)
                 ->where('karyawan', $sender)
                 ->noReply('PT Inti Surya Laboratorium')
+                ->where('cc', self::hrManagementCcEmails())
                 ->replyToAtsHrd()
                 ->send();
 

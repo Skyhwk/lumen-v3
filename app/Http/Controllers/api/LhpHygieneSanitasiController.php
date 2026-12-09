@@ -66,7 +66,7 @@ class LhpHygieneSanitasiController extends Controller
             })
             ->groupBy('cfr');
 
-        return Datatables::of($data)
+        return \App\Services\DraftLhpDatatableFilterService::apply(Datatables::of($data), 'lhps_hygene')
             ->order(function ($query) {
                 $query->orderByRaw("MAX(tanggal_terima) DESC");
             })

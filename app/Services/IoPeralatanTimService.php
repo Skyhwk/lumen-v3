@@ -125,6 +125,55 @@ class IoPeralatanTimService
             ->first();
     }
 
+    public static function resolveTransportDisplay(
+        string $tanggal,
+        $batchIds,
+        string $sampler,
+        ?string $kendaraanJadwal,
+        ?string $driverJadwal
+    ): array {
+        $saved = self::findActive($tanggal, self::normalizePetugasKey($sampler));
+        if (!$saved && Schema::hasTable('io_peralatan_tim')) {
+            // Fallback untuk keberangkatan dengan petugas_key yang berbeda dari data IO.
+            foreach (JadwalMobilisasiService::flattenBatchIds($batchIds) as $id) {
+                $saved = IoPeralatanTim::query()
+                    ->where('is_active', true)
+                    ->whereDate('tanggal', $tanggal)
+                    ->where(function ($query) use ($id) {
+                        $query->whereJsonContains('batch_ids', (int) $id)
+                            ->orWhereJsonContains('batch_ids', (string) $id);
+                    })
+                    ->orderByDesc('id')
+                    ->first();
+                if ($saved) {
+                    break;
+                }
+            }
+        }
+
+        return self::formatTransportDisplay($saved, $kendaraanJadwal, $driverJadwal);
+    }
+
+    public static function formatTransportDisplay(?IoPeralatanTim $saved, ?string $kendaraanJadwal, ?string $driverJadwal): array
+    {
+        $kendaraanJadwal = trim((string) $kendaraanJadwal) ?: null;
+        $driverJadwal = trim((string) $driverJadwal) ?: null;
+        $kendaraanAktual = trim((string) ($saved->kendaraan ?? ''));
+        $driverAktual = trim((string) ($saved->driver ?? ''));
+        $kendaraanAktual = $kendaraanAktual !== '' ? $kendaraanAktual : null;
+        $driverAktual = $driverAktual !== '' ? $driverAktual : null;
+
+        return [
+            'kendaraan_jadwal' => $kendaraanJadwal,
+            'driver_jadwal' => $driverJadwal,
+            'kendaraan_aktual' => $kendaraanAktual,
+            'driver_aktual' => $driverAktual,
+            'kendaraan_display' => $kendaraanAktual ?? $kendaraanJadwal,
+            'driver_display' => $driverAktual ?? $driverJadwal,
+            'source' => $kendaraanAktual !== null || $driverAktual !== null ? 'aktual' : 'jadwal',
+        ];
+    }
+
     /**
      * Cari IO aktif yang memuat salah satu batch_id (fallback bila petugas_key beda/lebih sempit).
      * Utamakan row yang sudah punya driver/kendaraan aktual.

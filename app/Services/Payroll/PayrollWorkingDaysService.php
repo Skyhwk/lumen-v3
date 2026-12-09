@@ -8,6 +8,7 @@ use App\Models\ShiftKaryawan;
 use App\Services\Hr\AbsensiPeriodeService;
 use App\Services\Hr\MonthlyAbsensiDataBuilder;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 
 class PayrollWorkingDaysService
 {
@@ -232,7 +233,7 @@ class PayrollWorkingDaysService
      *
      * @return array<string, true>
      */
-    public static function eligibleWorkDateIndex(string $periodeYm, ?int $idJabatan, ?string $grade = null): array
+    public static function eligibleWorkDateIndex(string $periodeYm, ?int $idJabatan, ?string $grade = null, bool $fallbackToWeekdays = false): array
     {
         $includeSaturday = in_array($idJabatan, self::jabatanIncludeSaturday(), true);
 
@@ -245,6 +246,15 @@ class PayrollWorkingDaysService
                 $index[$ymd] = true;
             } elseif ($includeSaturday && $dow === 6) {
                 $index[$ymd] = true;
+            }
+        }
+
+        if ($fallbackToWeekdays && $counts['dates'] === []) {
+            $bounds = self::periodBounds($periodeYm, $grade);
+            for ($day = Carbon::parse($bounds['start']); $day->toDateString() <= $bounds['end']; $day->addDay()) {
+                if ($day->isWeekday()) {
+                    $index[$day->toDateString()] = true;
+                }
             }
         }
 
@@ -294,6 +304,58 @@ class PayrollWorkingDaysService
         self::removeScheduledRestDaysFromIndex($index, $karyawanId, $periodeYm, $rekapRows, $grade);
 
         return $index;
+    }
+
+    /** @return array<int, array<string, true>> */
+    public static function mapExpectedWorkDateIndexes(Collection $employees, string $periodeYm): array
+    {
+        if ($employees->isEmpty()) {
+            return [];
+        }
+
+        $indexes = [];
+        $perShiftCodes = self::perShiftCodes();
+        $byPeriod = $employees->groupBy(fn ($employee) => AbsensiPeriodeService::usesSupervisorPeriod($employee->grade)
+            ? AbsensiPeriodeService::GRADE_SUPERVISOR : AbsensiPeriodeService::GRADE_STAFF);
+        foreach ($byPeriod as $grade => $periodEmployees) {
+            $bounds = self::periodBounds($periodeYm, $grade);
+            $shiftsById = ShiftKaryawan::query()->whereIn('karyawan_id', $periodEmployees->pluck('id'))
+                ->whereBetween('tanggal', [$bounds['start'], $bounds['end']])
+                ->get(['karyawan_id', 'tanggal', 'shift'])->groupBy('karyawan_id');
+            $calendars = [];
+
+            foreach ($periodEmployees as $employee) {
+                $shifts = ($shiftsById->get($employee->id) ?? collect())->keyBy('tanggal');
+                if (self::usesAssignedShifts($employee->id_department)) {
+                    $working = $shifts->filter(fn ($row) => trim((string) $row->shift) !== ''
+                        && !MonthlyAbsensiDataBuilder::isRestDayShift($row->shift));
+                    $indexes[$employee->id] = array_fill_keys($working->keys()->all(), true);
+                    continue;
+                }
+
+                $shiftDates = $shifts->filter(fn ($row) => in_array($row->shift, $perShiftCodes, true));
+                if ($shiftDates->isNotEmpty()) {
+                    $indexes[$employee->id] = array_fill_keys($shiftDates->keys()->all(), true);
+                    continue;
+                }
+
+                $includesSaturday = in_array((int) $employee->id_jabatan, self::jabatanIncludeSaturday(), true);
+                $calendars[$includesSaturday] = $calendars[$includesSaturday]
+                    ?? self::eligibleWorkDateIndex($periodeYm, $employee->id_jabatan, $grade, true);
+                $index = $calendars[$includesSaturday];
+                if ($includesSaturday) {
+                    foreach ($shifts as $date => $row) {
+                        if (MonthlyAbsensiDataBuilder::isRestDayShift($row->shift ?? null)) {
+                            unset($index[$date]);
+                        }
+                    }
+                }
+
+                $indexes[$employee->id] = $index;
+            }
+        }
+
+        return $indexes;
     }
 
     /** @return array<string, true> */

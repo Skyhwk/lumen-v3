@@ -30,6 +30,7 @@ final class InvestigasiAnalisisKasus
                 'tec' => self::penyebabNode($input, 'tec'),
                 'ext' => self::penyebabNode($input, 'ext'),
                 'lainnya' => self::penyebabNode($input, 'lainnya'),
+                'catatan_khusus' => self::textOrNull($input['penyebab_catatan_khusus'] ?? null),
             ],
             'dampak' => [
                 'fin' => [
@@ -86,7 +87,9 @@ final class InvestigasiAnalisisKasus
 
         return [
             'v' => (int) ($data['v'] ?? self::VERSION),
-            'penyebab' => $penyebab,
+            'penyebab' => array_merge($penyebab, [
+                'catatan_khusus' => self::textOrNull($penyebabIn['catatan_khusus'] ?? null),
+            ]),
             'dampak' => [
                 'fin' => [
                     'on' => self::boolVal($fin['on'] ?? false),

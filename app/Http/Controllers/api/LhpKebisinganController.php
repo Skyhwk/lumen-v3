@@ -55,6 +55,7 @@ class LhpKebisinganController extends Controller
             ->groupBy('cfr')
             ->get();
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_kebisingan');
         return Datatables::of($data)->make(true);
     }
 

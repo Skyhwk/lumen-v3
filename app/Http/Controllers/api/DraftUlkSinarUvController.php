@@ -65,6 +65,7 @@ class DraftUlkSinarUvController extends Controller
             }
         }
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_sinaruv');
         return Datatables::of($data)->make(true);
     }
 

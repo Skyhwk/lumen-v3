@@ -29,13 +29,13 @@ class SalaryAdjustmentApplyService
         $newSalary->gaji_pokok = $record->requested_gaji_pokok;
         $newSalary->tunjangan_kerja = $record->requested_tunjangan_kerja;
         $newSalary->bulan_efektif = $record->bulan_efektif;
-        $newSalary->created_by = $appliedBy;
+        $newSalary->created_by = 'system';
         $newSalary->created_at = $now;
         $newSalary->is_active = true;
 
         if ($existing) {
             $existing->is_active = false;
-            $existing->updated_by = $appliedBy;
+            $existing->updated_by = 'system';
             $existing->updated_at = $now;
             $existing->save();
 

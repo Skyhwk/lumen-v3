@@ -46,6 +46,7 @@ class DraftEmisiSumberBergerakController extends Controller
             ->where('status', 2)
             ->get();
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_emisi');
         return Datatables::of($data)
             ->editColumn('lhps_emisi', function ($data) {
                 if (is_null($data->lhps_emisi)) {

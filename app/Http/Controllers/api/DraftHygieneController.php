@@ -141,6 +141,7 @@ class DraftHygieneController extends Controller
 
             return $item;
         });
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_hygene');
         return Datatables::of($data)->make(true);
     }
 

@@ -106,7 +106,9 @@ final class InvestigasiKronologiAiService
             . "Gunakan HANYA fakta dari data BAK berikut. Jangan mengarang detail yang tidak ada.\n"
             . "Bahasa Indonesia, naratif objektif, tanpa opini.\n\n"
             . "Susun:\n"
-            . "- kronologi_ringkasan: paragraf naratif yang menggabungkan semua BAK (jika lebih dari satu, jelaskan hubungannya).\n"
+            . "- kronologi_ringkasan: rangkuman per poin/kejadian BAK. WAJIB tiap poin diawali \"• \" dan dipisahkan baris kosong menggunakan karakter newline (\\n) di JSON — jangan gabungkan semua poin dalam satu baris panjang.\n"
+            . "  Contoh format (isi faktual dari BAK, bukan salin contoh ini):\n"
+            . "  \"• Poin pertama …\\n\\n• Poin kedua …\\n\\n• Kesimpulan hubungan antar BAK …\"\n"
             . "- kronologi_what, kronologi_who, kronologi_when, kronologi_where, kronologi_why, kronologi_how: isi 5W+1H sesuai standar investigasi.\n"
             . "- Untuk kronologi_who, bandingkan uraian tiap BAK dan tentukan peran setiap pihak berdasarkan isi keterangannya. Label Pelapor pada formulir dan nama Pengaju BAK adalah data administratif. Seseorang dapat mengisi BAK untuk menyampaikan keterangannya sebagai terlapor atau saksi.\n"
             . "  - Pelapor: pihak yang menyampaikan laporan atau pengaduan atas dugaan kejadian.\n"
@@ -118,7 +120,7 @@ final class InvestigasiKronologiAiService
             . "Data BAK:\n\n"
             . implode("\n\n", $bakBlocks);
 
-        $model = trim((string) env('INVESTIGASI_KRONOLOGI_AI_MODEL', env('ATS_AI_MATCHING_MODEL', 'intilab-ats')));
+        $model = trim((string) env('INVESTIGASI_KRONOLOGI_AI_MODEL', env('ATS_AI_MATCHING_MODEL', 'inspector')));
         if ($model === '') {
             $model = 'intilab-ats';
         }
@@ -165,7 +167,11 @@ final class InvestigasiKronologiAiService
 
         $kronologi = [];
         foreach (self::KRONOLOGI_KEYS as $key) {
-            $kronologi[$key] = trim((string) ($parsed[$key] ?? ''));
+            $value = trim((string) ($parsed[$key] ?? ''));
+            if ($key === 'kronologi_ringkasan') {
+                $value = self::normalizeKronologiRingkasan($value);
+            }
+            $kronologi[$key] = $value;
         }
 
         $structuredData['ai_response'] = $this->summarizeAiResponse($aiResult);
@@ -174,6 +180,32 @@ final class InvestigasiKronologiAiService
             'kronologi' => $kronologi,
             'meta' => $structuredData,
         ];
+    }
+
+    /**
+     * Model sering menggabungkan bullet dalam satu baris; dipisah agar editor bisa menampilkan enter.
+     */
+    private static function normalizeKronologiRingkasan(string $text): string
+    {
+        $text = trim($text);
+        if ($text === '') {
+            return '';
+        }
+
+        $text = str_replace(["\r\n", "\r"], "\n", $text);
+
+        if (str_contains($text, '\n') && !str_contains($text, "\n")) {
+            $text = str_replace('\n', "\n", $text);
+        }
+
+        if (str_contains($text, '•')) {
+            $text = preg_replace('/(?<!^)\s+•\s+/u', "\n\n• ", $text) ?? $text;
+            $text = preg_replace('/^•\s*/um', '• ', $text) ?? $text;
+        }
+
+        $text = preg_replace("/\n{3,}/u", "\n\n", $text) ?? $text;
+
+        return trim($text);
     }
 
     private static function formatHariDanTanggalKejadian($tanggal, ?string $waktu): string

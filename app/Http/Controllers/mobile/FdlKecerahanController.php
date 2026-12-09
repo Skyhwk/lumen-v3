@@ -133,13 +133,6 @@ class FdlKecerahanController extends Controller
             $data->is_rejected = 0;
             $data->save();
 
-            $orderDetail = OrderDetail::where('no_sampel', strtoupper(trim($request->no_sampel)))->where('is_active', 1)->first();
-
-            if($orderDetail->tanggal_terima == null){
-                $orderDetail->tanggal_terima = Carbon::now()->format('Y-m-d');
-                $orderDetail->save();
-            }
-
             $this->resultx = "Data Sampling Observasi Kecerahan Dengan No Sample $request->no_sampel berhasil disimpan oleh $this->karyawan";
             InsertActivityFdl::by($this->user_id)->action('input')->target("Observasi Kecerahan pada nomor sampel $request->no_sampel")->save();
 

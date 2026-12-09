@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
-use App\Models\AsetKaryawan;
 use App\Models\EmployeeDocument;
 use App\Models\MasterKaryawan;
 use App\Models\MasterSallary;
@@ -39,7 +38,7 @@ class EmployeeDocumentController extends Controller
                 $join->on('master_karyawan.id_cabang', '=', 'master_cabang.id')
                     ->where('master_cabang.is_active', true);
             })
-            ->where('master_karyawan.is_active', true)
+            // ->where('master_karyawan.is_active', true)
             ->where('master_karyawan.grade', '!=', 'DIRECTOR')
             ->addSelect([
                 'satuan_jangka_waktu' => MasterSallary::query()
@@ -104,6 +103,7 @@ class EmployeeDocumentController extends Controller
                     'department' => $karyawan->department,
                 ],
                 'documents' => $this->service->listByKaryawan($karyawan->id),
+                'disipliner_documents' => $this->service->listDisiplinerByKaryawan($karyawan->id),
             ],
         ], 200);
     }
@@ -112,7 +112,7 @@ class EmployeeDocumentController extends Controller
     {
         $this->validate($request, [
             'karyawan_id' => 'required|integer',
-            'document_type' => 'nullable|string|max:50',
+            'document_type' => 'nullable|string|max:255',
         ]);
 
         if (!$request->hasFile('file')) {
@@ -196,10 +196,7 @@ class EmployeeDocumentController extends Controller
 
     public function getAllManagers()
     {
-        $managers = MasterKaryawan::query()
-            ->with('jabatan')
-            ->where('is_active', true)
-            ->whereIn('grade', ['MANAGER', 'SENIOR MANAGER'])
+        $managers = $this->activeManagers()
             ->orderBy('nama_lengkap')
             ->get(['id', 'nama_lengkap', 'grade', 'id_jabatan'])
             ->map(function ($row) {
@@ -215,54 +212,41 @@ class EmployeeDocumentController extends Controller
         return response()->json(['message' => 'Managers berhasil dimuat.', 'data' => $managers], 200);
     }
 
+    private function activeManagers()
+    {
+        return MasterKaryawan::with('jabatan')
+            ->where('is_active', true)
+            ->whereIn('grade', ['MANAGER', 'SENIOR MANAGER']);
+    }
+
     public function generateDocument(Request $request)
     {
         $this->validate($request, [
             'karyawan_id' => 'required|integer',
-            'penanggung_jawab_id' => 'required|integer',
-            'satuan_jangka_waktu' => 'required|in:bulan,tahun',
-            'jumlah_jangka_waktu' => 'required|integer|min:1',
+            'penanggung_jawab_karyawan_id' => 'required|integer',
         ]);
 
         $karyawan = MasterKaryawan::where('id', $request->karyawan_id)
-            ->where('is_active', true)
+            // ->where('is_active', true)
             ->first();
         if (!$karyawan) {
             return response()->json(['message' => 'Karyawan tidak ditemukan.'], 404);
         }
-        if (empty($karyawan->tgl_mulai_kerja)) {
+        $penanggungJawab = $this->activeManagers()->find($request->penanggung_jawab_karyawan_id);
+        if (!$penanggungJawab) {
             return response()->json([
-                'message' => 'Tanggal masuk kerja wajib diisi untuk menghitung periode jangka waktu perjanjian di SPRJ.',
+                'message' => 'Penanggung jawab harus karyawan aktif dengan grade Manager atau Senior Manager.',
             ], 422);
         }
 
-        $salary = MasterSallary::where('id_karyawan', $karyawan->id)
-            ->where('is_active', true)
-            ->orderByDesc('id')
-            ->first();
-        if (!$salary) {
+        $hasSalary = MasterSallary::where('id_karyawan', $karyawan->id)
+            // ->where('is_active', true)
+            ->exists();
+        if (!$hasSalary) {
             return response()->json([
-                'message' => 'Data gaji aktif belum ada. Jangka waktu Perjanjian disimpan pada data gaji.',
+                'message' => 'Data gaji aktif belum ada.',
             ], 422);
         }
-
-        if (Schema::hasTable('aset_karyawan')) {
-            $hasAset = AsetKaryawan::where('master_karyawan_id', $karyawan->id)
-                ->where('is_active', true)
-                ->exists();
-
-            if (!$hasAset) {
-                return response()->json([
-                    'message' => 'Data aset karyawan belum ada. Lengkapi aset karyawan terlebih dahulu sebelum membuat dokumen.',
-                ], 422);
-            }
-        }
-
-        $salary->satuan_jangka_waktu = $request->satuan_jangka_waktu;
-        $salary->jumlah_jangka_waktu = (int) $request->jumlah_jangka_waktu;
-        $salary->updated_by = $this->karyawan;
-        $salary->updated_at = date('Y-m-d H:i:s');
-        $salary->save();
 
         $recruitmentId = EmployeeDocument::query()
             ->where('karyawan_id', $karyawan->id)
@@ -274,7 +258,7 @@ class EmployeeDocumentController extends Controller
             $documents = app(GenerateDokumenKaryawanService::class)->generate(
                 (int) $karyawan->id,
                 $recruitmentId ? (int) $recruitmentId : null,
-                (int) $request->penanggung_jawab_id,
+                $penanggungJawab,
                 false,
                 $this->karyawan
             );

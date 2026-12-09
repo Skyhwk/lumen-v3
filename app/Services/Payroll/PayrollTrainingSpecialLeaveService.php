@@ -5,15 +5,41 @@ namespace App\Services\Payroll;
 use App\Models\Greatday\LeaveRequest;
 use App\Models\Greatday\PermissionRequest;
 use App\Models\Hr\HrRequest;
+use App\Models\MasterKaryawan;
 use App\Services\Hr\HrTableMode;
 use App\Services\Hr\WorkflowStatus;
 use Carbon\Carbon;
 
 /**
- * Penyesuaian potongan absen Training untuk cuti khusus dan izin kegiatan yang disetujui HRD.
+ * Penyesuaian potongan absen Training untuk cuti dan izin kegiatan yang disetujui HRD.
  */
 final class PayrollTrainingSpecialLeaveService
 {
+    /** Also returns whether ordinary absence adjustments should be skipped. */
+    public static function applyTenureExemptionToPreviewRow(object $row, string $periodeYm): bool
+    {
+        if (($row->status_karyawan ?? '') !== 'Training' || empty($row->karyawan_is_active) || !empty($row->payroll_id)) {
+            return false;
+        }
+
+        $joinDate = self::formatYmd($row->training_join_date ?? null);
+        if ($joinDate === null || !preg_match('/^[1-9]\d{3}-\d{2}-\d{2}$/', $joinDate)
+            || !preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $periodeYm)) {
+            return false;
+        }
+
+        $periodEnd = PayrollWorkingDaysService::periodBounds($periodeYm, $row->training_grade ?? null)['end'];
+        $exemptFrom = Carbon::parse($joinDate)->addYearNoOverflow()->subDay()->toDateString();
+        if ($periodEnd < $exemptFrom) {
+            return false;
+        }
+
+        $row->take_home_pay = round((float) ($row->take_home_pay ?? 0) + (float) ($row->potongan_absen ?? 0), 0);
+        $row->potongan_absen = 0;
+
+        return true;
+    }
+
     /**
      * @param  list<int>  $karyawanIds
      * @return array<int, int> karyawan_id => jumlah hari cuti khusus dalam bulan periode
@@ -82,7 +108,75 @@ final class PayrollTrainingSpecialLeaveService
         return $dates;
     }
 
-    public static function applyToPreviewRow(object $row, int $specialLeaveDays, array $eventDates = [], ?array $presentDates = null): void
+    /** @return array<int, list<string>> Tanggal cuti tahunan/mendesak di hari kerja sejak genap 12 bulan. */
+    public static function mapApprovedAnnualLeaveDates(array $karyawanIds, string $periodeYm): array
+    {
+        if ($karyawanIds === [] || !preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $periodeYm)) {
+            return [];
+        }
+
+        $employees = MasterKaryawan::query()->whereIn('id', $karyawanIds)
+            ->where('status_karyawan', 'Training')
+            ->whereNotNull('tgl_mulai_kerja')
+            ->get(['id', 'tgl_mulai_kerja', 'grade', 'id_jabatan', 'id_department'])->keyBy('id');
+
+        $periods = [];
+        foreach ($employees as $employee) {
+            $join = self::formatYmd($employee->tgl_mulai_kerja);
+            if ($join === null || !preg_match('/^[1-9]\d{3}-\d{2}-\d{2}$/', $join)) {
+                continue;
+            }
+
+            $bounds = PayrollWorkingDaysService::periodBounds($periodeYm, $employee->grade);
+            $anniversary = Carbon::parse($join)->addYearNoOverflow()->toDateString();
+            if ($anniversary <= $bounds['end']) {
+                $periods[$employee->id] = ['start' => max($bounds['start'], $anniversary), 'end' => $bounds['end']];
+            }
+        }
+
+        if ($periods === []) {
+            return [];
+        }
+
+        if (HrTableMode::usesLegacyHrTables()) {
+            $table = 'leave_requests';
+            $query = LeaveRequest::query()->whereIn('employee_id', array_keys($periods))
+                ->whereIn('type', ['Annual Leave', 'Urgent Leave'])
+                ->where('is_active', true)->where('status', WorkflowStatus::APPROVED_HRD)
+                ->select('employee_id as karyawan_id', 'start_date', 'end_date');
+        } else {
+            $table = 'leave_detail';
+            $query = HrRequest::query()->join('hr_leave_detail as leave_detail', 'leave_detail.request_id', '=', 'hr_request.id')
+                ->whereIn('hr_request.karyawan_id', array_keys($periods))
+                ->where('hr_request.request_type', HrRequest::TYPE_LEAVE)
+                ->where('hr_request.is_active', true)->where('hr_request.status', WorkflowStatus::APPROVED_HRD)
+                ->whereIn('leave_detail.leave_kind', ['annual', 'urgent'])
+                ->select('hr_request.karyawan_id', 'leave_detail.start_date', 'leave_detail.end_date');
+        }
+
+        $leaves = $query->where($table . '.start_date', '<=', max(array_column($periods, 'end')))
+            ->whereRaw("COALESCE({$table}.end_date, {$table}.start_date) >= ?", [min(array_column($periods, 'start'))])
+            ->get();
+
+        $dates = [];
+        foreach ($leaves as $leave) {
+            $period = $periods[$leave->karyawan_id];
+            $start = self::formatYmd($leave->start_date);
+            self::addDatesInRange(
+                $dates, (int) $leave->karyawan_id, $start, self::formatYmd($leave->end_date) ?? $start,
+                $period['start'], $period['end']
+            );
+        }
+
+        $workDates = PayrollWorkingDaysService::mapExpectedWorkDateIndexes($employees->only(array_keys($dates)), $periodeYm);
+        foreach ($dates as $id => $leaveDates) {
+            $dates[$id] = array_keys(array_intersect_key($leaveDates, $workDates[$id] ?? []));
+        }
+
+        return $dates;
+    }
+
+    public static function applyToPreviewRow(object $row, int $specialLeaveDays, array $eventDates = [], ?array $presentDates = null, array $annualLeaveDates = []): void
     {
         if (($row->status_karyawan ?? '') !== 'Training' || !empty($row->payroll_id)) {
             return;
@@ -94,7 +188,12 @@ final class PayrollTrainingSpecialLeaveService
             return;
         }
 
+        $annualLeaveDays = $presentDates === null ? 0 : count(array_diff($annualLeaveDates, $presentDates));
+        $annualExcuse = min($annualLeaveDays, $tidakHadir);
+        $tidakHadir -= $annualExcuse;
+
         $eventDays = 0.0;
+        $eventDates = array_diff($eventDates, $annualLeaveDates);
         if ($eventDates !== [] && $presentDates !== null) {
             // Ganti satu hari absen penuh jika tanggal izin sudah masuk hitungan tidak hadir.
             $eventAbsences = count(array_diff(array_unique($eventDates), $presentDates));
@@ -103,7 +202,7 @@ final class PayrollTrainingSpecialLeaveService
         }
 
         $excuse = min($specialLeaveDays, $tidakHadir);
-        if ($excuse <= 0 && $eventDays <= 0) {
+        if ($excuse <= 0 && $eventDays <= 0 && $annualExcuse <= 0) {
             return;
         }
 

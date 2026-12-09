@@ -64,6 +64,7 @@ class DraftUdaraPencahayaanController extends Controller
             ->where('status', 2)
             ->get();
 
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_pencahayaan');
         return Datatables::of($data)
             ->editColumn('lhps_pencahayaan', function ($data) {
                 if (is_null($data->lhps_pencahayaan)) {

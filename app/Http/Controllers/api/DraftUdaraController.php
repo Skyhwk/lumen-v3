@@ -191,6 +191,10 @@ class DraftUdaraController extends Controller
             }
 
         }
+        if ($data instanceof \Illuminate\Database\Eloquent\Builder) {
+            $data = $data->get();
+        }
+        $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, ['lhps_getaran', 'lhps_kebisingan', 'lhps_ling', 'lhps_medanlm', 'lhps_pencahayaan', 'lhps_sinaruv', 'lhps_ergonomi']);
         return Datatables::of($data)->make(true);
     }
 

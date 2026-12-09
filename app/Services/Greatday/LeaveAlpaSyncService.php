@@ -49,7 +49,7 @@ class LeaveAlpaSyncService
 
         $employeesProcessed = count($eligibleIds);
         if ($employeesProcessed === 0) {
-            $this->log($output, 'Tidak ada karyawan eligible (Contract/Permanent/Khusus).');
+            $this->log($output, 'Tidak ada karyawan yang memenuhi syarat pemotongan saldo cuti karena alpa.');
 
             return ['created' => 0, 'skipped' => 0, 'employees' => 0];
         }

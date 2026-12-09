@@ -64,12 +64,12 @@ class InformasiOperasionalFdlController extends Controller
                     $peralatanAktual = $timPeralatanMap[$teamKey] ?? [];
                 }
 
-                $listPt = $group->map(function ($trip) use (&$peralatanAktual, $mapsLookup) {
+                $listPt = $group->map(function ($trip) use (&$peralatanAktual, $mapsLookup, $tanggal) {
                     $mob = JadwalMobilisasiService::findActiveByBatchIds($trip->batch_id) ?: [];
                     if ($peralatanAktual === []) {
                         $peralatanAktual = $this->decodePeralatan($mob['peralatan_aktual'] ?? null);
                     }
-                    return $this->buildTripPayload($trip, $mob, $mapsLookup);
+                    return $this->buildTripPayload($trip, $mob, $tanggal, $mapsLookup);
                 })->values();
                 $peralatanDisplay = $this->buildAktualDisplayLists($peralatanAktual);
 
@@ -77,6 +77,8 @@ class InformasiOperasionalFdlController extends Controller
 
                 return [
                     'kendaraan' => $singleTrip['kendaraan'] ?? null,
+                    'driver' => $singleTrip['driver'] ?? null,
+                    'transport_source' => $singleTrip['transport_source'] ?? null,
                     'tim_sampler' => $this->buildTimSamplerLabel($group),
                     'jadwal_mobil' => $singleTrip ? Arr::only($singleTrip, [
                         'waktu_berangkat', 'estimasi_jam', 'estimasi_menit', 'estimasi_perjalanan', 'rute_perjalanan',
@@ -101,7 +103,13 @@ class InformasiOperasionalFdlController extends Controller
             ->map(function (Collection $tripRows) {
                 $trip = $tripRows->first();
                 $trip->batch_id = $tripRows->pluck('id')->implode(',');
-                $trip->team_members = $this->tripMembers($tripRows->pluck('sampler')->implode(','), $trip->driver);
+                $samplers = $tripRows->pluck('sampler');
+                $trip->team_members = $this->tripMembers($samplers->implode(','), $trip->driver);
+                $trip->sampler = $samplers
+                    ->map(fn ($sampler) => trim((string) $sampler))
+                    ->filter(fn ($sampler) => $sampler !== '')
+                    ->unique(fn ($sampler) => mb_strtolower($sampler))
+                    ->implode(', ');
                 return $trip;
             })
             ->filter(fn ($trip) => $seeAllSchedules || isset($trip->team_members[$samplerLogin]))
@@ -111,7 +119,7 @@ class InformasiOperasionalFdlController extends Controller
             });
     }
 
-    private function buildTripPayload(object $trip, array $mob, array $mapsLookup = []): array
+    private function buildTripPayload(object $trip, array $mob, string $tanggal, array $mapsLookup): array
     {
         $quotation = $this->resolveQuotation($trip->no_quotation);
         $googleMapsUrl = $this->resolveGoogleMapsUrlForTrip(
@@ -126,6 +134,13 @@ class InformasiOperasionalFdlController extends Controller
         $estimasiJam = (int) ($mob['estimasi_jam'] ?? 0);
         $estimasiMenit = (int) ($mob['estimasi_menit'] ?? 0);
         $estimasiPerjalanan = trim((string) ($mob['estimasi_perjalanan'] ?? ''));
+        $transport = IoPeralatanTimService::resolveTransportDisplay(
+            $tanggal,
+            $trip->batch_id,
+            $trip->sampler,
+            $trip->kendaraan,
+            $trip->driver
+        );
 
         return [
             'jadwal_id' => (int) $trip->trip_id,
@@ -133,7 +148,9 @@ class InformasiOperasionalFdlController extends Controller
             'no_quotation' => $trip->no_quotation,
             'nama_perusahaan' => $trip->nama_perusahaan,
             'wilayah' => $trip->wilayah,
-            'kendaraan' => $trip->kendaraan,
+            'kendaraan' => $transport['kendaraan_display'],
+            'driver' => $transport['driver_display'],
+            'transport_source' => $transport['source'],
             'jam_mulai' => $trip->jam_mulai,
             'jam_selesai' => $trip->jam_selesai,
             'durasi' => $trip->durasi,

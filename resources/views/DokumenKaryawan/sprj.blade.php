@@ -40,7 +40,7 @@
     .salary .section { font-weight: bold; padding-top: 7px; }
     .signature { width: 100%; border-collapse: collapse; margin-top: 28px; }
     .signature td { width: 50%; text-align: center; vertical-align: top; }
-    .signature-space { height: 68px; }
+    .signature-space { height: 40mm; }
     .approval-wrap { width: 100%; border-collapse: collapse; margin-top: 8mm; }
     .approval-wrap td { border: none; padding: 0; vertical-align: top; }
     .approval-gap { width: 78mm; }
@@ -156,9 +156,13 @@
     <tr>
         <td class="number">1.</td>
         <td>
-            Jangka waktu Perjanjian ini adalah selama
-            <strong>{{ $jumlahJangkaWaktu ?: '-' }} ({{ $jumlahJangkaWaktuTerbilang }}) {{ $satuanJangkaWaktu }}</strong>,
-            terhitung dari tanggal <strong>{{ $tanggalMulai }}</strong> sampai dengan
+            @if($jumlahJangkaWaktu)
+                Jangka waktu Perjanjian ini adalah selama
+                <strong>{{ $jumlahJangkaWaktu }} ({{ $jumlahJangkaWaktuTerbilang }}) {{ $satuanJangkaWaktu }}</strong>, terhitung dari
+            @else
+                Perjanjian ini berlaku sejak
+            @endif
+            tanggal <strong>{{ $tanggalMulai }}</strong> sampai dengan
             tanggal <strong>{{ $tanggalSelesai }}</strong>.
         </td>
     </tr>
@@ -327,7 +331,7 @@
         <td class="letter">a.</td>
         <td>
             Pembayaran upah masa pelatihan (selain fee) diberikan oleh <strong>Perusahaan</strong> 1 (satu) kali setiap bulan dengan
-            metode pembayaran yang disepakati <strong>Para Pihak</strong>, yaitu dengan <strong>{{ $metodePembayaran }}</strong>@if(!empty($rekeningGaji)) pada:
+            metode pembayaran yang disepakati <strong>Para Pihak</strong>, yaitu dengan <strong>{{ $metodePembayaran }}</strong> pada:
             <table class="identity">
                 @foreach($rekeningGaji as $baris)
                     <tr>
@@ -337,8 +341,6 @@
                     </tr>
                 @endforeach
             </table>
-            @else.
-            @endif
         </td>
     </tr>
     <tr>
@@ -360,16 +362,15 @@
         <td>
             @if($tanggalPenggajian !== null)
                 Pembayaran akan diberikan pada tanggal {{ $tanggalPenggajian }} bulan berikutnya,
-                atau jika tanggal tersebut jatuh bertepatan dengan hari libur, maka pembayaran akan diberikan pada hari kerja {{ $penyesuaianHariLibur === 'sebelum' ? 'sebelumnya' : 'berikutnya' }}.
-            @elseif($jumlahHariKerja !== null && $jadwalPenggajian !== null)
-                Pembayaran akan diberikan {{ $jumlahHariKerja }} hari kerja setelah hari kerja pertama bulan
-                berikutnya (H+{{ $jadwalPenggajian }}), atau jika tanggal tersebut
-                jatuh bertepatan dengan hari libur, maka pembayaran akan diberikan pada hari kerja
-                berikutnya.
+                atau jika tanggal tersebut jatuh bertepatan dengan hari libur, maka pembayaran akan diberikan pada hari kerja {{ $arahHariLiburGrade ?? ($penyesuaianHariLibur === 'sebelum' ? 'sebelumnya' : 'berikutnya') }}.
+            @elseif($jadwalPenggajian !== null)
+                Pembayaran akan diberikan {{ $jadwalPenggajian }} ({{ $jadwalPenggajianTerbilang }}) hari kerja setelah hari kerja pertama bulan berikutnya H+{{ $jadwalPenggajian }},
+                atau jika tanggal tersebut jatuh bertepatan dengan hari libur, maka pembayaran akan diberikan pada hari kerja
+                {{ $arahHariLiburGrade ?? 'sebelumnya / berikutnya' }}.
             @else
                 Pembayaran akan diberikan sejumlah hari kerja setelah hari kerja pertama bulan berikutnya / pada tanggal
                 yang ditentukan <strong>Perusahaan</strong> di bulan berikutnya. Apabila tanggal tersebut jatuh bertepatan dengan hari libur,
-                pembayaran akan diberikan pada hari kerja sebelumnya / berikutnya sesuai ketentuan <strong>Perusahaan</strong>.
+                pembayaran akan diberikan pada hari kerja {{ $arahHariLiburGrade ?? 'sebelumnya / berikutnya' }} sesuai ketentuan <strong>Perusahaan</strong>.
             @endif
         </td>
     </tr>
@@ -389,7 +390,7 @@
 </table>
 
 <div class="article-title"><div>Pasal 8</div><div>Berakhirnya Masa Pelatihan</div></div>
-<p>Masa pelatihan dalam <strong>Perjanjian</strong> ini berakhir dengan sendirinya apabila:</p>
+<p style="margin-bottom: 1mm;">Masa pelatihan dalam <strong>Perjanjian</strong> ini berakhir dengan sendirinya apabila:</p>
 <table class="clause">
     <tr>
         <td class="letter">a.</td>
@@ -476,47 +477,5 @@
     <tr>
         <td>{{ $jabatanPenanggungJawab }}</td>
         <td>Karyawan Pelatihan</td>
-    </tr>
-</table>
-
-<table class="approval-wrap">
-    <tr>
-        <td class="approval-gap"></td>
-        <td class="approval-slot">
-            <table class="approval">
-                <tr>
-                    <td colspan="3" class="approval-title">DOKUMEN INI TELAH DISAHKAN</td>
-                </tr>
-                <tr>
-                    <td colspan="3" class="approval-body">
-                        <table class="approval-meta">
-                            <tr>
-                                <td class="label">Tanggal Pengesahan</td>
-                                <td class="sep">:</td>
-                                <td>{{ $tanggalPerjanjian }}</td>
-                            </tr>
-                            <tr>
-                                <td class="label">Nomor Pengesahan</td>
-                                <td class="sep">:</td>
-                                <td>{{ $noPengesahan }}</td>
-                            </tr>
-                            <tr>
-                                <td class="label">Lampiran</td>
-                                <td class="sep">:</td>
-                                <td>{PAGENO} dari {nbpg} Halaman</td>
-                            </tr>
-                        </table>
-                    </td>
-                </tr>
-                <tr>
-                    <td colspan="3" class="approval-paraf">Paraf</td>
-                </tr>
-                <tr>
-                    <td class="approval-sign"></td>
-                    <td class="approval-sign"></td>
-                    <td class="approval-sign"></td>
-                </tr>
-            </table>
-        </td>
     </tr>
 </table>

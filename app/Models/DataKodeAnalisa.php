@@ -14,6 +14,7 @@ class DataKodeAnalisa extends Sector
         'kode_analisa',
         'no_urut',
         'tanggal_scanned',
+        'scanned_by',
     ];
 
     public $timestamps = true;
