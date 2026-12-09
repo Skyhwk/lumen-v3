@@ -45,7 +45,7 @@ class PortalSelfRegistrationService
             return ['state' => 'expired', 'message' => 'Tautan sudah kadaluarsa'];
         }
 
-        $eval = $this->evaluateEmail($row->email);
+        $eval = $this->evaluateRegistration($row);
         if ($row->status === 'signed') {
             if (!$eval['ok']) {
                 $user = $row->user_id
@@ -131,7 +131,7 @@ class PortalSelfRegistrationService
             }
 
             if ($row->status === 'signed' && $row->user_id && $row->pdf_path) {
-                $eval = $this->evaluateEmail($row->email);
+                $eval = $this->evaluateRegistration($row);
                 if (!$eval['ok']) {
                     $user = DB::table($this->portalDb() . '.users')->where('id', $row->user_id)->first();
                     $eval = [
@@ -149,7 +149,7 @@ class PortalSelfRegistrationService
                 return ['ok' => true, 'message' => 'Registrasi sudah diproses', 'data' => $payload];
             }
 
-            $eval = $this->evaluateEmail($row->email);
+            $eval = $this->evaluateRegistration($row);
             if (!$eval['ok']) {
                 DB::rollBack();
                 return $this->error($eval['message'], 422);
@@ -343,9 +343,9 @@ class PortalSelfRegistrationService
         ];
     }
 
-    private function evaluateEmail($email)
+    private function evaluateRegistration($row)
     {
-        $email = $this->normalizeEmail($email);
+        $email = $this->normalizeEmail($row->email);
         if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
             return ['ok' => false, 'message' => 'Format email tidak valid.', 'available' => null, 'pic' => null];
         }
@@ -358,8 +358,11 @@ class PortalSelfRegistrationService
             return ['ok' => false, 'message' => self::GENERIC_REJECT, 'available' => null, 'pic' => null];
         }
 
-        $matched = $this->matchActivePicCustomers($email);
-        if (count($matched['customers']) === 0) {
+        $isSalesInvite = in_array($row->is_self_registration ?? null, [0, '0', false], true);
+        $matched = $isSalesInvite
+            ? $this->matchSalesInviteCustomers($row, $email)
+            : $this->matchActivePicCustomers($email);
+        if (!$matched || count($matched['customers']) === 0) {
             return ['ok' => false, 'message' => self::GENERIC_REJECT, 'available' => null, 'pic' => null];
         }
 
@@ -373,6 +376,45 @@ class PortalSelfRegistrationService
             'message' => null,
             'available' => $available,
             'pic' => $matched['pic'],
+        ];
+    }
+
+    private function matchSalesInviteCustomers($row, $email)
+    {
+        $codes = $this->decodeIds($row->id_pelanggan ?? null);
+        if (!$row->user_id || $codes === []) {
+            return null;
+        }
+
+        $user = DB::table($this->portalDb() . '.users')
+            ->where('id', $row->user_id)
+            ->where('email', $email)
+            ->where('is_active', 0)
+            ->first(['nama_lengkap', 'no_telepon', 'jabatan']);
+        if (!$user) {
+            return null;
+        }
+
+        $customers = DB::table('master_pelanggan')
+            ->whereIn('id_pelanggan', $codes)
+            ->where('is_active', 1)
+            ->get(['id', 'id_pelanggan', 'nama_pelanggan'])
+            ->map(function ($master) {
+                return [
+                    'id' => (int) $master->id,
+                    'id_pelanggan' => (string) $master->id_pelanggan,
+                    'nama_pelanggan' => (string) $master->nama_pelanggan,
+                ];
+            })
+            ->all();
+
+        return [
+            'customers' => $customers,
+            'pic' => [
+                'nama_pic' => trim((string) ($user->nama_lengkap ?? '')),
+                'no_kontak' => trim((string) ($user->no_telepon ?? '')),
+                'jabatan_pic' => trim((string) ($user->jabatan ?? '')),
+            ],
         ];
     }
 

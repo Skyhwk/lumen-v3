@@ -79,6 +79,7 @@ class InformasiOperasionalController extends Controller
                 DB::raw('MAX(sp.google_maps_url) as google_maps_url')
             )
             ->where($jadwalTable . '.is_active', true)
+            ->where($jadwalTable . '.status', 1) // Fixed saja; Booking (0) tidak tampil di IO
             ->whereNotNull($jadwalTable . '.no_quotation')
             ->whereDate($jadwalTable . '.tanggal', $tanggal)
             ->groupBy(
