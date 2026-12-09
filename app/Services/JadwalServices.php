@@ -129,6 +129,153 @@ class JadwalServices
         return $text === '' ? null : mb_substr($text, 0, 255);
     }
 
+    /**
+     * Normalisasi list kategori dari JSON string / array / scalar.
+     *
+     * @param mixed $raw
+     * @return string[]
+     */
+    public static function normalizeKategoriList($raw): array
+    {
+        if ($raw === null || $raw === '') {
+            return [];
+        }
+        if (is_string($raw)) {
+            $decoded = json_decode($raw, true);
+            if (json_last_error() === JSON_ERROR_NONE) {
+                $raw = $decoded;
+            } else {
+                $raw = [$raw];
+            }
+        }
+        if (!is_array($raw)) {
+            $raw = [$raw];
+        }
+
+        $out = [];
+        foreach ($raw as $item) {
+            if (is_array($item)) {
+                foreach (self::normalizeKategoriList($item) as $nested) {
+                    $out[] = $nested;
+                }
+                continue;
+            }
+            $text = trim((string) $item);
+            if ($text !== '') {
+                $out[] = $text;
+            }
+        }
+
+        return array_values(array_unique($out));
+    }
+
+    /**
+     * @param string[] $a
+     * @param string[] $b
+     * @return string[]
+     */
+    public static function findKategoriOverlap(array $a, array $b): array
+    {
+        return array_values(array_intersect(
+            self::normalizeKategoriList($a),
+            self::normalizeKategoriList($b)
+        ));
+    }
+
+    /**
+     * Normalisasi periode filter. Nilai UI placeholder ("-", "") diabaikan.
+     *
+     * @param mixed $periode
+     */
+    public static function normalizePeriodeFilter($periode): ?string
+    {
+        $p = trim((string) ($periode ?? ''));
+        if ($p === '' || $p === '-' || strcasecmp($p, 'null') === 0 || strcasecmp($p, 'undefined') === 0) {
+            return null;
+        }
+
+        return $p;
+    }
+
+    /**
+     * Satu kategori tidak boleh dipakai di lebih dari satu jadwal aktif
+     * (induk/parsial) dalam satu siklus no_quotation (+ periode untuk QTC).
+     * Tanggal boleh berbeda — kategori tetap tidak boleh dobel di siklus yang sama.
+     *
+     * @param mixed $tanggal konteks pesan saja (opsional)
+     * @param mixed $kategoriIncoming
+     * @param int[] $excludeIds id jadwal yang sedang diganti (update)
+     * @param int|null $contextJadwalId induk/sumber untuk resolve periode jika payload jelek
+     * @throws Exception
+     */
+    public static function assertKategoriTidakBentrokPadaTanggal(
+        string $noQuotation,
+        $tanggal,
+        $kategoriIncoming,
+        array $excludeIds = [],
+        $periode = null,
+        $contextJadwalId = null
+    ): void {
+        $incoming = self::normalizeKategoriList($kategoriIncoming);
+        if ($incoming === [] || $noQuotation === '') {
+            return;
+        }
+
+        $excludeIds = array_values(array_filter(array_map('intval', $excludeIds)));
+        $periodeNorm = self::normalizePeriodeFilter($periode);
+
+        // Resolve periode dari baris sumber jika FE mengirim "-" / kosong.
+        if ($periodeNorm === null && $excludeIds !== []) {
+            $periodeNorm = self::normalizePeriodeFilter(
+                Jadwal::whereIn('id', $excludeIds)->whereNotNull('periode')->orderByDesc('id')->value('periode')
+            );
+        }
+        if ($periodeNorm === null && $contextJadwalId) {
+            $periodeNorm = self::normalizePeriodeFilter(
+                Jadwal::where('id', (int) $contextJadwalId)->value('periode')
+            );
+        }
+
+        $query = Jadwal::where('no_quotation', $noQuotation)
+            ->where('is_active', true);
+
+        if ($periodeNorm !== null) {
+            $query->where('periode', $periodeNorm);
+        }
+
+        if ($excludeIds !== []) {
+            $query->whereNotIn('id', $excludeIds);
+        }
+
+        $used = [];
+        $usedOn = [];
+        foreach ($query->get(['id', 'kategori', 'tanggal']) as $row) {
+            foreach (self::normalizeKategoriList($row->kategori) as $cat) {
+                $used[] = $cat;
+                if (!isset($usedOn[$cat])) {
+                    $usedOn[$cat] = (string) $row->tanggal;
+                }
+            }
+        }
+        $used = array_values(array_unique($used));
+
+        $overlap = self::findKategoriOverlap($incoming, $used);
+        if ($overlap === []) {
+            return;
+        }
+
+        $detail = [];
+        foreach ($overlap as $cat) {
+            $detail[] = isset($usedOn[$cat]) ? "{$cat} (sudah di {$usedOn[$cat]})" : $cat;
+        }
+
+        throw new Exception(
+            'Kategori bentrok: ' . implode(', ', $detail)
+            . '. Satu kategori hanya boleh dijadwalkan sekali dalam siklus yang sama (induk/parsial).',
+            401
+        );
+    }
+
     public function __call($method, $arguments)
     {
         throw new Exception("Method $method does not exist on JadwalServices. Arguments: " . implode(", ", $arguments) . "\n", 404);
@@ -170,6 +317,8 @@ class JadwalServices
                 'id_sampling', 'parsial', 'no_quotation', 'nama_perusahaan', 'isokinetic', 'pendampingan_k3', 
                 'tanggal', 'periode', 'jam_mulai', 'jam_selesai', 'kategori', 'durasi', 'status', 'warna', 
                 'note', 'urutan', 'driver', 'id_cabang', 'wilayah', 
+                DB::raw('MAX(kendaraan) as kendaraan'),
+                DB::raw('MAX(tebeng_dengan) as tebeng_dengan'),
                 DB::raw('group_concat(sampler) as sampler'), 
                 DB::raw('group_concat(id) as batch_id'), 
                 DB::raw('group_concat(userid) as batch_user')
@@ -482,6 +631,25 @@ class JadwalServices
         }
     }
 
+    public static function resolveWilayahForUpdate(string $noQuotation): ?string
+    {
+        $type = explode('/', $noQuotation)[1] ?? null;
+        if ($type === 'QTC') {
+            $wilayah = QuotationKontrakH::where('no_document', $noQuotation)->value('wilayah');
+        } elseif ($type === 'QT') {
+            $wilayah = QuotationNonKontrak::where('no_document', $noQuotation)->value('wilayah');
+        } else {
+            return null;
+        }
+
+        $parts = explode('-', (string) $wilayah);
+        if (!isset($parts[1])) {
+            throw new Exception('Wilayah quotation tidak tersedia atau formatnya tidak valid.', 422);
+        }
+
+        return $parts[1];
+    }
+
     // tinggal di test
     public function updateJadwalSP()
     {
@@ -577,57 +745,22 @@ class JadwalServices
         try {
             $tracking = app(SamplerTrackingService::class);
             $trackingBefore = $tracking->snapshotSchedules($dataUpdate->no_quotation);
-            $jadw = Jadwal::where('id', $dataUpdate->jadwal_id)->whereNull('parsial')->where('is_active', true)->first();
-            $jadw2 = Jadwal::where('parsial', $dataUpdate->jadwal_id)->where('id', '!=', $dataUpdate->jadwal_id)->where('is_active', true)->get();
-            if (!$jadw2->isEmpty()) {
-                if (!empty($jadw)) {
-                    foreach ($jadw2 as $key => $val) {
-                        foreach (json_decode($val->kategori) as $x => $y) {
-                            if (in_array($y, $dataUpdate->kategori)) {
-                                throw new Exception('Ada input kategori yang sama.! ' . $y, 401);
-                            }
-                        }
-                    }
-                } else {
-                    foreach ($jadw2 as $key => $val) {
-                        $jadw3 = Jadwal::where('id', $val->id)->whereNull('parsial')->where('is_active', true)->first();
-                        if ($jadw3) {
-                            foreach (json_decode($jadw3->kategori) as $x => $y) {
-                                if (in_array($y, $dataUpdate->kategori)) {
-                                    throw new Exception('Ada input kategori yang sama.! ' . $y, 401);
-                                }
-                            }
-                        }
-                        foreach (json_decode($val->kategori) as $x => $y) {
-                            if (in_array($y, $dataUpdate->kategori)) {
-                                throw new Exception('Ada input kategori yang sama.! ' . $y, 401);
-                            }
-                        }
-                    }
-                }
-            } else {
-                $jadw4 = Jadwal::where('parsial', $dataUpdate->jadwal_id)->where('is_active', true)->get();
-                if (!$jadw4->isEmpty()) {
-                    foreach ($jadw as $key => $val) {
-                        foreach (json_decode($val->kategori) as $x => $y) {
-                            if (in_array($y, $dataUpdate->kategori)) {
-                                throw new Exception('Ada input kategori yang sama.! ' . $y, 401);
-                            }
-                        }
-                    }
-                }
-            }
+
+            $excludeBatchIds = is_array($dataUpdate->batch_id)
+                ? $dataUpdate->batch_id
+                : array_filter(explode(',', (string) $dataUpdate->batch_id));
+            self::assertKategoriTidakBentrokPadaTanggal(
+                (string) $dataUpdate->no_quotation,
+                $dataUpdate->tanggal,
+                $dataUpdate->kategori,
+                $excludeBatchIds,
+                $dataUpdate->periode ?? null,
+                $dataUpdate->jadwal_id ?? null
+            );
 
             $tipe_qt = explode("/", $dataUpdate->no_quotation)[1];
 
-            $wilayah = null;
-            if (explode('/', $dataUpdate->no_quotation)[1] == 'QTC') {
-                $cek = QuotationKontrakH::where('no_document', $dataUpdate->no_quotation)->select('wilayah')->first();
-                $wilayah = explode('-', $cek->wilayah)[1];
-            } else if (explode('/', $dataUpdate->no_quotation)[1] == 'QT') {
-                $cek = QuotationNonKontrak::where('no_document', $dataUpdate->no_quotation)->select('wilayah')->first();
-                $wilayah = explode('-', $cek->wilayah)[1];
-            }
+            $wilayah = self::resolveWilayahForUpdate($dataUpdate->no_quotation);
 
             $newBatchIds = [];
             if ($lama == $baru) { //tidak ada perubhan jumlah sampler
@@ -925,61 +1058,22 @@ class JadwalServices
         try {
             $tracking = app(SamplerTrackingService::class);
             $trackingBefore = $tracking->snapshotSchedules($dataUpdate->no_quotation);
-            try {
-                $jadw = Jadwal::where('id', $dataUpdate->jadwal_id)->whereNull('parsial')->where('is_active', true)->first();
-                $jadw2 = Jadwal::where('parsial', $dataUpdate->jadwal_id)->where('id', '!=', $dataUpdate->jadwal_id)->where('is_active', true)->get();
-                if (!$jadw2->isEmpty()) {
-                    if (!empty($jadw)) {
-                        foreach ($jadw2 as $key => $val) {
-                            foreach (json_decode($val->kategori) as $x => $y) {
-                                if (in_array($y, $dataUpdate->kategori)) {
-                                    throw new Exception('Ada input kategori yang sama.! ' . $y, 401);
-                                }
-                            }
-                        }
-                    } else {
-                        foreach ($jadw2 as $key => $val) {
-                            $jadw3 = Jadwal::where('id', $val->id)->whereNull('parsial')->where('is_active', true)->first();
-                            if ($jadw3) {
-                                foreach (json_decode($jadw3->kategori) as $x => $y) {
-                                    if (in_array($y, $dataUpdate->kategori)) {
-                                        throw new Exception('Ada input kategori yang sama.! ' . $y, 401);
-                                    }
-                                }
-                            }
-                            foreach (json_decode($val->kategori) as $x => $y) {
-                                if (in_array($y, $dataUpdate->kategori)) {
-                                    throw new Exception('Ada input kategori yang sama.! ' . $y, 401);
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    $jadw4 = Jadwal::where('parsial', $dataUpdate->jadwal_id)->where('is_active', true)->get();
-                    if (!$jadw4->isEmpty()) {
-                        foreach ($jadw as $key => $val) {
-                            foreach (json_decode($val->kategori) as $x => $y) {
-                                if (in_array($y, $dataUpdate->kategori)) {
-                                    throw new Exception('Ada input kategori yang sama.! ' . $y, 401);
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (Exception $ex) {
-                throw new Exception($ex->getMessage(), 401);
-            }
+
+            $excludeBatchIds = is_array($dataUpdate->batch_id)
+                ? $dataUpdate->batch_id
+                : array_filter(explode(',', (string) $dataUpdate->batch_id));
+            self::assertKategoriTidakBentrokPadaTanggal(
+                (string) $dataUpdate->no_quotation,
+                $dataUpdate->tanggal,
+                $dataUpdate->kategori,
+                $excludeBatchIds,
+                $dataUpdate->periode ?? null,
+                $dataUpdate->jadwal_id ?? null
+            );
 
             $tipe_qt = explode("/", $dataUpdate->no_quotation)[1];
 
-            $wilayah = null;
-            if (explode('/', $dataUpdate->no_quotation)[1] == 'QTC') {
-                $cek = QuotationKontrakH::where('no_document', $dataUpdate->no_quotation)->select('wilayah')->first();
-                $wilayah = explode('-', $cek->wilayah)[1];
-            } else if (explode('/', $dataUpdate->no_quotation)[1] == 'QT') {
-                $cek = QuotationNonKontrak::where('no_document', $dataUpdate->no_quotation)->select('wilayah')->first();
-                $wilayah = explode('-', $cek->wilayah)[1];
-            }
+            $wilayah = self::resolveWilayahForUpdate($dataUpdate->no_quotation);
 
             $newBatchIds = [];
             if ($lama == $baru) { // tidak ada perubahan jumlah sampler
@@ -1140,7 +1234,7 @@ class JadwalServices
         }
     }
 
-    public function addJadwalSP()
+    public function addJadwalSP(bool $replaceActiveSchedules = false)
     { // add jadwal baru
         $dataAdd = $this->addJadwal;
        
@@ -1185,6 +1279,14 @@ class JadwalServices
         try {
             $tracking = app(SamplerTrackingService::class);
             $trackingBefore = $tracking->snapshotSchedules($dataAdd->no_quotation);
+
+            if ($replaceActiveSchedules) {
+                // Request yang masih di antrean bisa punya jadwal aktif dari penyimpanan sebelumnya.
+                Jadwal::where('id_sampling', $dataAdd->id_sampling)
+                    ->where('is_active', true)
+                    ->update(['is_active' => false]);
+            }
+
             /* 
              *step non aktif jadwal sebelumnya jika ada
              *berlaku jika no dokumen sampling plan sudah naik menjadi R
@@ -1291,6 +1393,31 @@ class JadwalServices
                     throw new Exception("Kategori wajib diisi untuk tanggal ke-" . ($i + 1) . ".", 401);
                 }
                 $kategoriList[$i] = $katSlot;
+            }
+
+            // Cegah kategori bentrok antar slot dalam 1 submit (meski tanggal berbeda),
+            // serta bentrok dengan jadwal aktif lain di siklus no QT (+ periode) yang sama.
+            foreach ($tanggalList as $i => $tanggalSlot) {
+                $tanggalNorm = Carbon::parse($tanggalSlot)->format('Y-m-d');
+                for ($j = 0; $j < $i; $j++) {
+                    $overlapSlot = self::findKategoriOverlap($kategoriList[$i], $kategoriList[$j]);
+                    if ($overlapSlot !== []) {
+                        $tanggalOther = Carbon::parse($tanggalList[$j])->format('Y-m-d');
+                        throw new Exception(
+                            'Kategori bentrok: ' . implode(', ', $overlapSlot)
+                            . " (slot tanggal {$tanggalOther} vs {$tanggalNorm})."
+                            . ' Satu kategori hanya boleh dijadwalkan sekali dalam siklus yang sama (induk/parsial).',
+                            401
+                        );
+                    }
+                }
+                self::assertKategoriTidakBentrokPadaTanggal(
+                    (string) $dataAdd->no_quotation,
+                    $tanggalNorm,
+                    $kategoriList[$i],
+                    [],
+                    $dataAdd->periode ?? null
+                );
             }
 
             // Induk (index 0) + parsial (index 1..n) dari Request Sampling Plan / Revisi
@@ -1479,12 +1606,13 @@ class JadwalServices
             $salesAtasan = GetAtasan::where('id', $sales)->get()->pluck('id');
             $message = "Jadwal No Quotation $dataAdd->no_quotation Sudah Melakukan Jadwal Parsial Di Tanggal " . implode(', ', $dataAdd->tanggal);
             DB::commit();
-            $this->syncSamplerTrackingChange($trackingBefore, $dataAdd->no_quotation, true);
-            return true;
-        } catch (Exception $ex) {
+        } catch (\Throwable $ex) {
             DB::rollback();
             throw new Exception($ex->getMessage() . ' Line: ' . $ex->getLine() . ' File: ' . $ex->getFile(), 401);
         }
+
+        $this->syncSamplerTrackingChange($trackingBefore, $dataAdd->no_quotation, true);
+        return true;
     }
 
     public function insertParsialKontrak()
@@ -1563,55 +1691,16 @@ class JadwalServices
                 }
             }
             
-            if (!$jadw2->isEmpty()) {
-                if (!empty($jadw)) {
-                    foreach ($jadw2 as $key => $val) {
-                        foreach (json_decode($val->kategori) as $x => $y) {
-                            if (in_array($y, $dataParsial->kategori)) {
-                                DB::rollBack();
-                                throw new Exception('Ada input kategori yang sama.! 1', 401);
-                            }
-                        }
-                    }
-                } else {
-                    foreach ($jadw2 as $key => $val) {
-                        $jadw3 = Jadwal::where('id', $val->id)->whereNull('parsial')->where('is_active', true)->first();
-                        if ($jadw3) {
-                            foreach (json_decode($jadw3->kategori) as $x => $y) {
-                                if (in_array($y, $dataParsial->kategori)) {
-                                    DB::rollBack();
-                                    throw new Exception('Ada input kategori yang sama.! 2', 401);
-                                }
-                            }
-                        }
-                        foreach (json_decode($val->kategori) as $x => $y) {
-                            if (in_array($y, $dataParsial->kategori)) {
-                                DB::rollBack();
-                                throw new Exception('Ada input kategori yang sama.! 3', 401);
-                            }
-                        }
-                    }
-                }
-            } else {
-                if (!empty($jadw)) {
-                    foreach (json_decode($jadw->kategori) as $x => $y) {
-                        if (in_array($y, $dataParsial->kategori)) {
-                            DB::rollBack();
-                            throw new Exception('Ada input kategori yang sama.! 4', 401);
-                        }
-                    }
-                } else {
-                    $jadw2 = Jadwal::where('parsial', $dataParsial->id)->where('is_active', true)->get();
-                    foreach ($jadw2 as $key => $val) {
-                        foreach (json_decode($val->kategori) as $x => $y) {
-                            if (in_array($y, $dataParsial->kategori)) {
-                                DB::rollBack();
-                                throw new Exception('Ada input kategori yang sama.! 5', 401);
-                            }
-                        }
-                    }
-                }
-            }
+            // Gate utama: bentrok kategori vs semua jadwal aktif di tanggal yang sama (induk + parsial).
+            self::assertKategoriTidakBentrokPadaTanggal(
+                (string) $dataParsial->no_quotation,
+                $dataParsial->tanggal,
+                $dataParsial->kategori,
+                [],
+                $dataParsial->periode ?? null,
+                $dataParsial->id ?? null
+            );
+
             $samplers = $dataParsial->sampler;
             $insertedBatchIds = [];
 
@@ -1715,87 +1804,15 @@ class JadwalServices
         try {
             $tracking = app(SamplerTrackingService::class);
             $trackingBefore = $tracking->snapshotSchedules($dataParsial->no_quotation);
-            $jadw = Jadwal::where('id', $dataParsial->id)->whereNull('parsial')->where('is_active', true)->first();
-            $jadw2 = Jadwal::where('parsial', $dataParsial->id)->where('id', '!=', $dataParsial->id)->where('is_active', true)->get();
-            $jadw4 = Jadwal::where('parsial', $dataParsial->id)->where('is_active', true)->get();
-            $jadw5 = Jadwal::where('id', $dataParsial->id)->whereNotNull('parsial')->where('is_active', true)->first();
-
-            $kategori_terinput = [];
-
-            // Helper kecil untuk normalisasi kategori
-            $normalizeKategori = function ($raw) {
-                $kategori = json_decode($raw, true);
-
-                if (is_null($kategori)) {
-                    return [];
-                }
-
-                if (!is_array($kategori)) {
-                    return [$kategori];
-                }
-
-                return $kategori;
-            };
-
-            // ========== KASUS 1: ini jadwal induk ==========
-            if ($jadw) {
-                // Ambil semua anak2 dari induk ini
-                $jadwalAnak = Jadwal::where('parsial', $dataParsial->id)
-                    ->where('is_active', true)
-                    ->get();
-
-                foreach ($jadwalAnak as $item) {
-                    $kategori_terinput = array_merge(
-                        $kategori_terinput,
-                        $normalizeKategori($item->kategori)
-                    );
-                }
-
-            // ========== KASUS 2: ini jadwal anak ==========
-            } elseif ($jadw5) {
-                // Ambil induknya
-                $induk = Jadwal::where('id', $jadw5->parsial)
-                    ->where('is_active', true)
-                    ->first();
-
-                if ($induk) {
-                    $kategori_terinput = array_merge(
-                        $kategori_terinput,
-                        $normalizeKategori($induk->kategori)
-                    );
-                }
-
-                // Ambil saudara anak lain
-                $saudara = Jadwal::where('parsial', $jadw5->parsial)
-                    ->where('id', '!=', $dataParsial->id)
-                    ->where('is_active', true)
-                    ->get();
-
-                foreach ($saudara as $item) {
-                    $kategori_terinput = array_merge(
-                        $kategori_terinput,
-                        $normalizeKategori($item->kategori)
-                    );
-                }
-            }
-
-            // Hapus duplikat
-            $kategori_terinput = array_unique($kategori_terinput);
-
-
-            // Normalisasi kategori yang mau diinput
-            $kategoriBaru = $dataParsial->kategori;
-            if (!is_array($kategoriBaru)) {
-                $kategoriBaru = [$kategoriBaru];
-            }
-
-            // Cek duplikasi
-            foreach ($kategoriBaru as $kat) {
-                if (in_array($kat, $kategori_terinput)) {
-                    DB::rollBack();
-                    throw new Exception("Kategori {$kat} sudah pernah diinput sebelumnya!", 401);
-                }
-            }
+            // Gate utama: bentrok vs semua jadwal aktif di tanggal sama (induk + semua parsial).
+            self::assertKategoriTidakBentrokPadaTanggal(
+                (string) $dataParsial->no_quotation,
+                $dataParsial->tanggal,
+                $dataParsial->kategori,
+                [],
+                $dataParsial->periode ?? null,
+                $dataParsial->id ?? null
+            );
 
             $samplers = $dataParsial->sampler;
             $insertedBatchIds = [];
