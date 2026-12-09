@@ -441,6 +441,18 @@ class RegistrasiCustomerController extends Controller
                 ], 400);
             }
 
+            $bcc = MasterPelanggan::without('kontak_pelanggan')
+                ->with('currentSales:id,email')
+                ->whereIn('id_pelanggan', $ids)
+                ->get(['sales_id'])
+                ->pluck('currentSales.email')
+                ->push('sales@intilab.com')
+                ->map(fn ($address) => strtolower(trim((string) $address)))
+                ->filter(fn ($address) => $address !== $email && filter_var($address, FILTER_VALIDATE_EMAIL))
+                ->unique()
+                ->values()
+                ->all();
+
             DB::table('self_registration_customer')
                 ->where('email', $email)
                 ->where('id', '!=', $reg->id)
@@ -485,7 +497,8 @@ class RegistrasiCustomerController extends Controller
                 $sent = (bool) (new SelfRegistrationMailer())->send(
                     $email,
                     (string) ($user->nama_lengkap ?: ''),
-                    $link
+                    $link,
+                    $bcc
                 );
             } catch (\Throwable $mailEx) {
                 Log::error('registrasi_customer_invite_mail_failed', [
