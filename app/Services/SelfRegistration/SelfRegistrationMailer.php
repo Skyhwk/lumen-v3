@@ -6,7 +6,7 @@ use App\Services\SendEmail;
 
 class SelfRegistrationMailer
 {
-    public function send($to, $namaPic, $link)
+    public function send($to, $namaPic, $link, array $bcc = [])
     {
         $nama = $namaPic !== '' ? $namaPic : 'Bapak/Ibu';
         $safeLink = htmlspecialchars($link, ENT_QUOTES, 'UTF-8');
@@ -103,6 +103,7 @@ www.intilab.com · contact@intilab.com
 </html>';
 
         return SendEmail::where('to', $to)
+            ->where('bcc', $bcc)
             ->where('subject', 'Lanjutkan Pendaftaran Portal Pelanggan Intilab')
             ->where('body', $body)
             ->send();
