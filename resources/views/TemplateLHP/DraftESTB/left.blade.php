@@ -47,8 +47,13 @@
                     {!! $akr !!}&nbsp;{{ htmlspecialchars($yy['parameter'] ?? '') }}
                 </td>
 
-                {{-- hasil ukur --}}
-                <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{!! $yy['C'] ?? '' !!}</td>
+                {{-- hasil ukur / terukur + attr --}}
+                @php
+                    $attr = $yy['attr'] ?? '';
+                    $hasilTerukur = $yy['C'] ?? '';
+                    $hasilDisplay = trim($hasilTerukur . (!empty($attr) ? ' ' . $attr : ''));
+                @endphp
+                <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{!! $hasilDisplay !!}</td>
 
                 {{-- hasil terkoreksi (hanya jika ada koreksi) --}}
                 @if ($hasTerkoreksi)
@@ -56,14 +61,7 @@
                 @endif
 
                 <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">
-                    @php
-                        $bakuMutu = $yy['baku_mutu'] ?? '';
-                        $attr = $yy['attr'] ?? '';
-                        $bakuDisplay = ($bakuMutu !== '' && $bakuMutu !== '-')
-                            ? trim($bakuMutu . (!empty($attr) ? ' ' . $attr : ''))
-                            : ($bakuMutu !== '' ? $bakuMutu : '-');
-                    @endphp
-                    {{ htmlspecialchars($bakuDisplay) }}
+                    {{ htmlspecialchars(($yy['baku_mutu'] ?? '') !== '' ? $yy['baku_mutu'] : '-') }}
                 </td>
                 <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{{ htmlspecialchars($yy['satuan'] ?? '') }}</td>
                 <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{{ htmlspecialchars($yy['spesifikasi_metode'] ?? '') }}</td>

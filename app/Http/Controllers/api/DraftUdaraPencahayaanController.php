@@ -1,6 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Models\HistoryAppReject;
@@ -221,6 +222,7 @@ class DraftUdaraPencahayaanController extends Controller
             $header->tanggal_lhp      = $request->tanggal_lhp ?: null;
             $header->created_by       = $this->karyawan;
             $header->created_at       = Carbon::now()->format('Y-m-d H:i:s');
+            $header->keterangan       = ($request->keterangan != null) ? json_encode($request->keterangan) : NULL;
             $header->save();
 
             $detail = LhpsPencahayaanDetail::where('id_header', $header->id)->first();
@@ -232,7 +234,7 @@ class DraftUdaraPencahayaanController extends Controller
                 $history->save();
                 $detail = LhpsPencahayaanDetail::where('id_header', $header->id)->delete();
             }
-            
+
             $cleaned_param              = $this->cleanArrayKeys($request->param) ?? [];
             $cleaned_lokasi             = $this->cleanArrayKeys($request->lokasi);
             $cleaned_sumber_cahaya      = $this->cleanArrayKeys($request->sumber_cahaya);
@@ -240,7 +242,8 @@ class DraftUdaraPencahayaanController extends Controller
             $cleaned_hasil_uji          = $this->cleanArrayKeys($request->hasil_uji ?? []);
             $cleaned_tanggal_sampling   = $this->cleanArrayKeys($request->tanggal_sampling ?? []);
             $cleaned_jenis_pengukuran   = $this->cleanArrayKeys($request->jenis_pengukuran);
-            
+            $cleaned_attr               = $this->cleanArrayKeys($request->attr ?? []);
+            $cleaned_nab                = $this->cleanArrayKeys($request->nab ?? []);
             foreach ($request->no_sampel as $key => $val) {
                 if (array_key_exists($val, $cleaned_noSampel)) {
                     $detail = new LhpsPencahayaanDetail;
@@ -252,6 +255,8 @@ class DraftUdaraPencahayaanController extends Controller
                     $detail->sumber_cahaya = $cleaned_sumber_cahaya[$val];
                     $detail->jenis_pengukuran = $cleaned_jenis_pengukuran[$val];
                     $detail->tanggal_sampling = $cleaned_tanggal_sampling[$val];
+                    $detail->attr = $cleaned_attr[$val] ?? null;
+                    $detail->nab = $cleaned_nab[$val] ?? null;
                     $detail->save();
                 }
             }
@@ -260,7 +265,7 @@ class DraftUdaraPencahayaanController extends Controller
             LhpsPencahayaanCustom::where('id_header', $header->id)->delete();
 
             $custom = isset($request->regulasi_custom) && !empty($request->regulasi_custom);
-            if($custom){
+            if ($custom) {
                 foreach ($request->regulasi_custom as $key => $val) {
                     $custom_cleaned_param      = $this->cleanArrayKeys($request->custom_param[$key]);
                     $custom_cleaned_lokasi     = $this->cleanArrayKeys($request->custom_lokasi[$key]);
@@ -269,7 +274,8 @@ class DraftUdaraPencahayaanController extends Controller
                     $custom_cleaned_tanggal_sampling  = $this->cleanArrayKeys($request->custom_tanggal_sampling[$key] ?? []);
                     $custom_cleaned_jenis_pengukuran   = $this->cleanArrayKeys($request->custom_jenis_pengukuran[$key]);
                     $custom_cleaned_sumber_cahaya      = $this->cleanArrayKeys($request->custom_sumber_cahaya[$key]);
-                    
+                    $custom_cleaned_attr               = $this->cleanArrayKeys($request->custom_attr[$key] ?? []);
+                    $custom_cleaned_nab                = $this->cleanArrayKeys($request->custom_nab[$key] ?? []);
                     foreach ($request->custom_no_sampel[$key] as $idx => $val) {
                         if (array_key_exists($val, $custom_cleaned_noSampel)) {
                             $custom = new LhpsPencahayaanCustom;
@@ -282,13 +288,14 @@ class DraftUdaraPencahayaanController extends Controller
                             $custom->sumber_cahaya = $custom_cleaned_sumber_cahaya[$val];
                             $custom->jenis_pengukuran = $custom_cleaned_jenis_pengukuran[$val];
                             $custom->tanggal_sampling = $custom_cleaned_tanggal_sampling[$val];
-                            
+                            $custom->attr = $custom_cleaned_attr[$val] ?? null;
+                            $custom->nab = $custom_cleaned_nab[$val] ?? null;
                             $custom->save();
                         }
                     }
                 }
             }
-            
+
 
             if ($header != null) {
                 $file_qr = new GenerateQrDocumentLhp();
@@ -317,7 +324,7 @@ class DraftUdaraPencahayaanController extends Controller
                 ['tanggal_sampling', 'asc'],
                 ['no_sampel', 'asc']
             ])->values()->toArray();
-            
+
             $fileName = LhpTemplate::setDataDetail($renderDetail)
                 ->setDataHeader($header)
                 ->setDataCustom($groupedByPage)
@@ -376,6 +383,7 @@ class DraftUdaraPencahayaanController extends Controller
                         'sumber_cahaya' => $val->sumber_cahaya,
                         'jenis_pengukuran' => $val->jenis_pengukuran,
                         'nab' => $val->nab,
+                        'attr' => $val->attr,
                         'tanggal_sampling' => $val->tanggal_sampling,
                     ];
                 }
@@ -439,6 +447,7 @@ class DraftUdaraPencahayaanController extends Controller
                                     'jenis_pengukuran' => $val->jenis_pengukuran,
                                     'nab' => $val->nab,
                                     'tanggal_sampling' => $val->tanggal_sampling,
+                                    'attr' => $val->attr,
                                 ];
                             }
                         }
@@ -535,6 +544,11 @@ class DraftUdaraPencahayaanController extends Controller
                     'status' => true,
                     'data' => $data_entry,
                     'next_page' => $data_custom,
+                    'keterangan' => [
+                        '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
+                        '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
+                        'ẍ Parameter belum terakreditasi.',
+                    ],
                 ], 201);
             }
 
@@ -576,6 +590,11 @@ class DraftUdaraPencahayaanController extends Controller
                 'status' => true,
                 'data' => $mainData,
                 'next_page' => $otherRegulations,
+                'keterangan' => [
+                    '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
+                    '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
+                    'ẍ Parameter belum terakreditasi.',
+                ],
             ], 201);
         } catch (\Throwable $e) {
             return response()->json([
@@ -612,6 +631,7 @@ class DraftUdaraPencahayaanController extends Controller
                 'jenis_pengukuran' => $cahaya->kategori == 'Pencahayaan Umum' ? 'Umum' : 'Lokal',
                 'lokasi_keterangan' => trim((($cahaya && $cahaya->keterangan) ? $cahaya->keterangan : '')),
                 'nab' => $wsUdara ? $wsUdara->nab : null,
+                'attr' => '',
                 'tanggal_sampling' => $tanggal_sampling
             ]);
         }
@@ -707,9 +727,9 @@ class DraftUdaraPencahayaanController extends Controller
                     $job = new CombineLHPJob($data->no_lhp, $data->file_lhp, $data->no_order, $this->karyawan, $cekDetail->periode);
                     $this->dispatch($job);
                 }
-                
+
                 $orderHeader = OrderHeader::where('id', $cekDetail->id_order_header)
-                ->first();
+                    ->first();
 
                 EmailLhpRilisHelpers::run([
                     'cfr'              => $data->no_lhp,
@@ -719,7 +739,6 @@ class DraftUdaraPencahayaanController extends Controller
                     'periode'          => $cekDetail->periode,
                     'karyawan'         => $this->karyawan
                 ]);
-
             } else {
                 DB::rollBack();
                 return response()->json([
@@ -1066,7 +1085,7 @@ class DraftUdaraPencahayaanController extends Controller
                 ->useLampiran(true)
                 ->whereView('DraftPencahayaan')
                 ->render();
-           
+
             $dataHeader->file_lhp = $fileName;
             $dataHeader->save();
 

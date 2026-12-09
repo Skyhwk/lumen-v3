@@ -690,6 +690,7 @@ class DraftUlkController extends Controller
                         'nilai_persyaratan' => $val->baku_mutu ?? '-',
                         'jenis_persyaratan' => $val->nama_header ?? '-',
                         'hasil_uji'         => $val->hasil_uji,
+                        'attr'              => $val->attr ?? '',
                         'methode'           => $val->methode,
                         'durasi'            => $val->durasi,
                         'status'            => $val->akr == 'ẍ' ? "BELUM AKREDITASI" : "AKREDITASI",
@@ -762,6 +763,7 @@ class DraftUlkController extends Controller
                                     'jenis_persyaratan' => $val->nama_header ?? '-',
                                     'satuan'            => $val->satuan,
                                     'hasil_uji'         => $val->hasil_uji,
+                                    'attr'              => $val->attr ?? '',
                                     'methode'           => $val->methode,
                                     'durasi'            => $val->durasi,
                                     'status'            => $val->akr == 'ẍ' ? "BELUM AKREDITASI" : "AKREDITASI",
@@ -952,6 +954,7 @@ class DraftUlkController extends Controller
             'jenis_persyaratan' => $bakumutu ? $bakumutu->nama_header : '-',
             'nilai_persyaratan' => $bakumutu ? $bakumutu->baku_mutu : '-',
             // 'hasil_uji' => $val->ws_value_linkungan->C ?? null,
+            'attr'              => '',
             'satuan'            => (! empty($bakumutu->satuan))
                 ? $bakumutu->satuan
                 : 'µg/Nm³',

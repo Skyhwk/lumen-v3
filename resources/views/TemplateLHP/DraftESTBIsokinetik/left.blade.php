@@ -51,8 +51,13 @@
                         {!! $akr !!}&nbsp;{{ htmlspecialchars($yy['parameter'] ?? '') }}
                     </td>
 
-                    {{-- hasil ukur --}}
-                    <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{!! $yy['hasil_uji'] ?? '' !!}
+                    {{-- hasil ukur / terukur + attr --}}
+                    @php
+                        $attr = $yy['attr'] ?? '';
+                        $hasilTerukur = $yy['hasil_uji'] ?? '';
+                        $hasilDisplay = trim($hasilTerukur . (!empty($attr) ? ' ' . $attr : ''));
+                    @endphp
+                    <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{!! $hasilDisplay !!}
                     </td>
 
                     {{-- hasil terkoreksi (hanya jika ada koreksi) --}}
@@ -62,7 +67,7 @@
                     @endif
 
                     <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">
-                        {{ htmlspecialchars($yy['baku_mutu'] && $yy['baku_mutu'] !== '-' ? $yy['baku_mutu'] . ' ' . htmlspecialchars($yy['attr'] ?? '') : '-') }}
+                        {{ htmlspecialchars(($yy['baku_mutu'] ?? '') !== '' ? $yy['baku_mutu'] : '-') }}
                     </td>
                     <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">
                         {{ htmlspecialchars($yy['satuan'] ?? '') }}</td>
