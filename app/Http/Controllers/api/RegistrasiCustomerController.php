@@ -56,7 +56,6 @@ class RegistrasiCustomerController extends Controller
                         $q->{$method}('user_id', $userIds);
                     }
                 })
-                ->where('is_self_registration', false)
                 ->orderByDesc('id')
                 ->get();
         }
