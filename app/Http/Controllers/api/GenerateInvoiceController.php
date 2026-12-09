@@ -1730,6 +1730,15 @@ class GenerateInvoiceController extends Controller
     public function clearFaktur(Request $request)
     {
         $inv = Invoice::where('no_invoice', $request->no_invoice)->first();
+        if (!$inv) {
+            return response()->json(['message' => 'Invoice tidak ditemukan'], 404);
+        }
+
+        if (!empty($inv->faktur_released_at)) {
+            return response()->json([
+                'message' => 'Faktur pajak sudah dirilis — tidak boleh dihapus. Gunakan koreksi di Release Faktur Pajak bila perlu.',
+            ], 422);
+        }
 
         $inv->file_faktur = null;
         $inv->faktur_pajak = null;
