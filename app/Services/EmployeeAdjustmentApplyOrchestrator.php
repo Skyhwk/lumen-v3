@@ -165,7 +165,7 @@ class EmployeeAdjustmentApplyOrchestrator
                 $this->applyEmployeeChanges($locked, $employee, $appliedBy, $source, $before);
 
                 $masterSalaryId = null;
-                if ($this->workflowResolver->recordHasSalaryAdjustment($locked)) {
+                if ($this->workflowResolver->shouldApplySalaryAdjustment($locked)) {
                     $masterSalaryId = $this->salaryApplyService->apply($locked, $appliedBy);
                     $locked->master_salary_id = $masterSalaryId;
 
