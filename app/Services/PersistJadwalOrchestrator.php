@@ -320,6 +320,17 @@ class PersistJadwalOrchestrator
         $snapSamplers = array_values(array_filter(array_map('trim', explode(',', (string) ($snapshot->sampler ?? '')))));
         sort($snapSamplers);
 
+        // Kendaraan / tebeng wajib ikut dicek — update plat saja sebelumnya selalu dianggap "tidak ada perubahan".
+        $payloadKendaraan = JadwalServices::normalizePlatKey(
+            is_array($payload->kendaraan ?? null)
+                ? ($payload->kendaraan[0] ?? '')
+                : ($payload->kendaraan ?? '')
+        );
+        $snapKendaraan = JadwalServices::normalizePlatKey($snapshot->kendaraan ?? '');
+
+        $payloadTebeng = (string) (JadwalServices::normalizeTebengDengan($payload->tebeng_dengan ?? null) ?? '');
+        $snapTebeng = (string) (JadwalServices::normalizeTebengDengan($snapshot->tebeng_dengan ?? null) ?? '');
+
         return $normDate($payload->tanggal ?? null) === $normDate($snapshot->tanggal ?? null)
             && $normTime($payload->jam_mulai ?? null) === $normTime($snapshot->jam_mulai ?? null)
             && $normTime($payload->jam_selesai ?? null) === $normTime($snapshot->jam_selesai ?? null)
@@ -331,6 +342,8 @@ class PersistJadwalOrchestrator
             && (string) ($payload->driver ?? '') === (string) ($snapshot->driver ?? '')
             && (int) ($payload->isokinetic ?? 0) === (int) ($snapshot->isokinetic ?? 0)
             && (int) ($payload->pendampingan_k3 ?? 0) === (int) ($snapshot->pendampingan_k3 ?? 0)
+            && $payloadKendaraan === $snapKendaraan
+            && $payloadTebeng === $snapTebeng
             && $payloadSamplerNames === $snapSamplers;
     }
 

@@ -317,6 +317,8 @@ class JadwalServices
                 'id_sampling', 'parsial', 'no_quotation', 'nama_perusahaan', 'isokinetic', 'pendampingan_k3', 
                 'tanggal', 'periode', 'jam_mulai', 'jam_selesai', 'kategori', 'durasi', 'status', 'warna', 
                 'note', 'urutan', 'driver', 'id_cabang', 'wilayah', 
+                DB::raw('MAX(kendaraan) as kendaraan'),
+                DB::raw('MAX(tebeng_dengan) as tebeng_dengan'),
                 DB::raw('group_concat(sampler) as sampler'), 
                 DB::raw('group_concat(id) as batch_id'), 
                 DB::raw('group_concat(userid) as batch_user')
