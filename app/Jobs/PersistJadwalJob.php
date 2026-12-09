@@ -65,6 +65,10 @@ class PersistJadwalJob extends Job
         Log::channel('sampling')->info('=== PersistJadwalJob START ===', $context);
 
         try {
+            // Temporary: perlebar window race saat uji dual-browser (insert/update).
+            Log::channel('sampling')->info('PersistJadwalJob: sleep(3) before persist transaction', $context);
+            sleep(3);
+
             $orchestrator = app(PersistJadwalOrchestrator::class);
             $result = $orchestrator->run($this->action, $this->payload);
 
