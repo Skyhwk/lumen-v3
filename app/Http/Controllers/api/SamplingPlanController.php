@@ -927,8 +927,14 @@ class SamplingPlanController extends Controller
                             "canceled_at" => Carbon::now()->format('Y-m-d H:i:s'),
                         ]);
                     $id_sampling = Jadwal::whereIn('id', $batchId)->get()->pluck('id_sampling')->toArray();
+                    // Kembalikan ke antrian request: status=0 + status_jadwal=cancel
+                    // (kalau status_jadwal tetap 'jadwal', PersistJadwal menolak penjadwalan ulang).
                     SamplingPlan::whereIn('id', array_unique($id_sampling))
-                        ->update(['status' => 0, 'is_approved' => 0]);
+                        ->update([
+                            'status' => 0,
+                            'is_approved' => 0,
+                            'status_jadwal' => 'cancel',
+                        ]);
                     $temptMessage = 'dan data sudah berada di req.sampling';
                 } else {
                     throw new \Exception('Terdapat Jadwal Parsial yg belum di hapus.!', 401);
@@ -954,12 +960,21 @@ class SamplingPlanController extends Controller
             $logData = [
                 'message' => $ex->getMessage(),
                 'line' => $ex->getLine(),
-                'status'  => $ex->getCode(),
-                'status'  => '401',
+                'file' => $ex->getFile(),
+                'status' => (int) ($ex->getCode() ?: 401),
             ];
             Log::channel('sampling')->error("=== cancelJadwal ===", $logData);
-            $templateMessage = "Error : " . $ex->getMessage() . "\nLine : " . $ex->getLine() . "\nFile : " . $ex->getFile() . "\n pada method cancelJadwal";
-            return response()->json($templateMessage, 401);
+
+            // Kirim {message} agar FE (formatApiError/handleError) bisa menampilkan notifikasi.
+            $status = (int) ($ex->getCode() ?: 401);
+            if ($status < 400 || $status > 599) {
+                $status = 401;
+            }
+
+            return response()->json([
+                'message' => $ex->getMessage() ?: 'Gagal cancel jadwal',
+                'status' => (string) $status,
+            ], $status);
         }
     }
 
