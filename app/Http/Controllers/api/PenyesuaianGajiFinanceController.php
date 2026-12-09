@@ -74,10 +74,9 @@ class PenyesuaianGajiFinanceController extends Controller
             return response()->json(['success' => false, 'message' => 'Permohonan tidak dapat disetujui pada status ini'], 400);
         }
 
-        $previousGaji = $record->hrd_final_adjustment_gaji_pokok ?? $record->adjustment_gaji_pokok;
-        $previousTunjangan = $record->hrd_final_adjustment_tunjangan ?? $record->adjustment_tunjangan;
-        $adjustmentGaji = $this->resolveIncomingAmount($request, 'adjustment_gaji_pokok', $previousGaji);
-        $adjustmentTunjangan = $this->resolveIncomingAmount($request, 'adjustment_tunjangan', $previousTunjangan);
+        // Nominal aktif adalah usulan yang sedang direview, termasuk setelah banding HRD.
+        $adjustmentGaji = $this->resolveIncomingAmount($request, 'adjustment_gaji_pokok', $record->adjustment_gaji_pokok);
+        $adjustmentTunjangan = $this->resolveIncomingAmount($request, 'adjustment_tunjangan', $record->adjustment_tunjangan);
 
         DB::connection('mysql')->beginTransaction();
         try {
@@ -221,10 +220,8 @@ class PenyesuaianGajiFinanceController extends Controller
 
             SalaryAdjustmentEvaluationService::ensureHrdFinalSnapshot($record);
 
-            $previousGaji = $record->hrd_final_adjustment_gaji_pokok ?? $record->adjustment_gaji_pokok;
-            $previousTunjangan = $record->hrd_final_adjustment_tunjangan ?? $record->adjustment_tunjangan;
-            $adjustmentGaji = $this->resolveIncomingAmount($request, 'adjustment_gaji_pokok', $previousGaji);
-            $adjustmentTunjangan = $this->resolveIncomingAmount($request, 'adjustment_tunjangan', $previousTunjangan);
+            $adjustmentGaji = $this->resolveIncomingAmount($request, 'adjustment_gaji_pokok', $record->adjustment_gaji_pokok);
+            $adjustmentTunjangan = $this->resolveIncomingAmount($request, 'adjustment_tunjangan', $record->adjustment_tunjangan);
             $financeNotes = trim((string) ($request->finance_final_adjustment_notes ?? ''));
 
             $currentGaji = (float) $record->current_gaji_pokok;
