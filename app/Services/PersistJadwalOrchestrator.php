@@ -135,23 +135,7 @@ class PersistJadwalOrchestrator
             ];
         }
 
-        // Inkonsistensi: request masih status=0 tapi sudah ada jadwal aktif (orphan/seed/partial).
-        // Karena request masih di antrian, izinkan penjadwalan ulang: nonaktifkan jadwal aktif lama dulu.
-        $existingActiveCount = Jadwal::where('id_sampling', $idSampling)
-            ->where('is_active', true)
-            ->count();
-        if ($existingActiveCount > 0) {
-            Jadwal::where('id_sampling', $idSampling)
-                ->where('is_active', true)
-                ->update(['is_active' => false]);
-            Log::channel('sampling')->warning('PersistJadwal: heal orphan active jadwal before add', [
-                'id_sampling' => $idSampling,
-                'no_quotation' => $data->no_quotation ?? null,
-                'deactivated' => $existingActiveCount,
-            ]);
-        }
-
-        $ok = JadwalServices::on('addJadwal', $data)->addJadwalSP();
+        $ok = JadwalServices::on('addJadwal', $data)->addJadwalSP(true);
         if (!$ok) {
             throw new Exception('Gagal menambah jadwal sampling.', 400);
         }

@@ -1234,7 +1234,7 @@ class JadwalServices
         }
     }
 
-    public function addJadwalSP()
+    public function addJadwalSP(bool $replaceActiveSchedules = false)
     { // add jadwal baru
         $dataAdd = $this->addJadwal;
        
@@ -1279,6 +1279,14 @@ class JadwalServices
         try {
             $tracking = app(SamplerTrackingService::class);
             $trackingBefore = $tracking->snapshotSchedules($dataAdd->no_quotation);
+
+            if ($replaceActiveSchedules) {
+                // Request yang masih di antrean bisa punya jadwal aktif dari penyimpanan sebelumnya.
+                Jadwal::where('id_sampling', $dataAdd->id_sampling)
+                    ->where('is_active', true)
+                    ->update(['is_active' => false]);
+            }
+
             /* 
              *step non aktif jadwal sebelumnya jika ada
              *berlaku jika no dokumen sampling plan sudah naik menjadi R
@@ -1598,12 +1606,13 @@ class JadwalServices
             $salesAtasan = GetAtasan::where('id', $sales)->get()->pluck('id');
             $message = "Jadwal No Quotation $dataAdd->no_quotation Sudah Melakukan Jadwal Parsial Di Tanggal " . implode(', ', $dataAdd->tanggal);
             DB::commit();
-            $this->syncSamplerTrackingChange($trackingBefore, $dataAdd->no_quotation, true);
-            return true;
-        } catch (Exception $ex) {
+        } catch (\Throwable $ex) {
             DB::rollback();
             throw new Exception($ex->getMessage() . ' Line: ' . $ex->getLine() . ' File: ' . $ex->getFile(), 401);
         }
+
+        $this->syncSamplerTrackingChange($trackingBefore, $dataAdd->no_quotation, true);
+        return true;
     }
 
     public function insertParsialKontrak()
