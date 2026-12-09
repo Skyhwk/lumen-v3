@@ -2,12 +2,13 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasWorksheetUdaraAnalysisCode;
 use App\Models\Concerns\SyncsWsFinalApproval;
-use Illuminate\Database\Eloquent\Model;
 use App\Models\Sector;
 
 class LingkunganHeader extends Sector
 {
+    use HasWorksheetUdaraAnalysisCode;
     use SyncsWsFinalApproval;
 
     protected $table = 'lingkungan_header';
