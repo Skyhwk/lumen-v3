@@ -151,10 +151,15 @@ class SalesDailyQSD
             ");
 
             DB::statement("
-                UPDATE daily_qsd dq
-                SET dq.tanggal_kelompok = dq.tanggal_pembayaran
-                WHERE dq.is_invoicing = 1
-            ");
+                    UPDATE daily_qsd
+                    SET tanggal_kelompok = STR_TO_DATE(
+                        TRIM(SUBSTRING_INDEX(tanggal_pembayaran, ',', 1)),
+                        '%Y-%m-%d'
+                    )
+                    WHERE is_invoicing = 1
+                      AND tanggal_pembayaran IS NOT NULL
+                      AND TRIM(SUBSTRING_INDEX(tanggal_pembayaran, ',', 1)) <> ''
+                ");
 
             DB::statement("
                 UPDATE daily_qsd dq
