@@ -29,7 +29,7 @@ use Yajra\Datatables\Datatables;
 class TicketSkK3Controller extends Controller
 {
     private const SALES_DEPARTMENT_ID = 9;
-    private const K3_DEPARTMENT_ID = 19;
+    private const K3_DEPARTMENT_ID = 22;
     private const IT_DEPARTMENT_ID = 7;
     private const SUPERADMIN_IDS = [1, 127, 152];
     /** User yang boleh lihat semua ticket (setara K3), meski bukan dept K3/IT. */
