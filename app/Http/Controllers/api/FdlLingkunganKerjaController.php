@@ -242,9 +242,24 @@ class FdlLingkunganKerjaController extends Controller
                                 ]
                             );
 
+                            // id header
                             $id_header = $header->id;
 
-                            // Simpan hasil & satuan ke WsValueUdara
+                            // Simpan ke WsValueLingkungan
+                            WsValueLingkungan::updateOrCreate(
+                                [
+                                    'lingkungan_header_id' => $id_header,
+                                    'no_sampel' => $data->no_sampel,
+                                ],
+                                [
+                                    'C17' => $hasil['hasil'],
+                                    'tanggal_terima' => $tanggalTerima,
+                                    'created_at' => Carbon::now()->format('Y-m-d H:i:s'),
+                                    'created_by' => $this->karyawan,
+                                ]
+                            );
+
+                            // Simpan ke WsValueUdara
                             WsValueUdara::updateOrCreate(
                                 [
                                     'id_lingkungan_header' => $id_header,
@@ -301,49 +316,69 @@ class FdlLingkunganKerjaController extends Controller
 
                             $id_header = $header->id;
 
-                            // Mapping parameter -> field WsValueUdara
+                            // Mapping parameter -> field
                             $map = [
                                 'suhu' => [
+                                    'lingkungan' => 'C11',
                                     'udara' => 'hasil12',
                                     'satuan' => '°C',
                                     'decimal' => 1
                                 ],
                                 'kelembaban' => [
+                                    'lingkungan' => 'C4',
                                     'udara' => 'hasil5',
                                     'satuan' => '%',
                                     'decimal' => 1
                                 ],
                                 'laju ventilasi' => [
+                                    'lingkungan' => 'C7',
                                     'udara' => 'hasil8',
                                     'satuan' => 'm/s',
                                     'decimal' => 1
                                 ],
                                 'kecepatan angin' => [
+                                    'lingkungan' => 'C7',
                                     'udara' => 'hasil8',
                                     'satuan' => 'm/s',
                                     'decimal' => 4
                                 ],
                             ];
 
+                            // Default
+                            $lingkunganUpdate = [];
                             $udaraUpdate = [];
 
+                            // Tentukan field berdasarkan parameter
                             foreach ($map as $key => $conf) {
                                 if (Str::contains($lowerParam, $key)) {
                                     $satuan = $conf['satuan'];
+
                                     $formatted = $rataRata !== null
                                         ? number_format($rataRata, $conf['decimal'], '.', '')
                                         : null;
+
+                                    $lingkunganUpdate[$conf['lingkungan']] = $formatted;
                                     $udaraUpdate[$conf['udara']] = $formatted;
+
                                     break;
                                 }
                             }
 
                             $udaraUpdate['satuan'] = $satuan;
 
-                            // Simpan hasil & satuan ke WsValueUdara
+                            // Save Lingkungan
+                            WsValueLingkungan::updateOrCreate(
+                                [
+                                    'lingkungan_header_id' => $header->id,
+                                    'no_sampel' => $data->no_sampel,
+                                ],
+                                $lingkunganUpdate
+                            );
+
+                            // Save Udara
                             WsValueUdara::updateOrCreate(
                                 [
-                                    'id_lingkungan_header' => $id_header,
+                                    'id_lingkungan_header' => $header->id,
                                     'no_sampel' => $data->no_sampel,
                                 ],
                                 $udaraUpdate
