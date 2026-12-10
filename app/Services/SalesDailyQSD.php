@@ -150,19 +150,22 @@ class SalesDailyQSD
                 SET d.tanggal_kelompok = LEAST(x.tgl_bayar, x.tgl_sampling)
             ");
 
-            printf("[SchaduleUpdateQsd] [%s] Updating qt invoicing\n", Carbon::now()->format('Y-m-d H:i:s'));
+            DB::statement("
+                    UPDATE daily_qsd
+                    SET tanggal_kelompok = STR_TO_DATE(
+                        TRIM(SUBSTRING_INDEX(tanggal_pembayaran, ',', 1)),
+                        '%Y-%m-%d'
+                    )
+                    WHERE is_invoicing = 1
+                      AND tanggal_pembayaran IS NOT NULL
+                      AND TRIM(SUBSTRING_INDEX(tanggal_pembayaran, ',', 1)) <> ''
+                ");
 
             DB::statement("
                 UPDATE daily_qsd dq
                 INNER JOIN order_header oh ON oh.no_order = dq.no_order
                 SET dq.tanggal_order = oh.tanggal_order
                 WHERE dq.tanggal_order IS NULL
-            ");
-
-            DB::update("
-                UPDATE daily_qsd dq
-                SET dq.tanggal_kelompok = dq.tanggal_pembayaran
-                WHERE dq.is_invoicing = 1
             ");
 
             printf("[SchaduleUpdateQsd] [%s] Updating daily_qsd completed", Carbon::now()->format('Y-m-d H:i:s'));
