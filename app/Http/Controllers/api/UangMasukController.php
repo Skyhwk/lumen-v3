@@ -265,9 +265,10 @@ class UangMasukController extends Controller
 
             DB::commit();
 
-            foreach ($lunasForNotify as $payload) {
-                $this->notifyPortalInvoiceLunas($payload);
-            }
+            // Notifikasi PPI sementara dinonaktifkan sampai isi pesan pembayaran siap.
+            // foreach ($lunasForNotify as $payload) {
+            //     $this->notifyPortalInvoiceLunas($payload);
+            // }
 
             return response()->json(['message' => 'Data has been processed successfully.'], 201);
         } catch (\Throwable $th) {

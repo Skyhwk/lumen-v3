@@ -2056,15 +2056,7 @@ class RenderInvoice
             $pdf->Output($filePath, \Mpdf\Output\Destination::FILE);
             return $fileName;
         } catch (\Exception $e) {
-            dd($e);
-            return response()->json(
-                [
-                    "message" => $e->getMessage(),
-                    "line" => $e->getLine(),
-                    "file" => $e->getFile(),
-                ],
-                401
-            );
+            throw $e;
         }
     }
 
@@ -2707,7 +2699,9 @@ class RenderInvoice
             @unlink($finalPath);
         }
 
-        rename($tempPath, $finalPath);
+        if (!rename($tempPath, $finalPath)) {
+            throw new \RuntimeException("Gagal menyimpan file invoice: {$invoiceFile}");
+        }
 
         return $invoiceFile;
     }
