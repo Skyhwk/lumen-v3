@@ -156,7 +156,6 @@ class FdlLingkunganHidupController extends Controller
                             $nilaiList = $details->pluck($column)->filter(fn($val) => $val !== null && $val !== '');
                             $rataRata = $nilaiList->count() > 0 ? round($nilaiList->avg(), $angkaKoma ? 2 : 1) : null;
 
-                            $satuan = null;
                             $lowerParam = strtolower($param);
 
                             // Simpan Header
@@ -177,41 +176,25 @@ class FdlLingkunganHidupController extends Controller
                                 ]
                             );
 
-                            // id header
                             $id_header = $header->id;
-
-                            $dataLingkungan = [];
                             $dataUdara = [];
 
                             if (Str::contains($lowerParam, 'suhu')) {
-                                $dataLingkungan['C11'] = $rataRata;
                                 $dataUdara['hasil12'] = $rataRata;
                                 $dataUdara['satuan'] = '°C';
                             }
 
                             if ($column === 'kelembapan' || Str::contains($lowerParam, 'kelembaban')) {
-                                $dataLingkungan['C4'] = $rataRata;
                                 $dataUdara['hasil5'] = $rataRata;
                                 $dataUdara['satuan'] = '%';
                             }
 
                             if (Str::contains($lowerParam, 'laju ventilasi')) {
-                                $dataLingkungan['C7'] = $rataRata;
                                 $dataUdara['hasil8'] = $rataRata;
                                 $dataUdara['satuan'] = 'm/s';
                             }
 
-
-                            // Simpan ke WsValueLingkungan
-                            WsValueLingkungan::updateOrCreate(
-                                [
-                                    'lingkungan_header_id' => $id_header,
-                                    'no_sampel' => $data->no_sampel,
-                                ],
-                                $dataLingkungan
-                            );
-
-                            // Simpan ke WsValueUdara
+                            // Simpan hasil & satuan ke WsValueUdara
                             WsValueUdara::updateOrCreate(
                                 [
                                     'id_lingkungan_header' => $id_header,
