@@ -383,7 +383,8 @@ class RenderInvoice
                         <th></th>
             ');
 
-            if ($dataHead->faktur_pajak != null && $dataHead->faktur_pajak != "") {
+            // Faktur pajak hanya untuk dokumen invoice final, bukan proforma.
+            if (!$asProforma && $dataHead->faktur_pajak != null && $dataHead->faktur_pajak != "") {
                 $pdf->writeHTML('
                         <th style="text-align:left;padding:5px;font-size:10px;"><b>Faktur Pajak: ' . $dataHead->faktur_pajak . '</b></th> 
                 ');
@@ -1776,9 +1777,9 @@ class RenderInvoice
                         <p style="font-size:10px;">- <b>Cash / Transfer : ' . $dataHead->rekening . ' atas nama PT Inti Surya Laboratorium Bank Central Asia (BCA) - Kota Tangerang - Cabang BSD Serpong</b></p>
                         <p style="font-size:10px">- Pembayaran baru dianggap sah apabila cek / giro telah dapat dicairkan</p>
                         <p style="font-size:10px">- Bukti Pembayaran agar dapat di e-mail ke : billing@intilab.com</p>
-                        <p style="font-size:10px">- Invoice asli ini berlaku juga sebagai kwitansi asli yang sah</p>
+                        <p style="font-size:10px">- ' . ($asProforma ? 'Proforma Invoice' : 'Invoice asli') . ' ini berlaku juga sebagai kwitansi asli yang sah</p>
                         ' . (($asProforma || $dataHead->nilai_tagihan < 4999999)
-                ? '<p style="font-size:10px">- Invoice ini diterbitkan secara elektronik dan berlaku sebagai dokumen sah tanpa memerlukan tanda tangan fisik</p>'
+                ? '<p style="font-size:10px">- ' . ($asProforma ? 'Proforma Invoice' : 'Invoice') . ' ini diterbitkan secara elektronik dan berlaku sebagai dokumen sah tanpa memerlukan tanda tangan fisik</p>'
                 : '') . '
                         ' . $spk . '
             ');
@@ -2228,7 +2229,7 @@ class RenderInvoice
                 <th></th>
                 ');
 
-            if ($dataHead->faktur_pajak != null && $dataHead->faktur_pajak != "") {
+            if (!$asProforma && $dataHead->faktur_pajak != null && $dataHead->faktur_pajak != "") {
                 $pdf->writeHTML('
                             <th style="text-align:left;padding:5px;font-size:10px;"><b>Faktur Pajak: ' . $dataHead->faktur_pajak . '</b></th> 
                             ');
@@ -2336,7 +2337,10 @@ class RenderInvoice
                         <p style="font-size:10px;">- <b>Cash / Transfer : ' . $dataHead->rekening . ' atas nama PT Inti Surya Laboratorium Bank Central Asia (BCA) - Kota Tangerang - Cabang BSD Serpong</b></p>
                         <p style="font-size:10px">- Pembayaran baru dianggap sah apabila cek / giro telah dapat dicairkan</p>
                         <p style="font-size:10px">- Bukti Pembayaran agar dapat di e-mail ke : billing@intilab.com</p>
-                        <p style="font-size:10px">- Invoice asli ini berlaku juga sebagai kwitansi asli yang sah</p>
+                        <p style="font-size:10px">- ' . ($asProforma ? 'Proforma Invoice' : 'Invoice asli') . ' ini berlaku juga sebagai kwitansi asli yang sah</p>
+                        ' . ($asProforma
+                ? '<p style="font-size:10px">- Proforma Invoice ini diterbitkan secara elektronik dan berlaku sebagai dokumen sah tanpa memerlukan tanda tangan fisik</p>'
+                : '') . '
                         ' . $spk . '
                 ');
 
