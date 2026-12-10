@@ -83,9 +83,15 @@ class TicketRLHPController extends Controller
     public function index(Request $request)
     {
         try {
-            $department = $request->attributes->get('user')->karyawan->id_department;
+            $karyawan = $request->attributes->get('user')->karyawan;
+            $department = $karyawan->id_department;
 
-            if (($department == 17 || $department == 7  || in_array($this->user_id, [13])) && ! in_array($this->user_id, [10, 15, 93, 123])) {
+            // Akses penuh: dept TC 22, dept 7, user 13.
+            // Pengecualian user [10, 15, 93, 123] tetap berlaku.
+            if (
+                ($department == 22 || $department == 7 || in_array($this->user_id, [13]))
+                && ! in_array($this->user_id, [10, 15, 93, 123])
+            ) {
                 $data = TicketRLHP::where('is_active', true)
                     ->whereNotIn('status', ['DONE', 'REJECT', 'VOID'])
                     ->orderByDesc('id');
@@ -550,7 +556,7 @@ class TicketRLHPController extends Controller
             $data->save();
 
             if ($this->karyawan == $data->created_by) {
-                $user_tc = MasterKaryawan::where('id_department', 17)
+                $user_tc = MasterKaryawan::where('id_department', 22)
                     ->whereNotIn('id', [10, 15, 93, 123])
                     ->where('is_active', true)
                     ->pluck('id')
@@ -597,7 +603,7 @@ class TicketRLHPController extends Controller
 
             $data->save();
 
-            $user_tc = MasterKaryawan::where('id_department', 17)
+            $user_tc = MasterKaryawan::where('id_department', 22)
                 ->whereNotIn('id', [10, 15, 93, 123])
                 ->where('is_active', true)
                 ->pluck('id')
@@ -778,7 +784,7 @@ class TicketRLHPController extends Controller
             DB::commit();
 
             if ($this->karyawan == $data->created_by) {
-                $user_tc = MasterKaryawan::where('id_department', 17)
+                $user_tc = MasterKaryawan::where('id_department', 22)
                     ->whereNotIn('id', [10, 15, 93, 123])
                     ->where('is_active', true)
                     ->pluck('id')
@@ -918,7 +924,7 @@ class TicketRLHPController extends Controller
 
             $data->save();
 
-            $user_tc = MasterKaryawan::where('id_department', 17)
+            $user_tc = MasterKaryawan::where('id_department', 22)
                 ->whereNotIn('id', [10, 15, 93, 123])
                 ->where('is_active', true)
                 ->pluck('id')
@@ -967,7 +973,7 @@ class TicketRLHPController extends Controller
 
             $message = 'Ticket R-LHP telah diapprove oleh ' . $this->karyawan . ' dan siap untuk diproses oleh tim Teknis';
 
-            $user_tc = MasterKaryawan::where('id_department', 17)
+            $user_tc = MasterKaryawan::where('id_department', 22)
                 ->whereNotIn('id', [10, 15, 93, 123])
                 ->where('is_active', true)
                 ->pluck('id')
