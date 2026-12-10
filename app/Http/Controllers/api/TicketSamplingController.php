@@ -17,77 +17,219 @@ use App\Services\GetBawahan;
 
 class TicketSamplingController extends Controller
 {
-    // public function index(Request $request)
-    // {
-    //     try {
-    //         $department = $request->attributes->get('user')->karyawan->id_department;
-    //         if (
-    //             (
-    //                 in_array($department, [14, 16]) && // APLING && Technical Assurance Supervisor
-    //                 !in_array($this->user_id, [10, 15, 93, 123])
-    //             ) ||
-    //             in_array($this->user_id, [39]) // ID BIMA
-    //         ) {
-    //             $data = TicketSampling::where('is_active', true)
-    //                 ->orderBy('id', 'desc');
-    //             return Datatables::of($data)
-    //                 ->addColumn('reff', function ($row) {
-    //                     $filePath = public_path('ticket_sampling/' . $row->filename);
-    //                     if (file_exists($filePath) && is_file($filePath)) {
-    //                         return file_get_contents($filePath);
-    //                     } else {
-    //                         return 'File not found';
-    //                     }
-    //                 })
-    //                 ->make(true);
-    //         } else {
+    /**
+     * Mapping akses Ticket Sampling setelah tim pindah ke Divisi Teknis (22).
+     *
+     * - FULL_ACCESS_DEPARTMENTS: lihat daftar penuh ticket aktif
+     * - HANDLER_DEPARTMENTS: aksi process/solve/pending/reject
+     * - EXCLUDED_USER_IDS: akun pengecualian (tidak ikut full access / notif handler)
+     * - FULL_ACCESS_USER_IDS: whitelist individu (Bima, Dedi, Suci, Puspa)
+     */
+    private const FULL_ACCESS_DEPARTMENTS = [14, 16, 22]; // legacy sampling/TA + TEKNIS
+    private const HANDLER_DEPARTMENTS = [14, 16, 22, 7];
+    private const EXCLUDED_USER_IDS = [10, 15, 93, 123];
+    private const FULL_ACCESS_USER_IDS = [39, 127, 13, 96];
 
-    //             $getBawahan = GetBawahan::where('id', $this->user_id)->get()->pluck('nama_lengkap')->toArray();
-    //             $data = TicketSampling::whereIn('request_by', $getBawahan)
-    //                 ->where('is_active', true)
-    //                 ->orderBy('id', 'desc');
+    /**
+     * @return array{department:int|null,is_full_access:bool,is_handler:bool,bawahan:array}
+     */
+    private function resolveAccessContext(Request $request): array
+    {
+        $karyawan = optional(optional($request->attributes->get('user'))->karyawan);
+        $department = $karyawan->id_department ?? null;
+        $userId = (int) $this->user_id;
 
-    //             return Datatables::of($data)
-    //                 ->addColumn('reff', function ($row) {
-    //                     $filePath = public_path('ticket_sampling/' . $row->filename);
-    //                     if (file_exists($filePath) && is_file($filePath)) {
-    //                         return file_get_contents($filePath);
-    //                     } else {
-    //                         return 'File not found';
-    //                     }
-    //                 })
-    //                 ->addColumn('can_approve', function ($row) use ($getBawahan) {
-    //                     // comment
-    //                     return in_array($row->created_by, $getBawahan) && $this->karyawan != $row->created_by;
-    //                 })
-    //                 ->make(true);
-    //         }
-    //     } catch (\Exception $e) {
-    //         return response()->json([
-    //             'data' => [],
-    //             'message' => $e->getMessage(),
-    //         ], 201);
-    //     }
-    // }
+        $isExcluded = in_array($userId, self::EXCLUDED_USER_IDS, true);
+        $isWhitelisted = in_array($userId, self::FULL_ACCESS_USER_IDS, true);
+
+        $isFullAccess = $isWhitelisted || (
+            $department !== null
+            && in_array((int) $department, self::FULL_ACCESS_DEPARTMENTS, true)
+            && !$isExcluded
+        );
+
+        $isHandler = $isWhitelisted || (
+            $department !== null
+            && in_array((int) $department, self::HANDLER_DEPARTMENTS, true)
+            && !$isExcluded
+        );
+
+        $bawahan = [];
+        if (!$isFullAccess) {
+            $bawahan = GetBawahan::where('id', $userId)
+                ->get()
+                ->pluck('nama_lengkap')
+                ->filter()
+                ->values()
+                ->toArray();
+        }
+
+        return [
+            'department' => $department !== null ? (int) $department : null,
+            'is_full_access' => $isFullAccess,
+            'is_handler' => $isHandler,
+            'bawahan' => $bawahan,
+        ];
+    }
+
+    /** Penerima notifikasi Add/Process ke tim handler Ticket Sampling. */
+    private function getHandlerRecipientIds(): array
+    {
+        return MasterKaryawan::query()
+            ->where('is_active', true)
+            ->where(function ($q) {
+                $q->where(function ($inner) {
+                    $inner->whereIn('id_department', self::FULL_ACCESS_DEPARTMENTS)
+                        ->whereNotIn('id', self::EXCLUDED_USER_IDS);
+                })->orWhereIn('id', self::FULL_ACCESS_USER_IDS);
+            })
+            ->pluck('id')
+            ->unique()
+            ->values()
+            ->toArray();
+    }
+
+    private function needsAtasanApproval($ticket): bool
+    {
+        return strtoupper((string) ($ticket->kategori ?? '')) === 'PERUBAHAN_DATA'
+            && empty($ticket->approved_by);
+    }
+
+    /**
+     * Guard aksi handler (process/pending/solve/reject) sesuai status + scope jabatan.
+     *
+     * @return array{ok:bool,status?:int,message?:string,ticket?:TicketSampling,access?:array}
+     */
+    private function authorizeHandlerAction(Request $request, string $action, $ticketId): array
+    {
+        $access = $this->resolveAccessContext($request);
+        if (!$access['is_handler']) {
+            return [
+                'ok' => false,
+                'status' => 403,
+                'message' => 'Hanya tim handler Ticket Sampling yang berwenang menjalankan aksi ini.',
+            ];
+        }
+
+        $ticket = TicketSampling::find($ticketId);
+        if (!$ticket || !(bool) $ticket->is_active) {
+            return [
+                'ok' => false,
+                'status' => 404,
+                'message' => 'Ticket Sampling tidak ditemukan.',
+            ];
+        }
+
+        $status = (string) $ticket->status;
+        $allowedByAction = [
+            'process' => ['PENDING', 'WAITING PROCESS', 'REOPEN'],
+            'pending' => ['WAITING PROCESS', 'REOPEN'],
+            'solve' => ['PROCESS'],
+            'reject' => ['WAITING PROCESS', 'PROCESS', 'PENDING', 'REOPEN'],
+        ];
+
+        if (!in_array($status, $allowedByAction[$action] ?? [], true)) {
+            return [
+                'ok' => false,
+                'status' => 422,
+                'message' => "Status ticket {$status} tidak memungkinkan aksi {$action}.",
+            ];
+        }
+
+        if (in_array($action, ['process', 'pending'], true) && $this->needsAtasanApproval($ticket)) {
+            return [
+                'ok' => false,
+                'status' => 422,
+                'message' => 'Ticket PERUBAHAN_DATA menunggu persetujuan atasan sebelum diproses.',
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'ticket' => $ticket,
+            'access' => $access,
+        ];
+    }
+
+    /**
+     * Guard approve atasan: hanya atasan langsung hierarki requester, bukan handler, bukan orang luar.
+     *
+     * @return array{ok:bool,status?:int,message?:string,ticket?:TicketSampling}
+     */
+    private function authorizeAtasanApprove(Request $request, $ticketId): array
+    {
+        $access = $this->resolveAccessContext($request);
+        if ($access['is_handler'] || $access['is_full_access']) {
+            return [
+                'ok' => false,
+                'status' => 403,
+                'message' => 'Approve PERUBAHAN_DATA hanya untuk atasan requester, bukan tim handler.',
+            ];
+        }
+
+        $ticket = TicketSampling::find($ticketId);
+        if (!$ticket || !(bool) $ticket->is_active) {
+            return [
+                'ok' => false,
+                'status' => 404,
+                'message' => 'Ticket Sampling tidak ditemukan.',
+            ];
+        }
+
+        if (strtoupper((string) ($ticket->kategori ?? '')) !== 'PERUBAHAN_DATA') {
+            return [
+                'ok' => false,
+                'status' => 422,
+                'message' => 'Hanya ticket PERUBAHAN_DATA yang memerlukan approve atasan.',
+            ];
+        }
+
+        if (!empty($ticket->approved_by)) {
+            return [
+                'ok' => false,
+                'status' => 422,
+                'message' => 'Ticket sudah disetujui sebelumnya.',
+            ];
+        }
+
+        if ((string) $ticket->status !== 'WAITING PROCESS') {
+            return [
+                'ok' => false,
+                'status' => 422,
+                'message' => 'Ticket hanya bisa diapprove saat status WAITING PROCESS.',
+            ];
+        }
+
+        $bawahan = $access['bawahan'];
+        if (
+            $this->karyawan === $ticket->created_by
+            || !in_array($ticket->created_by, $bawahan, true)
+        ) {
+            return [
+                'ok' => false,
+                'status' => 403,
+                'message' => 'Anda tidak berwenang menyetujui ticket ini (di luar cakupan bawahan).',
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'ticket' => $ticket,
+        ];
+    }
 
     public function index(Request $request)
     {
         try {
-            $department = $request->attributes->get('user')->karyawan->id_department;
-            
-            $isFullAccess = (
-                in_array($department, [14]) &&
-                !in_array($this->user_id, [10, 15, 93, 123])
-            ) || in_array($this->user_id, [39, 127, 13, 96]); // ID BIMA, ID Mas Dedi, ID Bu Suci, ID PUSPA
-
-            // Departemen yang handle ticket (SAMPLING & TECHNICAL ASSURANCE)
-            $isHandlerDept = in_array($department, [14, 16, 22, 7]); // ganti dengan ID aslinya
+            $access = $this->resolveAccessContext($request);
+            $isFullAccess = $access['is_full_access'];
+            $isHandlerDept = $access['is_handler'];
+            $bawahan = $access['bawahan'];
 
             if ($isFullAccess) {
                 $data = TicketSampling::where('is_active', true)->orderBy('id', 'desc');
             } else {
-                $getBawahan = GetBawahan::where('id', $this->user_id)->get()->pluck('nama_lengkap')->toArray();
-                $data = TicketSampling::whereIn('request_by', $getBawahan)
+                $data = TicketSampling::whereIn('request_by', $bawahan ?: ['__none__'])
                     ->where('is_active', true)
                     ->orderBy('id', 'desc');
             }
@@ -99,14 +241,43 @@ class TicketSamplingController extends Controller
                         ? file_get_contents($filePath)
                         : 'File not found';
                 })
-                ->addColumn('can_approve', function ($row) use ($isFullAccess, $isHandlerDept) {
-                    if ($isFullAccess || $isHandlerDept) return false;
-                    $getBawahan = GetBawahan::where('id', $this->user_id)->get()->pluck('nama_lengkap')->toArray();
-                    return in_array($row->created_by, $getBawahan) && $this->karyawan != $row->created_by;
+                ->addColumn('can_approve', function ($row) use ($isFullAccess, $isHandlerDept, $bawahan) {
+                    // Approve PERUBAHAN_DATA = jalur atasan requester, bukan handler tim Teknis.
+                    if ($isFullAccess || $isHandlerDept) {
+                        return false;
+                    }
+                    return in_array($row->created_by, $bawahan, true)
+                        && $this->karyawan != $row->created_by
+                        && $this->needsAtasanApproval($row);
                 })
-                ->addColumn('is_handler_dept', function ($row) use ($isHandlerDept) {
-                    // Flag untuk frontend, apakah user ini dari dept SAMPLING/TA
+                ->addColumn('is_handler_dept', function () use ($isHandlerDept) {
                     return $isHandlerDept;
+                })
+                ->addColumn('can_process', function ($row) use ($isHandlerDept) {
+                    if (!$isHandlerDept || $row->status === 'VOID') {
+                        return false;
+                    }
+                    if (!in_array($row->status, ['PENDING', 'WAITING PROCESS', 'REOPEN'], true)) {
+                        return false;
+                    }
+                    // PERUBAHAN_DATA harus disetujui atasan dulu.
+                    if ($this->needsAtasanApproval($row)) {
+                        return false;
+                    }
+                    return true;
+                })
+                ->addColumn('can_solve', function ($row) use ($isHandlerDept) {
+                    return $isHandlerDept
+                        && $row->status === 'PROCESS';
+                })
+                ->addColumn('can_pending', function ($row) use ($isHandlerDept) {
+                    return $isHandlerDept
+                        && in_array($row->status, ['WAITING PROCESS', 'REOPEN'], true)
+                        && !$this->needsAtasanApproval($row);
+                })
+                ->addColumn('can_reject', function ($row) use ($isHandlerDept) {
+                    return $isHandlerDept
+                        && !in_array($row->status, ['DONE', 'SOLVE', 'REJECT', 'VOID'], true);
                 })
                 ->make(true);
 
@@ -148,13 +319,7 @@ class TicketSamplingController extends Controller
             $data->save();
 
             if ($this->karyawan == $data->created_by) {
-                $user_programmer = MasterKaryawan::where('id_department', 7)
-                    ->whereNotIn('id', [10, 15, 93, 123])
-                    ->where('is_active', true)
-                    ->pluck('id')
-                    ->toArray();
-
-                Notification::whereIn('id', $user_programmer)
+                Notification::whereIn('id', $this->getHandlerRecipientIds())
                     ->title('Ticket Sampling Update')
                     ->message($message . ' Oleh ' . $this->karyawan)
                     ->url('/request/ticket-sampling')
@@ -224,14 +389,20 @@ class TicketSamplingController extends Controller
     // Done by Worker
     public function solve(Request $request)
     {
-        // dd($request->all());
         DB::beginTransaction();
         try {
-            $data = TicketSampling::find($request->id);
+            $auth = $this->authorizeHandlerAction($request, 'solve', $request->id);
+            if (!$auth['ok']) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $auth['message'],
+                ], $auth['status'] ?? 403);
+            }
+
+            $data = $auth['ticket'];
             $data->status = 'SOLVE';
             $data->solve_by = $this->karyawan;
             $data->solve_time = Carbon::now();
-            // $data->is_active = false;
             $message = 'Ticket Sampling dinyatakan selesai';
 
             $data->save();
@@ -259,15 +430,21 @@ class TicketSamplingController extends Controller
     // Reject by Worker
     public function reject(Request $request)
     {
-        // dd($request->all());
         DB::beginTransaction();
         try {
-            $data = TicketSampling::find($request->id);
+            $auth = $this->authorizeHandlerAction($request, 'reject', $request->id);
+            if (!$auth['ok']) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $auth['message'],
+                ], $auth['status'] ?? 403);
+            }
+
+            $data = $auth['ticket'];
             $data->status = 'REJECT';
             $data->rejected_by = $this->karyawan;
             $data->rejected_time = Carbon::now();
             $data->rejected_notes = $request->notes;
-            // $data->is_active = false;
             $message = 'Ticket Sampling telah di reject';
 
             $data->save();
@@ -284,6 +461,7 @@ class TicketSamplingController extends Controller
                 'message' => $message
             ], 200);
         } catch (\Throwable $th) {
+            DB::rollBack();
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal Proses reject Ticket Sampling: ' . $th->getMessage()
@@ -328,15 +506,21 @@ class TicketSamplingController extends Controller
     // Pending by Worker
     public function pending(Request $request)
     {
-        // dd($request->all());
         DB::beginTransaction();
         try {
-            $data = TicketSampling::find($request->id);
+            $auth = $this->authorizeHandlerAction($request, 'pending', $request->id);
+            if (!$auth['ok']) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $auth['message'],
+                ], $auth['status'] ?? 403);
+            }
+
+            $data = $auth['ticket'];
             $data->status = 'PENDING';
             $data->pending_by = $this->karyawan;
             $data->pending_time = Carbon::now();
             $data->pending_notes = $request->notes;
-            // $data->is_active = false;
             $message = 'Ticket Sampling telah di pending';
 
             $data->save();
@@ -353,6 +537,7 @@ class TicketSamplingController extends Controller
                 'message' => $message
             ], 200);
         } catch (\Throwable $th) {
+            DB::rollBack();
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal Proses pending Ticket Sampling: ' . $th->getMessage()
@@ -363,42 +548,34 @@ class TicketSamplingController extends Controller
     // Process by Worker
     public function process(Request $request)
     {
-        // dd($request->all());
         DB::beginTransaction();
         try {
-            $data = TicketSampling::find($request->id);
+            $auth = $this->authorizeHandlerAction($request, 'process', $request->id);
+            if (!$auth['ok']) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $auth['message'],
+                ], $auth['status'] ?? 403);
+            }
+
+            $data = $auth['ticket'];
             $data->status = 'PROCESS';
             $data->process_by = $this->karyawan;
             $data->process_time = Carbon::now();
-            // $data->is_active = false;
             $message = 'Ticket Sampling sedang di process';
 
             $data->save();
-
             DB::commit();
 
-            if ($this->karyawan == $data->created_by) {
-                // $user_programmer = MasterKaryawan::whereIn('id_department', [14, 16])
-                //     ->whereNotIn('id', [10, 15, 93, 123])
-                //     ->where('is_active', true)
-                //     ->pluck('id')
-                //     ->toArray();
-                $user_programmer = MasterKaryawan::where(function ($query) {
-                    $query->whereIn('id_department', [14, 16])
-                        ->whereNotIn('id', [10, 15, 93, 123]);
-                })
-                ->orWhere('id', 39)
-                ->where('is_active', true)
-                ->pluck('id')
-                ->toArray();
+            // Notif Process: requester selalu diinformasikan; jika self-process, tim handler ikut dapat notif.
+            Notification::where('nama_lengkap', $data->created_by)
+                ->title('Ticket Sampling Update')
+                ->message($message . ' Oleh ' . $this->karyawan)
+                ->url('/request/ticket-sampling')
+                ->send();
 
-                Notification::whereIn('id', $user_programmer)
-                    ->title('Ticket Sampling Update')
-                    ->message($message . ' Oleh ' . $this->karyawan)
-                    ->url('/request/ticket-sampling')
-                    ->send();
-            } else {
-                Notification::where('nama_lengkap', $data->created_by)
+            if ($this->karyawan == $data->created_by) {
+                Notification::whereIn('id', $this->getHandlerRecipientIds())
                     ->title('Ticket Sampling Update')
                     ->message($message . ' Oleh ' . $this->karyawan)
                     ->url('/request/ticket-sampling')
@@ -410,6 +587,7 @@ class TicketSamplingController extends Controller
                 'message' => $message
             ], 200);
         } catch (\Throwable $th) {
+            DB::rollBack();
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal Proses process Ticket Sampling: ' . $th->getMessage(),
@@ -516,35 +694,35 @@ class TicketSamplingController extends Controller
 
             $data->save();
 
-            // $user_Sampling = MasterKaryawan::where('id_department', 14)
-            //     ->whereNotIn('id', [10, 15, 93, 123])
-            //     ->where('is_active', true)
-            //     ->pluck('id')
-            //     ->toArray();
+            $kategoriLabel = str_replace('_', ' ', (string) ($data->kategori ?? ''));
+            $isPerubahanData = strtoupper((string) ($data->kategori ?? '')) === 'PERUBAHAN_DATA';
+            $waitingAtasan = $isPerubahanData && empty($data->approved_by);
 
-            $user_Sampling = MasterKaryawan::where(function ($query) {
-                $query->whereIn('id_department', [14, 16])
-                    ->whereNotIn('id', [10, 15, 93, 123]);
-            })
-            ->orWhere('id', 39)
-            ->where('is_active', true)
-            ->pluck('id')
-            ->toArray();
-
-            Notification::whereIn('id', $user_Sampling)
+            // Notif ke tim handler (TEKNIS/legacy). Untuk PERUBAHAN_DATA yang masih menunggu atasan,
+            // handler tetap diinformasikan tapi belum boleh process.
+            Notification::whereIn('id', $this->getHandlerRecipientIds())
                 ->title('Ticket Sampling !')
-                ->message($message . ' Oleh ' . $this->karyawan . ' Tingkat Masalah ' . str_replace('_', ' ', $data->kategori))
+                ->message(
+                    $message . ' Oleh ' . $this->karyawan
+                    . ' Tingkat Masalah ' . $kategoriLabel
+                    . ($waitingAtasan ? ' (menunggu approve atasan)' : '')
+                )
                 ->url('/request/ticket-sampling')
                 ->send();
 
-            $getAtasan = GetAtasan::where('nama_lengkap', $this->karyawan)->get()->pluck('id');
-
-            $isPerubahanData = $data->kategori == 'PERUBAHAN_DATA';
-            Notification::whereIn('id', $getAtasan)
-                ->title('Ticket Sampling !')
-                ->message($message . ' Oleh ' . $this->karyawan . ' Tingkat Masalah ' . str_replace('_', ' ', $data->category) . ($isPerubahanData ? ' Yang Harus Disetujui Oleh Atasan' : ''))
-                ->url('/request/ticket-sampling')
-                ->send();
+            // Jalur persetujuan atasan khusus PERUBAHAN_DATA.
+            if ($waitingAtasan) {
+                $getAtasan = GetAtasan::where('nama_lengkap', $this->karyawan)->get()->pluck('id');
+                Notification::whereIn('id', $getAtasan)
+                    ->title('Ticket Sampling Menunggu Approve Atasan')
+                    ->message(
+                        $message . ' Oleh ' . $this->karyawan
+                        . ' Tingkat Masalah ' . $kategoriLabel
+                        . ' Yang Harus Disetujui Oleh Atasan'
+                    )
+                    ->url('/request/ticket-sampling')
+                    ->send();
+            }
 
             DB::commit();
             return response()->json([
@@ -553,7 +731,6 @@ class TicketSamplingController extends Controller
             ], 200);
         } catch (\Exception $e) {
             DB::rollback();
-            dd($e);
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal Proses Ticket Sampling: ' . $e->getMessage()
@@ -563,18 +740,25 @@ class TicketSamplingController extends Controller
 
     public function approveTicket(Request $request)
     {
-        // dd($request->all());
         DB::beginTransaction();
         try {
-            $data = TicketSampling::find($request->id);
+            $auth = $this->authorizeAtasanApprove($request, $request->id);
+            if (!$auth['ok']) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $auth['message'],
+                ], $auth['status'] ?? 403);
+            }
+
+            $data = $auth['ticket'];
             $data->approved_by = $this->karyawan;
             $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
-
             $data->save();
 
-            $message = 'Ticket Sampling telah diapprove oleh ' . $this->karyawan .' dan siap untuk diproses oleh tim Admin Sampling';
+            $message = 'Ticket Sampling telah diapprove oleh ' . $this->karyawan
+                . ' dan siap untuk diproses oleh tim Teknis';
 
-            Notification::whereIn('nama_lengkap', $data->solve_by)
+            Notification::whereIn('id', $this->getHandlerRecipientIds())
                 ->title('Ticket Sampling Siap Diproses!')
                 ->message($message)
                 ->url('/request/ticket-sampling')
