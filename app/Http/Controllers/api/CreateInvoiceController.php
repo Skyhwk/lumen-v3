@@ -95,6 +95,61 @@ class CreateInvoiceController extends Controller
         }
     }
 
+    /**
+     * Render ulang PDF proforma (+ QR document) lalu kembalikan path untuk download FE.
+     */
+    public function downloadProforma(Request $request)
+    {
+        try {
+            $noInvoice = trim((string) $request->input('no_invoice', ''));
+            if ($noInvoice === '') {
+                return response()->json(['message' => 'No. Invoice wajib diisi'], 422);
+            }
+
+            $invoice = Invoice::where('no_invoice', $noInvoice)
+                ->where('is_active', true)
+                ->first();
+            if (!$invoice) {
+                return response()->json(['message' => 'Invoice tidak ditemukan'], 404);
+            }
+
+            $noProforma = trim((string) ($invoice->no_proforma_invoice ?? ''));
+            if ($noProforma === '') {
+                return response()->json([
+                    'message' => 'Invoice ini tidak memiliki nomor proforma',
+                ], 422);
+            }
+
+            (new RenderInvoice())->renderInvoice($noInvoice, false, false, true);
+
+            $invoice->refresh();
+            $filename = $invoice->filename_proforma;
+            if (empty($filename)) {
+                return response()->json(['message' => 'Gagal membuat file proforma'], 500);
+            }
+
+            $relativePath = 'invoice-proforma/' . $filename;
+            $absolutePath = public_path($relativePath);
+            if (!is_file($absolutePath)) {
+                return response()->json(['message' => 'File proforma tidak ditemukan di server'], 404);
+            }
+
+            return response()->json([
+                'message' => 'ok',
+                'filename' => $filename,
+                'folder' => 'invoice-proforma',
+                'no_document' => $noProforma,
+                'no_invoice' => $invoice->no_invoice,
+                'no_proforma_invoice' => $noProforma,
+                'download_name' => $filename,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'message' => $th->getMessage() ?: 'Gagal download proforma',
+            ], 500);
+        }
+    }
+
     public function index(Request $request)
     {
         try {
