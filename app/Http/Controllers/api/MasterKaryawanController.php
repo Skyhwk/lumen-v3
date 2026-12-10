@@ -68,63 +68,69 @@ class MasterKaryawanController extends Controller
         }
 
         return Datatables::of($data)
-        ->addColumn('count', function ($row) {
-            return $row->count();
-        })
-        ->addColumn('personal', function ($row) {
-            $shioElemen = ShioElemenHelper::resolve($row->tanggal_lahir, $row->shio, $row->elemen);
-            return [
-                'nama_lengkap' => $row->nama_lengkap,
-                'birth_place' => $row->tempat_lahir,
-                'shio' => $shioElemen['shio'],
-                'gender' => $row->jenis_kelamin,
-                'marital_status' => $row->status_pernikahan,
-                'marital_date' => $row->tgl_nikah,
-                'marital_place' => $row->tempat_nikah,
-                'nik_ktp' => $row->nik_ktp,
-                'date_birth' => $row->tanggal_lahir,
-                'elemen' => $shioElemen['elemen'],
-                'nationality' => $row->kebangsaan,
-                'religion' => MasterKaryawanAgamaHelper::normalize($row->agama),
-                'salutation' => $row->nama_panggilan,
-                'image' => $row->image,
-                'id' => $row->id
-            ];
-        })->addColumn('contact', function ($row) {
-            return [
-                'address' => $row->alamat,
-                'country' => $row->negara,
-                'city' => $row->kota,
-                'phone' => $row->no_telpon,
-                'company_phone' => $row->no_telpon_perusahaan,
-                'province' => $row->provinsi,
-                'postal_code' => $row->kode_pos
-            ];
-        })->addColumn('employee', function ($row) {
-            return [
-                'nik' => $row->nik_karyawan,
-                'estatus' => $row->status_karyawan,
-                'sdate' => $row->tgl_mulai_kerja,
-                'ecdate' => $row->tgl_berakhir_kontrak,
-                'departement' => $row->id_department,
-                'grade' => $row->grade,
-                'position' => $row->id_jabatan,
-                'ppdate' => $row->tgl_pra_pensiun,
-                'ccenter' => $row->cost_center,
-                'email' => $row->email,
-                'email_pribadi' => $row->email_pribadi,
-                'branch' => $row->id_cabang,
-                'gradec' => $row->kategori_grade,
-                'jstatus' => $row->status_pekerjaan,
-                'dsupervisor' => json_decode($row->atasan_langsung),
-                'pdate' => $row->tgl_pensiun
-            ];
-        })->addColumn('access', function ($row) {
-            return [
-                'username' => ($row->user != null ? $row->user->username : ''),
-                'priv_branch' => json_decode($row->privilage_cabang)
-            ];
-        })
+            ->addColumn('count', function ($row) {
+                return $row->count();
+            })
+            ->addColumn('personal', function ($row) {
+                $shioElemen = ShioElemenHelper::resolve($row->tanggal_lahir, $row->shio, $row->elemen);
+                return [
+                    'nama_lengkap' => $row->nama_lengkap,
+                    'birth_place' => $row->tempat_lahir,
+                    'shio' => $shioElemen['shio'],
+                    'gender' => $row->jenis_kelamin,
+                    'marital_status' => $row->status_pernikahan,
+                    'marital_date' => $row->tgl_nikah,
+                    'marital_place' => $row->tempat_nikah,
+                    'nik_ktp' => $row->nik_ktp,
+                    'nik_kk' => $row->nik_kk,
+                    'no_npwp' => $row->no_npwp,
+                    'date_birth' => $row->tanggal_lahir,
+                    'elemen' => $shioElemen['elemen'],
+                    'nationality' => $row->kebangsaan,
+                    'religion' => MasterKaryawanAgamaHelper::normalize($row->agama),
+                    'salutation' => $row->nama_panggilan,
+                    'image' => $row->image,
+                    'id' => $row->id
+                ];
+            })->addColumn('contact', function ($row) {
+                return [
+                    'address' => $row->alamat,
+                    'country' => $row->negara,
+                    'city' => $row->kota,
+                    'phone' => $row->no_telpon,
+                    'company_phone' => $row->no_telpon_perusahaan,
+                    'province' => $row->provinsi,
+                    'postal_code' => $row->kode_pos,
+                    'ktp_address' => $row->alamat_ktp,
+                    'ktp_city' => $row->kota_ktp,
+                    'ktp_province' => $row->provinsi_ktp,
+                    'ktp_postal_code' => $row->kode_pos_ktp,
+                ];
+            })->addColumn('employee', function ($row) {
+                return [
+                    'nik' => $row->nik_karyawan,
+                    'estatus' => $row->status_karyawan,
+                    'sdate' => $row->tgl_mulai_kerja,
+                    'ecdate' => $row->tgl_berakhir_kontrak,
+                    'departement' => $row->id_department,
+                    'grade' => $row->grade,
+                    'position' => $row->id_jabatan,
+                    'ppdate' => $row->tgl_pra_pensiun,
+                    'ccenter' => $row->cost_center,
+                    'email' => $row->email,
+                    'email_pribadi' => $row->email_pribadi,
+                    'branch' => $row->id_cabang,
+                    'gradec' => $row->kategori_grade,
+                    'jstatus' => $row->status_pekerjaan,
+                    'dsupervisor' => json_decode($row->atasan_langsung),
+                    'pdate' => $row->tgl_pensiun
+                ];
+            })->addColumn('access', function ($row) {
+                return [
+                    'username' => ($row->user != null ? $row->user->username : ''),
+                    'priv_branch' => json_decode($row->privilage_cabang)
+                ];
+            })
             ->addColumn('pendidikan', function ($row) {
                 return $this->mapEducationRows($row);
             })
@@ -505,6 +511,8 @@ class MasterKaryawanController extends Controller
                     'nama_lengkap' => $request->personal['nama_lengkap'],
                     'nama_panggilan' => $request->personal['salutation'],
                     'nik_ktp' => $request->personal['nik_ktp'],
+                    'nik_kk' => $request->personal['nik_kk'] ?? null,
+                    'no_npwp' => $request->personal['no_npwp'] ?? null,
                     'kebangsaan' => $request->personal['nationality'],
                     'tempat_lahir' => $request->personal['birth_place'],
                     'tanggal_lahir' => $request->personal['date_birth'],
@@ -647,6 +655,8 @@ class MasterKaryawanController extends Controller
                     'nama_lengkap' => $request->personal['nama_lengkap'],
                     'nama_panggilan' => $request->personal['salutation'],
                     'nik_ktp' => $request->personal['nik_ktp'],
+                    'nik_kk' => $request->personal['nik_kk'] ?? null,
+                    'no_npwp' => $request->personal['no_npwp'] ?? null,
                     'kebangsaan' => $request->personal['nationality'],
                     'tempat_lahir' => $request->personal['birth_place'],
                     'tanggal_lahir' => $request->personal['date_birth'],
@@ -842,13 +852,13 @@ class MasterKaryawanController extends Controller
             $karyawan->save();
 
             PayrollRecordSyncService::deactivateForKaryawan($karyawan, $this->karyawan);
-            
+
             $user = User::where('id', $karyawan->user_id)->first();
             if ($user) {
                 $user->updated_by = $this->karyawan;
                 $user->updated_at = Carbon::now()->format('Y-m-d H:i:s');
                 $user->is_active = false;
-                
+
                 $user->save();
             }
 
@@ -1015,7 +1025,7 @@ class MasterKaryawanController extends Controller
         }
 
         return collect($decoded)
-            ->filter(fn ($item) => is_array($item))
+            ->filter(fn($item) => is_array($item))
             ->map(function ($item) {
                 return [
                     'id' => $item['id'] ?? null,
@@ -1076,6 +1086,10 @@ class MasterKaryawanController extends Controller
         $dataKaryawan['kota'] = $contact['city'] ?? null;
         $dataKaryawan['no_telpon'] = $contact['phone'] ?? null;
         $dataKaryawan['kode_pos'] = $contact['postal_code'] ?? null;
+        $dataKaryawan['kode_pos_ktp'] = $contact['ktp_postal_code'] ?? null;
+        $dataKaryawan['provinsi_ktp'] = $contact['ktp_province'] ?? null;
+        $dataKaryawan['kota_ktp'] = $contact['ktp_city'] ?? null;
+        $dataKaryawan['alamat_ktp'] = $contact['ktp_address'] ?? null;
 
         if (Schema::hasColumn('master_karyawan', 'no_telpon_perusahaan')) {
             $dataKaryawan['no_telpon_perusahaan'] = MasterKaryawanCompanyPhoneHelper::resolve($contact, $positionId);
