@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasWorksheetAirAnalysisCode;
 use App\Models\Concerns\SyncsWsFinalApproval;
 use Illuminate\Database\Eloquent\Model;
 use App\Models\Sector;
@@ -9,6 +10,7 @@ use App\Models\Concerns\SyncsWsValueAirFromChild;
 
 class Colorimetri extends Sector
 {
+    use HasWorksheetAirAnalysisCode;
     use SyncsWsFinalApproval;
 
     use SyncsWsValueAirFromChild;

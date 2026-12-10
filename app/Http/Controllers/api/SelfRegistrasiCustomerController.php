@@ -17,11 +17,13 @@ class SelfRegistrasiCustomerController extends Controller
 
         $rows = DB::table('self_registration_customer as r')
             ->leftJoin($portalDb . '.users as u', 'u.id', '=', 'r.user_id')
+            ->where('is_self_registration', true)
             ->orderByDesc('r.id')
             ->get([
                 'r.id',
                 'r.email',
                 'r.user_id',
+                'r.is_self_registration',
                 'r.id_pelanggan',
                 'r.nomor_dokumen',
                 'r.dokumen_hash',
@@ -47,6 +49,9 @@ class SelfRegistrasiCustomerController extends Controller
             $ids = $this->decodeIds($row->id_pelanggan ?: $row->user_id_pelanggan);
             $row->id_pelanggan = json_encode($ids);
             $row->nama_lengkap = $row->nama_lengkap ?: '';
+            $row->is_self_registration = $row->is_self_registration === null
+                ? null
+                : (bool) $row->is_self_registration;
             $row->has_pdf = !empty($row->pdf_path);
             $row->pelanggan = collect($ids)
                 ->map(fn ($id) => $pelanggan[$id] ?? null)
@@ -150,6 +155,7 @@ class SelfRegistrasiCustomerController extends Controller
 
         $dupUser = DB::table($portalDb . '.users')
             ->where('email', $email)
+            ->where('is_active', 1)
             ->when($row->user_id, function ($q) use ($row) {
                 $q->where('id', '!=', $row->user_id);
             })

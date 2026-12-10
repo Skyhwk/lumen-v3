@@ -489,7 +489,11 @@ class DraftUlkSinarUvController extends Controller
 
 
                 foreach ($models as $model) {
-                    $data = $model::with('ws_udara', 'master_parameter')
+                    $data = $model::with([
+                        'ws_udara',
+                        'master_parameter',
+                        'order_detail' => fn ($query) => $query->where('is_active', true),
+                    ])
                         ->whereIn('no_sampel', $order_sampel)
                         ->where('is_approved', 1)
                         ->where('is_active', true)
@@ -570,8 +574,8 @@ class DraftUlkSinarUvController extends Controller
             $betis = $getHasilUji(3, $parameterId, $betis);
         }
 
-        $keterangan = '';
-        if ($lapangan) {
+        $keterangan = trim((string) ($val->order_detail->keterangan_1 ?? ''));
+        if ($keterangan === '' && $lapangan) {
             if ($lapangan->keterangan_2 === '-') {
                 $keterangan = $lapangan->keterangan ?? '';
             } else {

@@ -480,7 +480,12 @@ class DraftUdaraKebisinganController extends Controller
                 ->pluck('no_sampel');
 
             // Ambil data KebisinganHeader + relasinya
-            $kebisinganData = KebisinganHeader::with('ws_udara', 'data_lapangan', 'data_lapangan_personal')
+            $relations = ['ws_udara', 'data_lapangan', 'data_lapangan_personal'];
+            if (!$cekLhp) {
+                $relations['orderDetail'] = fn ($query) => $query->where('is_active', true);
+            }
+
+            $kebisinganData = KebisinganHeader::with($relations)
                 ->whereIn('no_sampel', $orders)
                 ->where('is_approved', 1)
                 ->where('is_active', 1)
@@ -500,11 +505,21 @@ class DraftUdaraKebisinganController extends Controller
                     return $value;
                 };
 
-                $tanggal_sampling = OrderDetail::where('no_sampel', $val->no_sampel)->where('is_active', 1)->first()->tanggal_sampling;
+                $keteranganOrder = '';
+                if ($val->relationLoaded('orderDetail')) {
+                    $orderDetail = $val->orderDetail;
+                    $keteranganOrder = trim((string) ($orderDetail->keterangan_1 ?? ''));
+                    $tanggal_sampling = $orderDetail->tanggal_sampling ?? null;
+                } else {
+                    $tanggal_sampling = OrderDetail::where('no_sampel', $val->no_sampel)->where('is_active', 1)->first()->tanggal_sampling;
+                }
+
                 return [
-                    'lokasi_keterangan' => $lokasiKeterangan($val->data_lapangan->informasi_tambahan)
-                        ?? $lokasiKeterangan($val->data_lapangan->keterangan)
-                        ?? $lokasiKeterangan($val->data_lapangan_personal->keterangan),
+                    'lokasi_keterangan' => $keteranganOrder !== ''
+                        ? $keteranganOrder
+                        : ($lokasiKeterangan($val->data_lapangan->informasi_tambahan ?? null)
+                            ?? $lokasiKeterangan($val->data_lapangan->keterangan ?? null)
+                            ?? $lokasiKeterangan($val->data_lapangan_personal->keterangan ?? null)),
                     'paparan'          => $val->data_lapangan->jam_pemaparan
                         ?? $val->data_lapangan_personal->waktu_pengukuran
                         ?? null,

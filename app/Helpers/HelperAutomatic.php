@@ -6,6 +6,7 @@ use App\Models\DebuPersonalHeader;
 use App\Models\DustFallHeader;
 use App\Models\EmisiCerobongHeader;
 use App\Models\Gravimetri;
+use App\Models\MicrobioHeader;
 use App\Models\LingkunganHeader;
 use App\Models\Titrimetri;
 
@@ -48,6 +49,10 @@ class HelperAutomatic
                 ],
                 'dust_fall'     => [
                     'model'          => DustFallHeader::class,
+                    'approved_field' => 'is_approved',
+                ],
+                'mikrobiologi' => [
+                    'model'          => MicrobioHeader::class,
                     'approved_field' => 'is_approved',
                 ],
             ],

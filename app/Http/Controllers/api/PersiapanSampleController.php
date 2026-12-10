@@ -32,6 +32,7 @@ use App\Models\{
 use App\Http\Controllers\api\RekapSampelController;
 use App\Services\SyncPersiapanService;
 use App\Services\SamplerTrackingService;
+use App\Services\JadwalServices;
 
 class PersiapanSampleController extends Controller
 {
@@ -1464,9 +1465,12 @@ class PersiapanSampleController extends Controller
 
     public function save(Request $request)
     {
-        DB::beginTransaction();
-
         try {
+            // Validasi dulu sebelum transaksi tulis — cegah simpan jika titik terjadwal ganda.
+            $this->assertNoDuplicateTitikAcrossDates($request);
+
+            DB::beginTransaction();
+
             $psh = $this->saveHeader($request);
             
             $this->saveDetail($request, $psh);
@@ -1486,14 +1490,128 @@ class PersiapanSampleController extends Controller
 
             return response()->json(['message' => 'Saved successfully','status' => true], 200);
         } catch (\Throwable $th) {
-            DB::rollBack();
+            if (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
+
+            $code = (int) $th->getCode();
+            if ($code === 422) {
+                return response()->json([
+                    'message' => $th->getMessage(),
+                    'status' => false,
+                ], 422);
+            }
+
             return response()->json([
                 'message' => 'Failed to save data',
                 'error' => $th->getMessage(),
-                'line' =>$th->getLine(),
-                'file' =>$th->getFIle()
+                'line' => $th->getLine(),
+                'file' => $th->getFile(),
             ], 500);
         }
+    }
+
+    /**
+     * Tolak simpan jika satu titik (label utuh, mis. "Kebisingan - 001")
+     * muncul di lebih dari satu tanggal pada jadwal aktif order terkait.
+     *
+     * @throws Exception
+     */
+    private function assertNoDuplicateTitikAcrossDates(Request $request): void
+    {
+        $noQuotation = trim((string) ($request->no_quotation ?? ''));
+        if ($noQuotation === '') {
+            return;
+        }
+
+        $query = Jadwal::where('no_quotation', $noQuotation)
+            ->where('is_active', true);
+
+        $periode = JadwalServices::normalizePeriodeFilter($request->periode ?? null);
+        if ($periode !== null) {
+            $query->where('periode', $periode);
+        }
+
+        $rows = $query->get(['tanggal', 'kategori']);
+        if ($rows->isEmpty()) {
+            return;
+        }
+
+        /** @var array<string, array<string, true>> $titikDates */
+        $titikDates = [];
+        foreach ($rows as $row) {
+            try {
+                $tanggal = Carbon::parse($row->tanggal)->format('Y-m-d');
+            } catch (\Throwable $e) {
+                continue;
+            }
+
+            foreach (JadwalServices::normalizeKategoriList($row->kategori) as $titik) {
+                if (!isset($titikDates[$titik])) {
+                    $titikDates[$titik] = [];
+                }
+                $titikDates[$titik][$tanggal] = true;
+            }
+        }
+
+        $conflicts = [];
+        foreach ($titikDates as $titik => $dateMap) {
+            $dates = array_keys($dateMap);
+            if (count($dates) < 2) {
+                continue;
+            }
+            sort($dates);
+            $conflicts[] = [
+                'titik' => $titik,
+                'dates' => $dates,
+            ];
+        }
+
+        if ($conflicts === []) {
+            return;
+        }
+
+        // Utamakan pesan 1 konflik (sesuai contoh notice); sebutkan sisa jika ada.
+        $first = $conflicts[0];
+        $message = 'Persiapan Sampel tidak dapat disimpan karena titik '
+            . $first['titik']
+            . ' terjadwal pada '
+            . $this->formatTanggalListId($first['dates'])
+            . '. Jadwal sampling harus diperbarui. Silakan hubungi admin jadwal.';
+
+        $extra = count($conflicts) - 1;
+        if ($extra > 0) {
+            $message .= ' Terdapat ' . $extra . ' titik lain yang juga terjadwal ganda.';
+        }
+
+        throw new Exception($message, 422);
+    }
+
+    /**
+     * @param string[] $dates Y-m-d
+     */
+    private function formatTanggalListId(array $dates): string
+    {
+        $dates = array_values(array_unique($dates));
+        sort($dates);
+
+        $labels = array_map(static function ($d) {
+            return Carbon::parse($d)->translatedFormat('j F Y');
+        }, $dates);
+
+        $count = count($labels);
+        if ($count === 0) {
+            return '';
+        }
+        if ($count === 1) {
+            return $labels[0];
+        }
+        if ($count === 2) {
+            return $labels[0] . ' dan ' . $labels[1];
+        }
+
+        $last = array_pop($labels);
+        return implode(', ', $labels) . ', dan ' . $last;
     }
 
 

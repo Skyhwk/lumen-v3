@@ -554,6 +554,7 @@ class DraftEmisiSumberBergerakController extends Controller
 
             // Hindari duplikat: kecualikan no_sampel yang sudah ada di $data_entry
             $existing_sampel = array_column($data_entry, 'no_sampel');
+            $isNewDraft = $cek_lhp->isEmpty();
 
             $lapangan = DataLapanganEmisiKendaraan::with('emisiOrder.kendaraan', 'detail')
                 ->whereIn('no_sampel', $no_sampel)
@@ -591,9 +592,15 @@ class DraftEmisiSumberBergerakController extends Controller
                     $tanggal_sampling = $order_details
                         ->where('no_sampel', $lap->no_sampel)->first()->tanggal_terima ?? null;
 
+                    $namaKendaraan = $lap->detail->keterangan_1 ?? null;
+                    if ($isNewDraft) {
+                        $namaKendaraan = trim((string) $namaKendaraan);
+                        $namaKendaraan = $namaKendaraan !== '' ? $namaKendaraan : null;
+                    }
+
                     $data_entry[] = [
                         'no_sampel'        => $lap->no_sampel,
-                        'nama_kendaraan'   => $lap->detail->keterangan_1 ?? $kendaraan->merk_kendaraan ?? '-',
+                        'nama_kendaraan'   => $namaKendaraan ?? $kendaraan->merk_kendaraan ?? '-',
                         'bobot'            => $kendaraan->bobot_kendaraan ?? '-',
                         'tahun'            => $kendaraan->tahun_pembuatan ?? '-',
                         'hasil_co'         => MdlEmisiKendaraanService::format($lap->co, 'CO', $mdlCtx, $bakuParam['CO']),

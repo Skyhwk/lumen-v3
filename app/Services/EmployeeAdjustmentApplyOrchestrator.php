@@ -81,7 +81,7 @@ class EmployeeAdjustmentApplyOrchestrator
             ->chunkById(50, function ($records) use (&$summary, $source) {
                 foreach ($records as $record) {
                     $summary['processed']++;
-                    $result = $this->applyRecord($record, 'System Cron', $source);
+                    $result = $this->applyRecord($record, 'system', $source);
                     $summary['details'][] = [
                         'request_id' => $record->id,
                         'no_document' => $record->no_document,
@@ -165,7 +165,7 @@ class EmployeeAdjustmentApplyOrchestrator
                 $this->applyEmployeeChanges($locked, $employee, $appliedBy, $source, $before);
 
                 $masterSalaryId = null;
-                if ($this->workflowResolver->recordHasSalaryAdjustment($locked)) {
+                if ($this->workflowResolver->shouldApplySalaryAdjustment($locked)) {
                     $masterSalaryId = $this->salaryApplyService->apply($locked, $appliedBy);
                     $locked->master_salary_id = $masterSalaryId;
 
@@ -356,7 +356,7 @@ class EmployeeAdjustmentApplyOrchestrator
         }
 
         if ($employeeChanged) {
-            $employee->updated_by = $appliedBy;
+            $employee->updated_by = 'system';
             $employee->updated_at = $now;
             $employee->save();
         }
@@ -538,7 +538,7 @@ class EmployeeAdjustmentApplyOrchestrator
         $employee->active = false;
         $employee->is_active = false;
 
-        PayrollRecordSyncService::deactivateForKaryawan($employee, $appliedBy);
+        PayrollRecordSyncService::deactivateForKaryawan($employee, 'system');
 
         $user = User::where('id', $employee->user_id)->first();
         if ($user) {

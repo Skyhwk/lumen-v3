@@ -2,36 +2,30 @@
 
 namespace App\Http\Controllers\api;
 
-
-use App\Models\Rfid;
 use App\Models\MasterPelanggan;
 use App\Models\GenerateLink;
-use App\Models\{MasterKaryawan};
-
+use App\Models\MasterKaryawan;
 use App\Services\SendEmail;
-
+use App\Services\SelfRegistration\SelfRegistrationMailer;
 use App\Http\Controllers\Controller;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
-
 use App\Models\customer\Users;
-use App\Models\customer\Menus;
-use App\Models\customer\UserPermissions;
-use App\Models\customer\Teams;
-use App\Models\customer\TeamMembers;
 
 class RegistrasiCustomerController extends Controller
 {
+    const TOKEN_TTL_HOURS = 24;
+
     public function index(Request $request)
     {
         $data = Users::where('role_id', 2)
             ->orderBy('id', 'desc')
             ->get();
 
-        // Ambil semua id pelanggan dari seluruh user
         $allPelangganIds = $data->pluck('id_pelanggan')
             ->filter()
             ->flatMap(function ($item) {
@@ -40,20 +34,69 @@ class RegistrasiCustomerController extends Controller
             ->unique()
             ->values();
 
-        // Query pelanggan hanya sekali
         $pelanggan = MasterPelanggan::whereIn('id_pelanggan', $allPelangganIds)
             ->get()
             ->keyBy('id_pelanggan');
 
-        // Mapping pelanggan ke masing-masing user
-        $data->transform(function ($item) use ($pelanggan) {
+        $emails = $data->pluck('email')->filter()->map(function ($email) {
+            return strtolower(trim((string) $email));
+        })->unique()->values()->all();
 
+        $userIds = $data->pluck('id')->all();
+
+        $regs = collect();
+        if (!empty($emails) || !empty($userIds)) {
+            $regs = DB::table('self_registration_customer')
+                ->where(function ($q) use ($emails, $userIds) {
+                    if (!empty($emails)) {
+                        $q->whereIn('email', $emails);
+                    }
+                    if (!empty($userIds)) {
+                        $method = !empty($emails) ? 'orWhereIn' : 'whereIn';
+                        $q->{$method}('user_id', $userIds);
+                    }
+                })
+                ->orderByDesc('id')
+                ->get();
+        }
+
+        $regByUser = [];
+        $regByEmail = [];
+        foreach ($regs as $reg) {
+            if (!empty($reg->user_id) && !isset($regByUser[(int) $reg->user_id])) {
+                $regByUser[(int) $reg->user_id] = $reg;
+            }
+            $emailKey = strtolower(trim((string) $reg->email));
+            if ($emailKey !== '' && !isset($regByEmail[$emailKey])) {
+                $regByEmail[$emailKey] = $reg;
+            }
+        }
+
+        $data->transform(function ($item) use ($pelanggan, $regByUser, $regByEmail) {
             $ids = json_decode($item->id_pelanggan, true) ?? [];
 
             $item->pelanggan = collect($ids)
-                ->map(fn($id) => $pelanggan[$id] ?? null)
+                ->map(fn ($id) => $pelanggan[$id] ?? null)
                 ->filter()
                 ->values();
+
+            $emailKey = strtolower(trim((string) $item->email));
+            $reg = $regByUser[(int) $item->id] ?? ($regByEmail[$emailKey] ?? null);
+
+            $item->registration_id = $reg ? (int) $reg->id : null;
+            $item->invite_status = $reg ? (string) $reg->status : null;
+            $item->last_sent_at = $reg && $reg->last_sent_at ? (string) $reg->last_sent_at : null;
+            $item->invite_expired_at = $reg && $reg->expired_at ? (string) $reg->expired_at : null;
+            $item->can_send_invite = (int) $item->is_active !== 1
+                && $reg
+                && in_array($reg->status, ['pending', 'signed', 'expired'], true);
+            $item->invite_sent = $reg && !empty($reg->last_sent_at);
+            $item->legacy_link_expired = $item->expired
+                && substr((string) $item->expired, 0, 10) < Carbon::today()->toDateString();
+
+            if ($reg && $reg->last_sent_at) {
+                $item->emailed_at = $item->emailed_at ?: $reg->last_sent_at;
+            }
 
             return $item;
         });
@@ -66,27 +109,13 @@ class RegistrasiCustomerController extends Controller
         ], 200);
     }
 
-    // Refactored -
     public function getCustomer(Request $request)
     {
         try {
             $search = trim($request->search ?? '');
-            
-            $userId = $request->user_id;
+            $userId = (int) ($request->user_id ?? 0);
 
-            $userIds = Users::where('id', '!=', $userId)
-                ->pluck('id_pelanggan')
-                ->flatMap(fn ($item) => json_decode($item, true) ?? [])
-                ->unique()
-                ->values()
-                ->toArray();
-
-            $query = MasterPelanggan::query()
-                ->where('is_active', true)
-                ->whereNotIn('id_pelanggan', $userIds)
-                ->select('id_pelanggan', 'nama_pelanggan');
-
-            if (empty($search)) {
+            if ($search === '') {
                 return response()->json([
                     'message' => 'Customer data displayed successfully',
                     'data' => [],
@@ -94,6 +123,15 @@ class RegistrasiCustomerController extends Controller
                     'success' => true
                 ], 200);
             }
+
+            $occupied = array_keys($this->occupiedCustomerCodes($userId));
+
+            $query = MasterPelanggan::query()
+                ->where('is_active', true)
+                ->when($occupied, function ($q) use ($occupied) {
+                    $q->whereNotIn('id_pelanggan', $occupied);
+                })
+                ->select('id_pelanggan', 'nama_pelanggan');
 
             $query->where(function ($q) use ($search) {
                 $q->where('nama_pelanggan', 'like', '%' . $search . '%')
@@ -123,133 +161,467 @@ class RegistrasiCustomerController extends Controller
 
     public function store(Request $request)
     {
+        $email = strtolower(trim((string) $request->email));
+        $nama = trim((string) ($request->nama_lengkap ?? ''));
+        $ids = $request->input('id_pelanggan', []);
+        if (!is_array($ids)) {
+            $decoded = json_decode((string) $ids, true);
+            $ids = is_array($decoded) ? $decoded : [];
+        }
+        $ids = array_values(array_unique(array_filter(array_map('strval', $ids))));
+        $requestId = (int) ($request->id ?? 0);
+
+        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return response()->json([
+                'message' => 'Format email tidak valid',
+                'status' => 422,
+                'success' => false,
+            ], 422);
+        }
+
+        if ($nama === '' || $ids === []) {
+            return response()->json([
+                'message' => 'Nama PIC dan pelanggan wajib diisi',
+                'status' => 422,
+                'success' => false,
+            ], 422);
+        }
+
         $portal = DB::connection('portal_customer');
         $portal->beginTransaction();
-        try {
-            if (!$request->id) {
-                $data = Users::where('email', $request->email)->first();
+        DB::beginTransaction();
 
-                if ($data) {
+        try {
+            $existingUser = Users::where('email', $email)
+                ->when($requestId > 0, function ($q) use ($requestId) {
+                    $q->where('id', '!=', $requestId);
+                })
+                ->lockForUpdate()
+                ->first();
+
+            if ($existingUser && (int) $existingUser->is_active === 1) {
+                $portal->rollBack();
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Email sudah terdaftar',
+                    'status' => 400,
+                    'success' => false,
+                ], 400);
+            }
+
+            if ($existingUser && (int) $existingUser->is_active !== 1 && $requestId < 1) {
+                $requestId = (int) $existingUser->id;
+            }
+
+            $dupReg = DB::table('self_registration_customer')
+                ->where('email', $email)
+                ->whereIn('status', ['pending', 'signed'])
+                ->lockForUpdate()
+                ->first();
+
+            if ($dupReg) {
+                $regUserId = (int) ($dupReg->user_id ?? 0);
+                if ($regUserId > 0 && $regUserId !== $requestId) {
                     $portal->rollBack();
+                    DB::rollBack();
                     return response()->json([
                         'message' => 'Email sudah terdaftar',
                         'status' => 400,
-                        'success' => false
+                        'success' => false,
                     ], 400);
                 }
+            }
 
-                $emailName = explode('@', (string) $request->email)[0];
+            $occupied = $this->occupiedCustomerCodes($requestId);
+            foreach ($ids as $code) {
+                if (isset($occupied[$code])) {
+                    $portal->rollBack();
+                    DB::rollBack();
+                    return response()->json([
+                        'message' => 'Pelanggan ' . $code . ' sudah terikat akun lain',
+                        'status' => 400,
+                        'success' => false,
+                    ], 400);
+                }
+            }
+
+            $now = Carbon::now();
+            $jsonIds = json_encode($ids);
+
+            if ($requestId > 0) {
+                $user = Users::where('id', $requestId)->lockForUpdate()->first();
+                if (!$user) {
+                    $portal->rollBack();
+                    DB::rollBack();
+                    return response()->json([
+                        'message' => 'Data customer tidak ditemukan',
+                        'status' => 404,
+                        'success' => false,
+                    ], 404);
+                }
+
+                if ((int) $user->is_active === 1) {
+                    $user->nama_lengkap = $nama;
+                    $user->email = $email;
+                    $user->id_pelanggan = $jsonIds;
+                    $user->updated_by = $this->karyawan;
+                    $user->updated_at = $now;
+                    $user->save();
+
+                    $portal->commit();
+                    DB::commit();
+
+                    return response()->json([
+                        'message' => 'Data customer berhasil disimpan',
+                        'status' => 200,
+                        'success' => true,
+                    ], 200);
+                }
+
+                $user->nama_lengkap = $nama;
+                $user->email = $email;
+                $user->id_pelanggan = $jsonIds;
+                $user->updated_by = $this->karyawan;
+                $user->updated_at = $now;
+                $user->is_active = 0;
+                $user->save();
+            } else {
+                $emailName = explode('@', $email)[0];
+                $username = $this->uniqueUsername($emailName, $email);
 
                 $user = new Users();
-                $user->nama_lengkap = $request->nama_lengkap;
-                $user->username = $emailName;
-                $user->email = $request->email;
-                $user->password = Hash::make('password');
-                $user->id_pelanggan = json_encode($request->id_pelanggan ?? []);
+                $user->nama_lengkap = $nama;
+                $user->username = $username;
+                $user->email = $email;
+                $user->password = Hash::make(bin2hex(random_bytes(16)));
+                $user->id_pelanggan = $jsonIds;
                 $user->created_by = $this->karyawan;
-                $user->created_at = Carbon::now();
-                $user->role_id = 2; // Super Admin
-                $user->is_active = 1;
-                $user->save();
-
-                $this->seedUserPermissions($user);
-                $this->seedUserTeam($user, $emailName);
-            } else {
-                $data = Users::where('email', $request->email)->where('id', '!=', $request->id)->first();
-
-                if ($data) {
-                    $portal->rollBack();
-                    return response()->json([
-                        'message' => 'Email sudah terdaftar',
-                        'status' => 400,
-                        'success' => false
-                    ], 400);
-                }
-
-                $user = Users::find($request->id);
-                $user->nama_lengkap = $request->nama_lengkap;
-                $user->email = $request->email;
-                $user->id_pelanggan = json_encode($request->id_pelanggan ?? []);
-                $user->updated_by = $this->karyawan;
-                $user->updated_at = Carbon::now();
+                $user->created_at = $now;
+                $user->updated_at = $now;
+                $user->role_id = 2;
+                $user->is_active = 0;
+                $user->is_completed_boarding = 0;
                 $user->save();
             }
 
+            $this->upsertInviteRecord((int) $user->id, $email, $ids, $now);
+
+            $emailOwners = Users::where('email', $email)->lockForUpdate()->get(['id', 'is_active']);
+            if ($emailOwners->where('is_active', 1)->count() > 0 && (int) $user->is_active !== 1) {
+                $portal->rollBack();
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Email sudah terdaftar',
+                    'status' => 400,
+                    'success' => false,
+                ], 400);
+            }
+            if ($emailOwners->count() > 1) {
+                $portal->rollBack();
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Email sudah terdaftar',
+                    'status' => 400,
+                    'success' => false,
+                ], 400);
+            }
+
             $portal->commit();
+            DB::commit();
 
             return response()->json([
-                'message' => 'Data customer berhasil disimpan',
+                'message' => 'Undangan pelanggan tersimpan. Kirim link agar pelanggan menandatangani surat dan membuat password.',
+                'data' => [
+                    'id' => (int) $user->id,
+                    'email' => $email,
+                    'is_active' => 0,
+                ],
                 'status' => 200,
-                'success' => true
+                'success' => true,
             ], 200);
         } catch (\Exception $ex) {
             $portal->rollBack();
+            DB::rollBack();
+            Log::error('registrasi_customer_store_failed', [
+                'message' => $ex->getMessage(),
+                'email' => $email,
+            ]);
             return response()->json([
                 'message' => $ex->getMessage(),
                 'line' => $ex->getLine(),
                 'status' => 500,
-                'success' => false
+                'success' => false,
+            ], 500);
+        }
+    }
+
+    public function sendLink(Request $request)
+    {
+        $userId = (int) ($request->id ?? 0);
+        if ($userId < 1) {
+            return response()->json([
+                'message' => 'ID tidak valid',
+                'status' => 422,
+                'success' => false,
+            ], 422);
+        }
+
+        $portal = DB::connection('portal_customer');
+        $portal->beginTransaction();
+        DB::beginTransaction();
+
+        try {
+            $user = Users::where('id', $userId)->lockForUpdate()->first();
+            if (!$user) {
+                $portal->rollBack();
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Data customer tidak ditemukan',
+                    'status' => 404,
+                    'success' => false,
+                ], 404);
+            }
+
+            if ((int) $user->is_active === 1) {
+                $portal->rollBack();
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Email sudah terdaftar',
+                    'status' => 400,
+                    'success' => false,
+                ], 400);
+            }
+
+            $email = strtolower(trim((string) $user->email));
+            $ids = json_decode((string) $user->id_pelanggan, true);
+            if (!is_array($ids) || count($ids) === 0) {
+                $portal->rollBack();
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Pelanggan belum dipilih',
+                    'status' => 422,
+                    'success' => false,
+                ], 422);
+            }
+            $ids = array_values(array_filter(array_map('strval', $ids)));
+
+            $reg = DB::table('self_registration_customer')
+                ->where(function ($q) use ($user, $email) {
+                    $q->where('user_id', $user->id)
+                        ->orWhere('email', $email);
+                })
+                ->whereIn('status', ['pending', 'signed', 'expired'])
+                ->orderByDesc('id')
+                ->lockForUpdate()
+                ->first();
+
+            $now = Carbon::now();
+            if (!$reg) {
+                $regId = $this->upsertInviteRecord((int) $user->id, $email, $ids, $now);
+                $reg = DB::table('self_registration_customer')->where('id', $regId)->lockForUpdate()->first();
+            }
+
+            if (!$reg) {
+                $portal->rollBack();
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Undangan tidak ditemukan',
+                    'status' => 404,
+                    'success' => false,
+                ], 404);
+            }
+
+            if ($reg->status === 'used') {
+                $portal->rollBack();
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Email sudah terdaftar',
+                    'status' => 400,
+                    'success' => false,
+                ], 400);
+            }
+
+            $bcc = MasterPelanggan::without('kontak_pelanggan')
+                ->with('currentSales:id,email')
+                ->whereIn('id_pelanggan', $ids)
+                ->get(['sales_id'])
+                ->pluck('currentSales.email')
+                ->push('sales@intilab.com')
+                ->map(fn ($address) => strtolower(trim((string) $address)))
+                ->filter(fn ($address) => $address !== $email && filter_var($address, FILTER_VALIDATE_EMAIL))
+                ->unique()
+                ->values()
+                ->all();
+
+            DB::table('self_registration_customer')
+                ->where('email', $email)
+                ->where('id', '!=', $reg->id)
+                ->whereIn('status', ['pending', 'expired'])
+                ->update([
+                    'status' => 'revoked',
+                    'updated_at' => $now,
+                ]);
+
+            $raw = bin2hex(random_bytes(32));
+            $hash = hash('sha256', $raw);
+            $link = $this->buildInviteLink($raw);
+            $expiredAt = $now->copy()->addHours(self::TOKEN_TTL_HOURS);
+            $keepStatus = $reg->status === 'signed' ? 'signed' : 'pending';
+
+            DB::table('self_registration_customer')
+                ->where('id', $reg->id)
+                ->update([
+                    'email' => $email,
+                    'user_id' => $user->id,
+                    'is_self_registration' => false,
+                    'token' => $hash,
+                    'link' => $link,
+                    'id_pelanggan' => json_encode($ids),
+                    'status' => $keepStatus,
+                    'expired_at' => $expiredAt,
+                    'last_sent_at' => $now,
+                    'updated_at' => $now,
+                    'fail_reason' => null,
+                ]);
+
+            $user->is_emailed = true;
+            $user->emailed_at = $now->format('Y-m-d H:i:s');
+            $user->emailed_by = $this->karyawan;
+            $user->save();
+
+            $portal->commit();
+            DB::commit();
+
+            $sent = false;
+            try {
+                $sent = (bool) (new SelfRegistrationMailer())->send(
+                    $email,
+                    (string) ($user->nama_lengkap ?: ''),
+                    $link,
+                    $bcc
+                );
+            } catch (\Throwable $mailEx) {
+                Log::error('registrasi_customer_invite_mail_failed', [
+                    'email' => $email,
+                    'message' => $mailEx->getMessage(),
+                ]);
+                $sent = false;
+            }
+
+            if (!$sent) {
+                return response()->json([
+                    'message' => 'Email gagal dikirim. Silakan coba lagi.',
+                    'data' => [
+                        'id' => (int) $user->id,
+                        'registration_id' => (int) $reg->id,
+                        'can_retry' => true,
+                    ],
+                    'status' => 400,
+                    'success' => false,
+                ], 400);
+            }
+
+            return response()->json([
+                'message' => empty($reg->last_sent_at)
+                    ? 'Link undangan berhasil dikirim'
+                    : 'Link undangan berhasil dikirim ulang',
+                'data' => [
+                    'id' => (int) $user->id,
+                    'registration_id' => (int) $reg->id,
+                    'expired_at' => $expiredAt->toDateTimeString(),
+                ],
+                'status' => 200,
+                'success' => true,
+            ], 200);
+        } catch (\Exception $ex) {
+            $portal->rollBack();
+            DB::rollBack();
+            Log::error('registrasi_customer_send_link_failed', [
+                'message' => $ex->getMessage(),
+                'id' => $userId,
+            ]);
+            return response()->json([
+                'message' => $ex->getMessage(),
+                'status' => 500,
+                'success' => false,
             ], 500);
         }
     }
 
     public function handleGenerateLink(Request $request)
     {
+        $portal = DB::connection('portal_customer');
+        $portal->beginTransaction();
         DB::beginTransaction();
+
         try {
-            $header = Users::where('id', $request->id)->first();
-
-            if ($header != null) {
-                $key = $header->id . str_replace('.', '', microtime(true));
-                $gen = MD5($key);
-                $gen_tahun = self::encrypt(DATE('Y-m-d'));
-                $token = self::encrypt($gen . '|' . $gen_tahun);
-
-                $insertData = [
-                    'token' => $token,
-                    'key' => $gen,
-                    'id_quotation' => $header->id,
-                    'quotation_status' => "registrasi",
-                    'type' => 'registrasi_customer',
-                    'expired' => Carbon::now()->addYear()->format('Y-m-d'),
-                    // 'fileName_pdf' => $header->file_lhp,
-                    'created_at' => Carbon::now()->format('Y-m-d H:i:s'),
-                    'created_by' => $this->karyawan
-                ];
-
-                $insert = GenerateLink::insertGetId($insertData);
-
-                $header->is_generated = true;
-                $header->generated_at = Carbon::now()->format('Y-m-d H:i:s');
-                $header->generated_by = $this->karyawan;
-                $header->id_token = $insert;
-                $header->expired = Carbon::now()->addYear()->format('Y-m-d');
-                $header->save();
+            $user = Users::where('role_id', 2)->lockForUpdate()->find((int) $request->input('id'));
+            if (!$user) {
+                $portal->rollBack();
+                DB::rollBack();
+                return response()->json(['message' => 'Data customer tidak ditemukan'], 404);
             }
 
-            DB::commit();
-            return response()->json([
-                'message' => 'Generate link success!',
+            $existing = $this->legacyRegistrationLink($user);
+            if ($existing && $existing->expired >= Carbon::today()->toDateString() && $user->is_generated) {
+                $portal->commit();
+                DB::commit();
+                return response()->json(['message' => 'Generate link success!']);
+            }
+
+            $now = Carbon::now();
+            $key = bin2hex(random_bytes(16));
+            $expires = $now->copy()->addYear()->toDateString();
+            $linkId = GenerateLink::insertGetId([
+                'token' => $this->encrypt($key . '|' . $this->encrypt($now->toDateString())),
+                'key' => $key,
+                'id_quotation' => $user->id,
+                'quotation_status' => 'registrasi',
+                'type' => 'registrasi_customer',
+                'expired' => $expires,
+                'created_at' => $now,
+                'created_by' => $this->karyawan,
             ]);
-        } catch (\Exception $e) {
+
+            $user->is_generated = true;
+            $user->generated_at = $now;
+            $user->generated_by = $this->karyawan;
+            $user->id_token = $linkId;
+            $user->expired = $expires;
+            $user->save();
+
+            DB::commit();
+            $portal->commit();
+            return response()->json(['message' => 'Generate link success!']);
+        } catch (\Throwable $e) {
             DB::rollBack();
-            return response()->json([
-                'message' => $e->getMessage(),
-            ], 401);
+            $portal->rollBack();
+            Log::error('registrasi_customer_legacy_link_failed', ['id' => $request->input('id'), 'message' => $e->getMessage()]);
+            return response()->json(['message' => 'Generate link gagal'], 500);
         }
     }
 
     public function handleDeleteUser(Request $request)
     {
+        DB::connection('portal_customer')->beginTransaction();
         DB::beginTransaction();
         try {
-            $user = Users::where('id', $request->id)->first();
+            $user = Users::where('id', $request->id)->lockForUpdate()->first();
 
             if ($user != null) {
                 $user->is_active = false;
                 $user->save();
+
+                DB::table('self_registration_customer')
+                    ->where('user_id', $user->id)
+                    ->whereIn('status', ['pending', 'expired'])
+                    ->update([
+                        'status' => 'revoked',
+                        'updated_at' => Carbon::now(),
+                    ]);
             }
 
+            DB::connection('portal_customer')->commit();
             DB::commit();
             return response()->json([
                 'message' => 'Data customer berhasil dihapus',
@@ -257,6 +629,7 @@ class RegistrasiCustomerController extends Controller
                 'success' => true
             ], 200);
         } catch (\Exception $e) {
+            DB::connection('portal_customer')->rollBack();
             DB::rollBack();
             return response()->json([
                 'message' => $e->getMessage(),
@@ -268,119 +641,110 @@ class RegistrasiCustomerController extends Controller
 
     public function sendEmail(Request $request)
     {
-        DB::beginTransaction();
+        $user = Users::where('role_id', 2)->find((int) $request->input('id'));
+        $link = $user ? $this->legacyRegistrationLink($user) : null;
+        if (!$link || $link->expired < Carbon::today()->toDateString()) {
+            return response()->json(['message' => 'Link registrasi tidak tersedia atau sudah kedaluwarsa'], 404);
+        }
+
+        $attachments = $request->file('attachments', []);
+        if (!is_array($attachments)) {
+            return response()->json(['message' => 'Format lampiran tidak valid'], 422);
+        }
+        foreach ($attachments as $attachment) {
+            if (!$attachment instanceof \Illuminate\Http\UploadedFile || !$attachment->isValid()) {
+                return response()->json(['message' => 'Lampiran gagal diunggah'], 422);
+            }
+        }
+
+        $files = new Filesystem();
+        $attachmentDirectory = null;
         try {
-            if ($request->id != '' || isset($request->id)) {
-                $data = Users::where('id', $request->id)->update([
-                    'is_emailed' => true,
-                    'emailed_at' => Carbon::now()->format('Y-m-d H:i:s'),
-                    'emailed_by' => $this->karyawan
-                ]);
+            $attachmentPaths = [];
+            if ($attachments) {
+                $directory = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'customer-email-' . bin2hex(random_bytes(16));
+                if (!$files->makeDirectory($directory, 0700)) {
+                    throw new \RuntimeException('Folder sementara lampiran gagal dibuat');
+                }
+                $attachmentDirectory = $directory;
+
+                foreach (array_values($attachments) as $index => $attachment) {
+                    $filename = preg_replace('/[<>:"|?*\x00-\x1F]/', '_', $attachment->getClientOriginalName());
+                    $filename = rtrim($filename, '. ') ?: 'lampiran';
+                    $path = $directory . DIRECTORY_SEPARATOR . $index;
+                    $attachmentPaths[] = $attachment->move($path, $filename)->getPathname();
+                }
             }
 
-            $bcc = array_filter(array_map('trim', explode(',', $request->bcc ?? '')));
-            $cc = array_filter(array_map('trim', explode(',', $request->cc ?? '')));
-
-            $email = SendEmail::where('to',  $request->to)
-                ->where('subject', $request->subject)
-                ->where('body', $request->content)
-                ->where('cc', $cc)
-                ->where('bcc', $bcc)
-                ->where('attachments', $request->attachments)
+            $sent = SendEmail::where('to', $request->input('to'))
+                ->where('subject', $request->input('subject'))
+                ->where('body', $request->input('content'))
+                ->where('cc', array_filter(array_map('trim', explode(',', (string) $request->input('cc')))))
+                ->where('bcc', array_filter(array_map('trim', explode(',', (string) $request->input('bcc')))))
+                ->where('attachment', $attachmentPaths)
                 ->where('karyawan', $this->karyawan)
                 ->noReply()
                 ->send();
 
-            if ($email) {
-                DB::commit();
-                return response()->json([
-                    'message' => 'Email berhasil dikirim'
-                ], 200);
-            } else {
-                DB::rollBack();
-                return response()->json([
-                    'message' => 'Email gagal dikirim'
-                ], 400);
+            if (!$sent) {
+                return response()->json(['message' => 'Email gagal dikirim'], 400);
             }
-        } catch (\Exception $th) {
-            DB::rollBack();
-            return response()->json([
-                'message' => $th->getMessage()
-            ], 500);
+
+            $user->is_emailed = true;
+            $user->emailed_at = Carbon::now();
+            $user->emailed_by = $this->karyawan;
+            $user->save();
+
+            return response()->json(['message' => 'Email berhasil dikirim']);
+        } catch (\Throwable $e) {
+            Log::error('registrasi_customer_legacy_email_failed', ['id' => $user->id, 'message' => $e->getMessage()]);
+            return response()->json(['message' => 'Email registrasi gagal diproses'], 500);
+        } finally {
+            if ($attachmentDirectory !== null) {
+                $files->deleteDirectory($attachmentDirectory);
+            }
         }
     }
+
     public function getLink(Request $request)
     {
         try {
-            $link = GenerateLink::where(['id_quotation' => $request->id, 'quotation_status' => 'registrasi', 'type' => 'registrasi_customer'])->first();
+            $userId = (int) ($request->id ?? 0);
+            $user = Users::where('role_id', 2)->find($userId);
+            $link = $user ? $this->legacyRegistrationLink($user) : null;
+            if ($link && $link->expired >= Carbon::today()->toDateString()) {
+                return response()->json([
+                    'link' => rtrim((string) env('PORTALV4'), '/') . '/ppi/form-online/' . $link->token,
+                ]);
+            }
+            if ($request->boolean('legacy')) {
+                return response()->json(['message' => 'Link registrasi tidak tersedia atau sudah kedaluwarsa'], 404);
+            }
 
-            if (!$link) {
+            $reg = DB::table('self_registration_customer')
+                ->where('user_id', $userId)
+                ->whereIn('status', ['pending', 'signed'])
+                ->orderByDesc('id')
+                ->first();
+
+            if (!$reg || empty($reg->link)) {
                 return response()->json(['message' => 'Link not found'], 404);
             }
-            return response()->json(['link' => env('PORTALV4').'ppi/form-online/' . $link->token], 200);
-            // ganti ke portal.intilab.com
-            // return response()->json(['link' => 'https://portal.intilab.com/ppi/form-online/' . $link->token], 200);
+
+            return response()->json(['link' => $reg->link], 200);
         } catch (\Exception $e) {
             return response()->json(['message' => $e->getMessage()], 400);
         }
     }
 
-    private function seedUserPermissions(Users $user)
+    private function legacyRegistrationLink(Users $user)
     {
-        if (!Schema::connection('portal_customer')->hasTable('user_permissions')) {
-            return;
-        }
-
-        $permissions = [];
-        if (Schema::connection('portal_customer')->hasTable('menus')) {
-            foreach (Menus::get() as $item) {
-                $parent = explode('-', $item->name);
-                $permissions[] = [
-                    'name' => $item->name,
-                    'access' => true,
-                    'parent' => $parent[0] ?? $item->name,
-                ];
-            }
-        }
-
-        $permission = new UserPermissions();
-        $permission->user_id = $user->id;
-        $permission->permissions = json_encode($permissions);
-        $permission->copy_access = true;
-        $permission->paste_access = true;
-        $permission->upload_access = true;
-        $permission->download_access = true;
-        $permission->created_at = Carbon::now();
-        $permission->save();
-    }
-
-    private function seedUserTeam(Users $user, $teamName)
-    {
-        if (!Schema::connection('portal_customer')->hasTable('teams')) {
-            return;
-        }
-
-        $team = new Teams();
-        if (Schema::connection('portal_customer')->hasColumn('teams', 'nama_tim')) {
-            $team->nama_tim = $teamName;
-        } else {
-            $team->team_name = $teamName;
-        }
-        $team->created_by = $this->karyawan;
-        $team->created_at = Carbon::now();
-        $team->save();
-
-        if (!Schema::connection('portal_customer')->hasTable('team_members')) {
-            return;
-        }
-
-        $teamMember = new TeamMembers();
-        $teamMember->team_id = $team->id;
-        $teamMember->user_id = $user->id;
-        $teamMember->is_owner = true;
-        $teamMember->created_by = $this->karyawan;
-        $teamMember->created_at = Carbon::now();
-        $teamMember->save();
+        return GenerateLink::where('id_quotation', $user->id)
+            ->where('quotation_status', 'registrasi')
+            ->where('type', 'registrasi_customer')
+            ->orderByRaw('CASE WHEN id = ? THEN 0 ELSE 1 END', [(int) $user->id_token])
+            ->orderByDesc('id')
+            ->first();
     }
 
     public function encrypt($data)
@@ -390,8 +754,7 @@ class RegistrasiCustomerController extends Controller
         $EncryptionKey = base64_decode($ENCRYPTION_KEY);
         $InitializationVector = openssl_random_pseudo_bytes(openssl_cipher_iv_length($ENCRYPTION_ALGORITHM));
         $EncryptedText = openssl_encrypt($data, $ENCRYPTION_ALGORITHM, $EncryptionKey, 0, $InitializationVector);
-        $return = base64_encode($EncryptedText . '::' . $InitializationVector);
-        return $return;
+        return base64_encode($EncryptedText . '::' . $InitializationVector);
     }
 
     public function decrypt($data = null)
@@ -401,18 +764,15 @@ class RegistrasiCustomerController extends Controller
         $EncryptionKey = base64_decode($ENCRYPTION_KEY);
         list($Encrypted_Data, $InitializationVector) = array_pad(explode('::', base64_decode($data), 2), 2, null);
         $data = openssl_decrypt($Encrypted_Data, $ENCRYPTION_ALGORITHM, $EncryptionKey, 0, $InitializationVector);
-        $extand = explode("|", $data);
-        return $extand;
+        return explode("|", $data);
     }
 
     public function cheklink(Request $request)
     {
-
         try {
             $generateLink = GenerateLink::where('token', $request->token)
                 ->where('key', $request->key)->first();
 
-            // cek apakah link ditemukan
             if (!$generateLink) {
                 return response()->json([
                     'message' => 'Link not found',
@@ -421,10 +781,8 @@ class RegistrasiCustomerController extends Controller
                 ], 404);
             }
 
-            // cek apakah link sudah expired
             if (DATE('Y-m-d') > $generateLink->expired) {
-                $link_lama = GenerateLink::where('token', $request->token)
-                    ->first();
+                $link_lama = GenerateLink::where('token', $request->token)->first();
 
                 DB::table('expired_link_quotation')
                     ->insert([
@@ -450,36 +808,162 @@ class RegistrasiCustomerController extends Controller
 
             $header = Users::where('id', $generateLink->id_quotation)->first();
             $pelangganId = json_decode($header->id_pelanggan);
-            // ambil perusahaan
             $tempPerushaan = [];
-            // get pelanggan
             $namaPelanggan = MasterPelanggan::select('id_pelanggan', 'nama_pelanggan')->whereIn('id_pelanggan', $pelangganId)->get();
-            //karywan
             $pic = MasterKaryawan::select('nama_lengkap', 'email', 'no_telpon', 'no_telpon_perusahaan')->where('nama_lengkap', $header->created_by)->first();
             if ($pic) {
                 $pic->no_telpon = !empty($pic->no_telpon_perusahaan) ? $pic->no_telpon_perusahaan : $pic->no_telpon;
             }
-            foreach ($namaPelanggan as $key => $value) {
+            foreach ($namaPelanggan as $value) {
                 $tempPerushaan[] = $value->nama_pelanggan . ' [' . $value->id_pelanggan . ']';
             }
-            $tempResult = array_unique($tempPerushaan);
-            $header->perusahaan = $tempResult;
+            $header->perusahaan = array_unique($tempPerushaan);
 
-            return response()
-                ->json(
-                    [
-                        'email' => $header->email,
-                        'message' => 'data hasbenn show',
-                        'perusahaan' => $header->perusahaan,
-                        'is_cheklist' => $header->is_cheklist,
-                        'data_user' => $header,
-                        'dataaja' => $header->created_by,
-                        'pic' => $pic
-                    ],
-                    200
-                );
+            return response()->json([
+                'email' => $header->email,
+                'message' => 'data hasbenn show',
+                'perusahaan' => $header->perusahaan,
+                'is_cheklist' => $header->is_cheklist,
+                'data_user' => $header,
+                'dataaja' => $header->created_by,
+                'pic' => $pic
+            ], 200);
         } catch (\Exception $ex) {
-            //throw $th;
+            return response()->json([
+                'message' => $ex->getMessage(),
+                'status' => 500,
+                'success' => false,
+            ], 500);
         }
+    }
+
+    private function upsertInviteRecord($userId, $email, array $ids, Carbon $now)
+    {
+        $existing = DB::table('self_registration_customer')
+            ->where(function ($q) use ($userId, $email) {
+                $q->where('user_id', $userId)->orWhere('email', $email);
+            })
+            ->whereIn('status', ['pending', 'signed', 'expired'])
+            ->orderByDesc('id')
+            ->lockForUpdate()
+            ->first();
+
+        $jsonIds = json_encode(array_values($ids));
+
+        if ($existing) {
+            DB::table('self_registration_customer')
+                ->where('id', $existing->id)
+                ->update([
+                    'email' => $email,
+                    'user_id' => $userId,
+                    'is_self_registration' => false,
+                    'id_pelanggan' => $jsonIds,
+                    'status' => $existing->status === 'signed' ? 'signed' : 'pending',
+                    'updated_at' => $now,
+                ]);
+
+            return (int) $existing->id;
+        }
+
+        $draftToken = hash('sha256', 'draft|' . $userId . '|' . $email . '|' . bin2hex(random_bytes(16)));
+
+        return (int) DB::table('self_registration_customer')->insertGetId([
+            'email' => $email,
+            'token' => $draftToken,
+            'link' => null,
+            'id_pelanggan' => $jsonIds,
+            'user_id' => $userId,
+            'is_self_registration' => false,
+            'status' => 'pending',
+            'expired_at' => null,
+            'last_sent_at' => null,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+    }
+
+    private function buildInviteLink($rawToken)
+    {
+        $base = rtrim((string) env('SELF_REGISTRATION_URL', env('PORTALV4', 'https://portal.intilab.com')), '/');
+        $path = preg_match('#/public$#i', $base) ? '/registration/' : '/public/registration/';
+
+        return $base . $path . $rawToken;
+    }
+
+    private function uniqueUsername($preferred, $email)
+    {
+        $portal = DB::connection('portal_customer');
+        $preferred = trim((string) $preferred);
+        if ($preferred !== '' && !$portal->table('users')->where('username', $preferred)->exists()) {
+            return $preferred;
+        }
+        if (!$portal->table('users')->where('username', $email)->exists()) {
+            return $email;
+        }
+
+        return $email . '.' . substr(bin2hex(random_bytes(3)), 0, 6);
+    }
+
+    private function occupiedCustomerCodes($exceptUserId = 0)
+    {
+        $occupied = [];
+        $portalDb = env('DB_PORTAL_PELANGGAN', 'portal_pelanggan_intilab');
+
+        $users = DB::table($portalDb . '.users')
+            ->where('is_active', 1)
+            ->when($exceptUserId > 0, function ($q) use ($exceptUserId) {
+                $q->where('id', '!=', $exceptUserId);
+            })
+            ->get(['id_pelanggan']);
+
+        foreach ($users as $user) {
+            foreach ($this->decodeIds($user->id_pelanggan) as $code) {
+                $occupied[$code] = true;
+            }
+        }
+
+        $busy = DB::table('self_registration_customer')
+            ->where('status', 'signed')
+            ->when($exceptUserId > 0, function ($q) use ($exceptUserId) {
+                $q->where(function ($inner) use ($exceptUserId) {
+                    $inner->whereNull('user_id')
+                        ->orWhere('user_id', '!=', $exceptUserId);
+                });
+            })
+            ->get(['id_pelanggan']);
+
+        foreach ($busy as $row) {
+            foreach ($this->decodeIds($row->id_pelanggan) as $code) {
+                $occupied[$code] = true;
+            }
+        }
+
+        $pendingOthers = DB::table('self_registration_customer')
+            ->where('status', 'pending')
+            ->when($exceptUserId > 0, function ($q) use ($exceptUserId) {
+                $q->where(function ($inner) use ($exceptUserId) {
+                    $inner->whereNull('user_id')
+                        ->orWhere('user_id', '!=', $exceptUserId);
+                });
+            })
+            ->get(['id_pelanggan']);
+
+        foreach ($pendingOthers as $row) {
+            foreach ($this->decodeIds($row->id_pelanggan) as $code) {
+                $occupied[$code] = true;
+            }
+        }
+
+        return $occupied;
+    }
+
+    private function decodeIds($raw)
+    {
+        if (is_array($raw)) {
+            return array_values(array_filter(array_map('strval', $raw)));
+        }
+
+        $decoded = json_decode((string) $raw, true);
+        return is_array($decoded) ? array_values(array_filter(array_map('strval', $decoded))) : [];
     }
 }

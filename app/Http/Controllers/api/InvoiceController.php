@@ -30,8 +30,7 @@ class InvoiceController extends Controller
 
     public static function generatePDF($noInvoice)
     {
-        $render = new RenderInvoice();
-        $render->renderInvoice($noInvoice);
+        (new RenderInvoice())->renderInvoicePair($noInvoice);
         return true;
     }
 
@@ -42,6 +41,14 @@ class InvoiceController extends Controller
 
             $data = SummaryInvoice::query()
                 ->whereYear('summary_invoice.tgl_invoice', $year)
+                // Inverse Generate Invoice (is_emailed=0): menu Invoice hanya yang sudah email.
+                ->whereExists(function ($q) {
+                    $q->select(DB::raw(1))
+                        ->from('invoice')
+                        ->whereColumn('invoice.no_invoice', 'summary_invoice.no_invoice')
+                        ->where('invoice.is_active', true)
+                        ->where('invoice.is_emailed', true);
+                })
                 ->leftJoin('request_quotation', 'summary_invoice.document', '=', 'request_quotation.no_document')
                 ->leftJoin('request_quotation_kontrak_H', 'summary_invoice.document', '=', 'request_quotation_kontrak_H.no_document')
                 ->select(
@@ -171,8 +178,15 @@ class InvoiceController extends Controller
                 'keterangan_pelunasan' => $request->keterangan_pelunasan,
             ];
 
+            // Lunas / kelebihan → keluar dari status proforma
+            if ((float) $sisaPembayaran <= 0) {
+                $update['is_proforma_invoice'] = 0;
+            }
+
             Invoice::where('no_invoice', $request->no_invoice)
                 ->update($update);
+
+            \App\Services\SummaryInvoiceSync::upsertByNoInvoice($request->no_invoice);
 
             DB::commit();
             return response()->json(['message' => 'Successfully Create Pelunasan', 'status' => 200], 200);
