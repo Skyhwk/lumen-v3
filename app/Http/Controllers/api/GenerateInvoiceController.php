@@ -90,28 +90,17 @@ class GenerateInvoiceController extends Controller
     }
 
     /**
-     * Invoice baru (punya no_proforma) belum lunas → blok generate/email final.
+     * Flag is_proforma_invoice = 1 → blok generate/email final
+     * (flag di-clear saat pelunasan / uang masuk).
      */
     private function assertProformaPaidBeforeFinalActions(?Invoice $invoice)
     {
-        if (!$invoice || empty($invoice->no_proforma_invoice)) {
-            return null;
-        }
-
-        $rows = Invoice::where('no_invoice', $invoice->no_invoice)
-            ->where('is_active', true)
-            ->get();
-
-        $tagihan = (float) $rows->sum(fn ($row) => (float) ($row->nilai_tagihan ?? 0));
-        $pelunasan = (float) $rows->max(fn ($row) => (float) ($row->nilai_pelunasan ?? 0));
-        $isPaid = $tagihan > 0 && $pelunasan > 0 && abs($pelunasan - $tagihan) <= 10;
-
-        if ($isPaid) {
+        if (!$invoice || (int) ($invoice->is_proforma_invoice ?? 0) !== 1) {
             return null;
         }
 
         return response()->json([
-            'message' => 'Invoice proforma belum lunas. Generate/email tersedia setelah pelunasan.',
+            'message' => 'Invoice masih proforma (is_proforma_invoice=1). Generate/email tersedia setelah pelunasan.',
         ], 422);
     }
 
@@ -338,8 +327,13 @@ class GenerateInvoiceController extends Controller
                 ->filterColumn('nama_customer', function ($query, $keyword) {
                     $query->whereRaw('LOWER(invoice.nama_perusahaan) LIKE ?', ['%' . strtolower($keyword) . '%']);
                 })
-                ->filterColumn('no_proforma_invoice', function ($query, $keyword) {
-                    $query->whereRaw('LOWER(invoice.no_proforma_invoice) LIKE ?', ['%' . strtolower($keyword) . '%']);
+                ->filterColumn('no_invoice', function ($query, $keyword) {
+                    // Cari di nomor INV atau PRO (satu kolom tampilan).
+                    $like = '%' . strtolower($keyword) . '%';
+                    $query->where(function ($inner) use ($like) {
+                        $inner->whereRaw('LOWER(invoice.no_invoice) LIKE ?', [$like])
+                            ->orWhereRaw('LOWER(invoice.no_proforma_invoice) LIKE ?', [$like]);
+                    });
                 })
                 ->filterColumn('consultant', function ($query, $keyword) {
                     $query->whereRaw('LOWER(order_header.konsultan) LIKE ?', ['%' . strtolower($keyword) . '%']);
