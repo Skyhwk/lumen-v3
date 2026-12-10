@@ -17,8 +17,4 @@ class HasilAnalisaAir extends Sector
         'percobaan_ke' => 'integer',
     ];
 
-    public function dataKodeAnalisa()
-    {
-        return $this->belongsTo(DataKodeAnalisa::class, 'id_data_kode_analisa', 'id');
-    }
 }
