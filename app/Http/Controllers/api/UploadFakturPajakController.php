@@ -15,6 +15,7 @@ use App\Http\Controllers\Controller;
 use App\Services\RenderInvoice;
 use App\Services\SendEmail;
 use App\Services\GetAtasan;
+use App\Services\SummaryInvoiceSync;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
@@ -170,7 +171,12 @@ class UploadFakturPajakController extends Controller
             
             DB::commit();
 
-            
+            try {
+                SummaryInvoiceSync::upsertByNoInvoice($inv->no_invoice);
+            } catch (\Throwable $syncErr) {
+                // upload sudah sukses
+            }
+
             return response()->json([
                 'success'  => 'Sukses menyimpan file faktur',
             ]);

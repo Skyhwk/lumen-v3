@@ -59,6 +59,21 @@ class RenderInvoice
                 throw new \Exception("Invoice {$canonicalNo} tidak memiliki nomor proforma.");
             }
 
+            // Pastikan QR final + proforma ada (file terpisah per nomor dokumen).
+            $namaCustomer = $invoice->nama_perusahaan
+                ?? DB::table('order_header')->where('no_order', $invoice->no_order)->value('nama_perusahaan');
+            GenerateQrInvoiceDocument::ensureForInvoice(
+                $canonicalNo,
+                $invoice->no_proforma_invoice,
+                [
+                    'nama_customer' => $namaCustomer,
+                    'tgl_invoice' => $invoice->tgl_invoice,
+                    'nama_pj' => $invoice->nama_pj,
+                    'jabatan_pj' => $invoice->jabatan_pj,
+                    'created_by' => $invoice->created_by ?? 'System',
+                ]
+            );
+
             // 1. Generate PDF invoice utama
             // Proforma selalu dari template (bukan upload_file final).
             if (!$asProforma && $invoice->upload_file && !$ignoreUploadFile) {
@@ -283,9 +298,10 @@ class RenderInvoice
             // $pdf->setFooter($footer);
 
             $qr_img = '';
-            $qr_name = \str_replace("/", "_", $dataHead->no_invoice);
+            $qr_name = \str_replace("/", "_", $docNo);
             $qr = DB::table('qr_documents')->where('file', $qr_name)->where('type_document', 'invoice')->first();
             $needsPhysicalSignature = self::shouldRenderSignature($dataHead->nilai_tagihan, $forceSignature, $asProforma);
+            $docTitle = $asProforma ? 'PROFORMA INVOICE' : 'INVOICE';
             if ($qr) {
                 if ($needsPhysicalSignature) {
                     $qr_img = '<img src="' . public_path() . '/qr_documents/' . $qr->file . '.svg" width="50px" height="50px"><br>' . $qr->kode_qr . '';
@@ -339,7 +355,7 @@ class RenderInvoice
                                 src="' . public_path() . '/img/isl_logo.png" alt="ISL">
                         </td>
                         <td style="width: 33.33%; text-align: center;">
-                            <h5 style="text-align:center; font-size:10px;"><b><u>INVOICE</u></b></h5>
+                            <h5 style="text-align:center; font-size:10px;"><b><u>' . $docTitle . '</u></b></h5>
                             <p style="font-size: 10px;text-align:center;margin-top: -10px;">' . $docNo . '
                             </p>
                         </td>
@@ -2161,9 +2177,10 @@ class RenderInvoice
             // $pdf->setFooter($footer);
 
             $qr_img = '';
-            $qr_name = \str_replace('/', '_', $dataHead->no_invoice);
+            $qr_name = \str_replace('/', '_', $docNo);
             $qr = DB::table('qr_documents')->where('file', $qr_name)->where('type_document', 'invoice')->first();
             $customNeedsSignature = self::shouldRenderSignature($customInvoice->harga->nilai_tagihan, $forceSignature, $asProforma);
+            $docTitle = $asProforma ? 'PROFORMA INVOICE' : 'INVOICE';
             if ($qr) {
                 $qr_img = '<img src="' . public_path() . '/qr_documents/' . $qr->file . '.svg" width="50px" height="50px"><br>'
                     . ($customNeedsSignature ? $qr->kode_qr : '');
@@ -2192,7 +2209,7 @@ class RenderInvoice
                 src="' . public_path() . '/img/isl_logo.png" alt="ISL">
                 </td>
                 <td style="width: 33.33%; text-align: center;">
-                <h5 style="text-align:center; font-size:10px;"><b><u>INVOICE</u></b></h5>
+                <h5 style="text-align:center; font-size:10px;"><b><u>' . $docTitle . '</u></b></h5>
                 <p style="font-size: 10px;text-align:center;margin-top: -10px;">' . $docNo . '
                 </p>
                 </td>
@@ -2421,7 +2438,7 @@ class RenderInvoice
             ');
 
             $qr_img = '';
-            $qr_name = \str_replace("/", "_", $dataHead->no_invoice);
+            $qr_name = \str_replace("/", "_", $docNo);
             $qr = DB::table('qr_documents')->where('file', $qr_name)->where('type_document', 'invoice')->first();
             $customNeedsSignature = self::shouldRenderSignature($customInvoice->harga->nilai_tagihan, $forceSignature, $asProforma);
             if ($qr) {

@@ -7,6 +7,7 @@ use App\Models\AksesMenu;
 use App\Models\Invoice;
 use App\Models\MasterKaryawan;
 use App\Services\RenderInvoice;
+use App\Services\SummaryInvoiceSync;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -253,6 +254,12 @@ class ReleaseFakturPajakController extends Controller
 
             DB::commit();
 
+            try {
+                SummaryInvoiceSync::upsertByNoInvoice($noInvoice);
+            } catch (\Throwable $syncErr) {
+                // release sudah sukses — sync gagal tidak rollback
+            }
+
             return response()->json([
                 'message' => 'Faktur pajak berhasil di-release',
                 'data' => [
@@ -331,6 +338,12 @@ class ReleaseFakturPajakController extends Controller
             (new RenderInvoice())->renderInvoice($inv->no_invoice);
 
             DB::commit();
+
+            try {
+                SummaryInvoiceSync::upsertByNoInvoice($inv->no_invoice);
+            } catch (\Throwable $syncErr) {
+                // upload sudah sukses
+            }
 
             return response()->json([
                 'success' => $isCorrection
