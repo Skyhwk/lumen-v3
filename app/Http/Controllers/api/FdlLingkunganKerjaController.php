@@ -246,18 +246,18 @@ class FdlLingkunganKerjaController extends Controller
                             $id_header = $header->id;
 
                             // Simpan ke WsValueLingkungan
-                            WsValueLingkungan::updateOrCreate(
-                                [
-                                    'lingkungan_header_id' => $id_header,
-                                    'no_sampel' => $data->no_sampel,
-                                ],
-                                [
-                                    'C17' => $hasil['hasil'],
-                                    'tanggal_terima' => $tanggalTerima,
-                                    'created_at' => Carbon::now()->format('Y-m-d H:i:s'),
-                                    'created_by' => $this->karyawan,
-                                ]
-                            );
+                            // WsValueLingkungan::updateOrCreate(
+                            //     [
+                            //         'lingkungan_header_id' => $id_header,
+                            //         'no_sampel' => $data->no_sampel,
+                            //     ],
+                            //     [
+                            //         'C17' => $hasil['hasil'],
+                            //         'tanggal_terima' => $tanggalTerima,
+                            //         'created_at' => Carbon::now()->format('Y-m-d H:i:s'),
+                            //         'created_by' => $this->karyawan,
+                            //     ]
+                            // );
 
                             // Simpan ke WsValueUdara
                             WsValueUdara::updateOrCreate(
@@ -366,14 +366,14 @@ class FdlLingkunganKerjaController extends Controller
 
                             $udaraUpdate['satuan'] = $satuan;
 
-                            // Save Lingkungan
-                            WsValueLingkungan::updateOrCreate(
-                                [
-                                    'lingkungan_header_id' => $header->id,
-                                    'no_sampel' => $data->no_sampel,
-                                ],
-                                $lingkunganUpdate
-                            );
+                            // Save Lingkungan (non aktif)
+                            // WsValueLingkungan::updateOrCreate(
+                            //     [
+                            //         'lingkungan_header_id' => $header->id,
+                            //         'no_sampel' => $data->no_sampel,
+                            //     ],
+                            //     $lingkunganUpdate
+                            // );
 
                             // Save Udara
                             WsValueUdara::updateOrCreate(
