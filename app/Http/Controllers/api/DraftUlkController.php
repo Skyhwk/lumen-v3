@@ -666,6 +666,7 @@ class DraftUlkController extends Controller
             // Ambil data LHP jika ada
             $cek_lhp = LhpsLingHeader::with('lhpsLingDetail', 'lhpsLingCustom')
                 ->where('no_lhp', $request->cfr)
+                ->where('is_active', true)
                 ->first();
             // dd($cek_lhp->is_many_sampel);
             // ==============================
@@ -675,6 +676,7 @@ class DraftUlkController extends Controller
                 $data_entry   = [];
                 $data_custom  = [];
                 $cek_regulasi = [];
+                $customRegulations = [];
 
                 // Ambil data detail dari LHP (existing entry)
                 foreach ($cek_lhp->lhpsLingDetail as $val) {
@@ -743,12 +745,13 @@ class DraftUlkController extends Controller
                     // Bentuk data_custom
                     foreach ($regulasi_custom as $item) {
                         // dd($item['page']);
-                        if (empty($item['page'])) {
+                        if (empty($item['page']) || empty($item['id'])) {
                             continue;
                         }
 
                         $id_regulasi = (string) "id_" . $item['id'] . '-' . $item['page'];
                         $page        = $item['page'];
+                        $customRegulations[$id_regulasi] = $item['id'];
 
                         if (! empty($groupedCustom[$page])) {
                             foreach ($groupedCustom[$page] as $val) {
@@ -773,13 +776,20 @@ class DraftUlkController extends Controller
                     }
                 }
 
-                $defaultMethods = Parameter::where('is_active', true)
-                    ->where('id_kategori', 4)
-                    ->whereNotNull('method')
-                    ->pluck('method')
-                    ->unique()
-                    ->values()
-                    ->toArray();
+                $savedSamples = array_values(array_unique(array_filter(array_column($data_entry, 'no_sampel'))));
+                [$newRows, $newCustom, $methods, $newSampleCount] = $this->buildWorksheetDraftRows(
+                    $request, array_values(array_unique($customRegulations)), $savedSamples
+                );
+
+                $data_entry = array_merge($data_entry, $newRows);
+                foreach ($customRegulations as $key => $regulationId) {
+                    $savedCustomSamples = array_column($data_custom[$key] ?? [], 'no_sampel');
+                    foreach ($newCustom[$regulationId] ?? [] as $row) {
+                        if (!in_array($row['no_sampel'], $savedCustomSamples, true)) {
+                            $data_custom[$key][] = $row;
+                        }
+                    }
+                }
 
                 $data_entry = collect($data_entry)->sortBy([
                     ['tanggal_sampling', 'asc'],
@@ -793,14 +803,12 @@ class DraftUlkController extends Controller
                 //     ['parameter', 'asc']
                 // ])->values()->toArray();
 
-                array_push($defaultMethods, '-');
-
                 return response()->json([
                     'status'             => true,
                     'data'               => $data_entry,
                     'next_page'          => $data_custom,
-                    'spesifikasi_method' => $defaultMethods,
-                    'many_no_sampel'     => $cek_lhp->is_many_sampel,
+                    'spesifikasi_method' => $methods,
+                    'many_no_sampel'     => $cek_lhp->is_many_sampel || count($savedSamples) + $newSampleCount > 1,
                     'keterangan'         => [
                         '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
@@ -808,112 +816,16 @@ class DraftUlkController extends Controller
                     ],
                 ], 201);
             } else {
-                $mainData         = [];
-                $otherRegulations = [];
-                $methodsUsed      = [];
-
-                $validasi = OrderDetail::with([
-                    'udaraLingkungan',
-                    'udaraMicrobio',
-                    'udaraSubKontrak',
-                    'udaraDirect',
-                    'udaraPartikulat',
-                    'udaraDebu'
-                ])
-                    ->where('cfr', $request->cfr)
-                    ->get();
-                $manyNoSampel = count($validasi) > 1 ? true : false;
-                $listData = collect(); // <- PENTING: pakai collect
-
-
-                foreach ($validasi as $items) {
-                    $lingkungan = $items->udaraLingkungan;
-                    $microbio   = $items->udaraMicrobio;
-                    $subKontrak = $items->udaraSubKontrak;
-                    $direct     = $items->udaraDirect;
-                    $partikulat = $items->udaraPartikulat;
-                    $debu       = $items->udaraDebu;
-
-                    $detail = collect()
-                        ->merge($lingkungan)
-                        ->merge($microbio)
-                        ->merge($subKontrak)
-                        ->merge($direct)
-                        ->merge($partikulat)
-                        ->merge($debu);
-
-                    // MERGE ke $listData, bukan replace
-                    $listData = $listData->merge(
-                        $detail->map(function ($item) {
-                            $newQuery = Parameter::where('nama_lab', $item->parameter)
-                                ->where('id_kategori', '4')
-                                ->where('is_active', true)
-                                ->first();
-                                // dump($item->no_sampel);
-                            return [
-                                'id'            => $item->id,
-                                'id_parameter'  => $newQuery->id ?? null,
-                                'parameter'     => $newQuery->nama_lhp ?? $newQuery->nama_regulasi,
-                                'nama_lab'      => $item->parameter,
-                                'penamaan_titik'    => $item->ws_udara->detailLingkunganKerja->keterangan ?? null,
-                                'tanggal_sampling'    => $items->tanggal_sampling ?? null,
-                                'satuan'        => $newQuery->satuan,
-                                'method'        => $newQuery->method,
-                                'status'        => $newQuery->status,
-                                'no_sampel'     => $item->no_sampel,
-                                'durasi'        => $item->ws_udara->durasi ?? null,
-                                'ws_udara'      => collect($item->ws_udara)->toArray(),
-                                'ws_lingkungan' => collect($item->ws_value_linkungan)->toArray(),
-                            ];
-                        })
-                    );
-                }
-
-                $parameters = Parameter::where(['id_kategori' => 4, 'is_active' => true])->whereIn('nama_lab', $listData->pluck('nama_lab'))->get()->map(fn($item) => ['id' => $item->id, 'parameter' => $item->nama_lab]);
-                $mdlUdara = MdlUdaraService::loadForParameterIds($parameters->pluck('id'));
-                $getHasilUji = fn ($index, $parameterId, $hasilUji) => MdlUdaraService::formatHasilUjiForDisplay(
-                    $hasilUji,
-                    (int) $index,
-                    $parameterId,
-                    $mdlUdara
+                [$mainData, $otherRegulations, $resultMethods, $sampleCount] = $this->buildWorksheetDraftRows(
+                    $request, (array) $request->other_regulasi
                 );
-
-                foreach ($listData as $item) {
-                    $entry      = $this->formatEntry((object) $item, $request->regulasi, $methodsUsed, $getHasilUji);
-                    $mainData[] = $entry;
-
-                    if ($request->other_regulasi) {
-                        $kosongBuatRef = []; // kalau gaada nanti eror soalnya &methodUsed harus by ref bukan literal
-                        foreach ($request->other_regulasi as $id_regulasi) {
-                            $otherRegulations[$id_regulasi][] = $this->formatEntry((object) $item, $id_regulasi, $kosongBuatRef, $getHasilUji);
-                        }
-                    }
-                }
-                // Sort mainData
-                $mainData = collect($mainData)->sortBy([
-                    ['tanggal_sampling', 'asc'],
-                    ['no_sampel', 'asc'],
-                    ['parameter', 'asc']
-                ])->values()->toArray();
-
-                // Sort otherRegulations
-                foreach ($otherRegulations as $id => $regulations) {
-                    $otherRegulations[$id] = collect($regulations)->sortBy(fn($item) => mb_strtolower($item['parameter']))->values()->toArray();
-                }
-                $methodsUsed    = array_values(array_unique($methodsUsed));
-                $defaultMethods = Parameter::where('is_active', true)->where('id_kategori', 4)
-                    ->whereNotNull('method')->groupBy('method')
-                    ->pluck('method')->toArray();
-                $resultMethods = array_values(array_unique(array_merge($methodsUsed, $defaultMethods)));
-
-                array_push($resultMethods, '-');
 
                 return response()->json([
                     'status'             => true,
                     'data'               => $mainData,
                     'next_page'          => $otherRegulations,
                     'spesifikasi_method' => $resultMethods,
-                    'many_no_sampel'     => $manyNoSampel,
+                    'many_no_sampel'     => $sampleCount > 1,
                     'keterangan'         => [
                         '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
@@ -929,6 +841,120 @@ class DraftUlkController extends Controller
                 'file'    => $e->getFile(),
             ], 500);
         }
+    }
+
+    private function readyDraftSamples(string $cfr)
+    {
+        return OrderDetail::where('cfr', $cfr)
+            ->where('is_active', true)
+            ->where('kategori_3', '27-Udara Lingkungan Kerja')
+            ->where('status', 2);
+    }
+
+    private function buildWorksheetDraftRows(Request $request, array $otherRegulationIds, ?array $savedSamples = null): array
+    {
+        $mainData         = [];
+        $otherRegulations = [];
+        $methodsUsed      = [];
+
+        $query = $savedSamples === null
+            ? OrderDetail::where('cfr', $request->cfr)
+            : $this->readyDraftSamples($request->cfr)->whereNotIn('no_sampel', $savedSamples);
+
+        $validasi = $query->with([
+            'udaraLingkungan',
+            'udaraMicrobio',
+            'udaraSubKontrak',
+            'udaraDirect',
+            'udaraPartikulat',
+            'udaraDebu'
+        ])->get();
+        $listData = collect(); // <- PENTING: pakai collect
+
+
+        foreach ($validasi as $items) {
+            $lingkungan = $items->udaraLingkungan;
+            $microbio   = $items->udaraMicrobio;
+            $subKontrak = $items->udaraSubKontrak;
+            $direct     = $items->udaraDirect;
+            $partikulat = $items->udaraPartikulat;
+            $debu       = $items->udaraDebu;
+
+            $detail = collect()
+                ->merge($lingkungan)
+                ->merge($microbio)
+                ->merge($subKontrak)
+                ->merge($direct)
+                ->merge($partikulat)
+                ->merge($debu);
+
+            // MERGE ke $listData, bukan replace
+            $listData = $listData->merge(
+                $detail->map(function ($item) use ($items) {
+                    $newQuery = Parameter::where('nama_lab', $item->parameter)
+                        ->where('id_kategori', '4')
+                        ->where('is_active', true)
+                        ->first();
+                        // dump($item->no_sampel);
+                    return [
+                        'id'            => $item->id,
+                        'id_parameter'  => $newQuery->id ?? null,
+                        'parameter'     => $newQuery->nama_lhp ?? $newQuery->nama_regulasi,
+                        'nama_lab'      => $item->parameter,
+                        'penamaan_titik'    => $item->ws_udara->detailLingkunganKerja->keterangan ?? null,
+                        'tanggal_sampling'    => $items->tanggal_sampling ?? null,
+                        'satuan'        => $newQuery->satuan,
+                        'method'        => $newQuery->method,
+                        'status'        => $newQuery->status,
+                        'no_sampel'     => $item->no_sampel,
+                        'durasi'        => $item->ws_udara->durasi ?? null,
+                        'ws_udara'      => collect($item->ws_udara)->toArray(),
+                        'ws_lingkungan' => collect($item->ws_value_linkungan)->toArray(),
+                    ];
+                })
+            );
+        }
+
+        $parameters = Parameter::where(['id_kategori' => 4, 'is_active' => true])->whereIn('nama_lab', $listData->pluck('nama_lab'))->get()->map(fn($item) => ['id' => $item->id, 'parameter' => $item->nama_lab]);
+        $mdlUdara = MdlUdaraService::loadForParameterIds($parameters->pluck('id'));
+        $getHasilUji = fn ($index, $parameterId, $hasilUji) => MdlUdaraService::formatHasilUjiForDisplay(
+            $hasilUji,
+            (int) $index,
+            $parameterId,
+            $mdlUdara
+        );
+
+        foreach ($listData as $item) {
+            $entry      = $this->formatEntry((object) $item, $request->regulasi, $methodsUsed, $getHasilUji);
+            $mainData[] = $entry;
+
+            if ($otherRegulationIds) {
+                $kosongBuatRef = []; // kalau gaada nanti eror soalnya &methodUsed harus by ref bukan literal
+                foreach ($otherRegulationIds as $id_regulasi) {
+                    $otherRegulations[$id_regulasi][] = $this->formatEntry((object) $item, $id_regulasi, $kosongBuatRef, $getHasilUji);
+                }
+            }
+        }
+        // Sort mainData
+        $mainData = collect($mainData)->sortBy([
+            ['tanggal_sampling', 'asc'],
+            ['no_sampel', 'asc'],
+            ['parameter', 'asc']
+        ])->values()->toArray();
+
+        // Sort otherRegulations
+        foreach ($otherRegulations as $id => $regulations) {
+            $otherRegulations[$id] = collect($regulations)->sortBy(fn($item) => mb_strtolower($item['parameter']))->values()->toArray();
+        }
+        $methodsUsed    = array_values(array_unique($methodsUsed));
+        $defaultMethods = Parameter::where('is_active', true)->where('id_kategori', 4)
+            ->whereNotNull('method')->groupBy('method')
+            ->pluck('method')->toArray();
+        $resultMethods = array_values(array_unique(array_merge($methodsUsed, $defaultMethods)));
+
+        array_push($resultMethods, '-');
+
+        return [$mainData, $otherRegulations, $resultMethods, $validasi->count()];
     }
 
     private function formatEntry($val, $regulasiId, &$methodsUsed = [], $getHasilUji)
@@ -1067,6 +1093,27 @@ class DraftUlkController extends Controller
     public function handleApprove(Request $request, $isManual = true)
     {
         try {
+            $data = LhpsLingHeader::where('no_lhp', $request->no_lhp)
+                ->where('is_active', true)
+                ->first();
+            if (!$data) {
+                return response()->json([
+                    'message' => 'Data draft Udara Lingkungan Kerja no LHP ' . $request->no_lhp . ' tidak ditemukan',
+                    'status'  => false,
+                ], 404);
+            }
+
+            $noSampel = array_map('trim', explode(',', $request->noSampel));
+            $savedSamples = $data->lhpsLingDetail()->whereNotNull('no_sampel')->pluck('no_sampel')->all();
+            $unsavedSamples = array_diff($noSampel, $savedSamples);
+            if ($unsavedSamples && count(array_unique(array_filter(array_merge($noSampel, $savedSamples)))) > 1
+                && $this->readyDraftSamples($request->no_lhp)->whereIn('no_sampel', $unsavedSamples)->exists()) {
+                return response()->json([
+                    'message' => 'Ada sampel baru yang belum tersimpan. Buka Edit Draft dan simpan sebelum approve.',
+                    'status' => false,
+                ], 422);
+            }
+
             if ($isManual) {
                 $konfirmasiLhp = KonfirmasiLhp::where('no_lhp', $request->no_lhp)->first();
 
@@ -1090,11 +1137,6 @@ class DraftUlkController extends Controller
 
                 $konfirmasiLhp->save();
             }
-            $data = LhpsLingHeader::where('no_lhp', $request->no_lhp)
-                ->where('is_active', true)
-                ->first();
-            $noSampel = array_map('trim', explode(',', $request->noSampel));
-
             $qr = QrDocument::where('id_document', $data->id)
                 ->where('type_document', 'LHP_AMBIENT')
                 ->where('is_active', 1)
@@ -1161,12 +1203,6 @@ class DraftUlkController extends Controller
                     'periode'          => $cekDetail->periode,
                     'karyawan'         => $this->karyawan
                 ]);
-            } else {
-                DB::rollBack();
-                return response()->json([
-                    'message' => 'Data draft Udara Ambient no LHP ' . $request->no_lhp . ' tidak ditemukan',
-                    'status'  => false,
-                ], 404);
             }
 
             DB::commit();
