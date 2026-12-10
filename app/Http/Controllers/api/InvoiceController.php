@@ -41,6 +41,14 @@ class InvoiceController extends Controller
 
             $data = SummaryInvoice::query()
                 ->whereYear('summary_invoice.tgl_invoice', $year)
+                // Inverse Generate Invoice (is_emailed=0): menu Invoice hanya yang sudah email.
+                ->whereExists(function ($q) {
+                    $q->select(DB::raw(1))
+                        ->from('invoice')
+                        ->whereColumn('invoice.no_invoice', 'summary_invoice.no_invoice')
+                        ->where('invoice.is_active', true)
+                        ->where('invoice.is_emailed', true);
+                })
                 ->leftJoin('request_quotation', 'summary_invoice.document', '=', 'request_quotation.no_document')
                 ->leftJoin('request_quotation_kontrak_H', 'summary_invoice.document', '=', 'request_quotation_kontrak_H.no_document')
                 ->select(
