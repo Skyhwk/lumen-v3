@@ -3,21 +3,21 @@
 namespace App\Http\Controllers\api;
 
 use App\Models\QuotationNonKontrak;
-use SimpleSoftwareIO\QrCode\Facades\QrCode;
 use App\Models\QuotationKontrakH;
 use App\Models\QuotationKontrakD;
 use App\Models\OrderHeader;
 use App\Models\MasterKaryawan;
 use App\Models\OrderDetail;
 use App\Models\Invoice;
-use App\Services\GenerateQrDocument;
 use App\Http\Controllers\Controller;
 use App\Services\DateColumnFilterService;
+use App\Services\InvoiceNumber;
 use App\Services\RenderInvoice;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
@@ -28,26 +28,11 @@ use Yajra\Datatables\Datatables;
 
 class CreateInvoiceController extends Controller
 {
-    private static function generatePDF($noInvoice)
-    {
-        try {
-            $render = new RenderInvoice();
-            $render->renderInvoice($noInvoice);
-            return true; // Jika sukses
-        } catch (\Exception $e) {
-            return [
-                'success' => false,
-                'error' => $e->getMessage(),
-            ];
-        }
-    }
-
     public function renderInvoice(Request $request)
     {
         // dd($request->all());
         try {
-            $render = new RenderInvoice();
-            $render->renderInvoice($request->no_invoice);
+            (new RenderInvoice())->renderInvoicePair($request->no_invoice);
             return true; // Jika sukses
         } catch (\Exception $e) {
             return [
@@ -59,17 +44,96 @@ class CreateInvoiceController extends Controller
 
     public function forceGenerate(Request $request)
     {
-        // dd('force generate');
         try {
-            $render = new RenderInvoice();
-            $render->renderInvoice($request->no_invoice);
-            if ($render) {
-                return response()->json(Invoice::where('no_invoice', $request->no_invoice)->first()->filename, 200);
+            $invoice = Invoice::where('no_invoice', $request->no_invoice)
+                ->where('is_active', true)
+                ->first();
+            if (!$invoice) {
+                return response()->json(['message' => 'Invoice tidak ditemukan'], 404);
             }
+
+            (new RenderInvoice())->renderInvoicePair($request->no_invoice);
+
+            $invoice->refresh();
+            $tagihan = (float) ($invoice->nilai_tagihan ?? 0);
+            $pelunasan = (float) ($invoice->nilai_pelunasan ?? 0);
+            $isPaid = $tagihan > 0 && $pelunasan > 0 && abs($pelunasan - $tagihan) <= 10;
+            // View proforma hanya jika flag invoice = 1 (+ ada file).
+            $useProforma = (int) ($invoice->is_proforma_invoice ?? 0) === 1
+                && !empty($invoice->filename_proforma);
+            $viewFile = $useProforma
+                ? $invoice->filename_proforma
+                : ($invoice->upload_file ?: $invoice->filename);
+
+            return response()->json([
+                'filename' => $invoice->filename,
+                'filename_proforma' => $invoice->filename_proforma,
+                'no_proforma_invoice' => $invoice->no_proforma_invoice,
+                'is_proforma_invoice' => (int) ($invoice->is_proforma_invoice ?? 0),
+                'view_filename' => $viewFile,
+                'view_folder' => $useProforma ? 'invoice-proforma' : 'invoice',
+                'is_proforma_view' => $useProforma,
+                'is_paid' => $isPaid,
+            ], 200);
         } catch (\Throwable $th) {
             return response()->json([
                 'message' => $th->getMessage(),
             ], 401);
+        }
+    }
+
+    /**
+     * Render ulang PDF proforma (+ QR document) lalu kembalikan path untuk download FE.
+     */
+    public function downloadProforma(Request $request)
+    {
+        try {
+            $noInvoice = trim((string) $request->input('no_invoice', ''));
+            if ($noInvoice === '') {
+                return response()->json(['message' => 'No. Invoice wajib diisi'], 422);
+            }
+
+            $invoice = Invoice::where('no_invoice', $noInvoice)
+                ->where('is_active', true)
+                ->first();
+            if (!$invoice) {
+                return response()->json(['message' => 'Invoice tidak ditemukan'], 404);
+            }
+
+            $noProforma = trim((string) ($invoice->no_proforma_invoice ?? ''));
+            if ($noProforma === '') {
+                return response()->json([
+                    'message' => 'Invoice ini tidak memiliki nomor proforma',
+                ], 422);
+            }
+
+            (new RenderInvoice())->renderInvoice($noInvoice, false, false, true);
+
+            $invoice->refresh();
+            $filename = $invoice->filename_proforma;
+            if (empty($filename)) {
+                return response()->json(['message' => 'Gagal membuat file proforma'], 500);
+            }
+
+            $relativePath = 'invoice-proforma/' . $filename;
+            $absolutePath = public_path($relativePath);
+            if (!is_file($absolutePath)) {
+                return response()->json(['message' => 'File proforma tidak ditemukan di server'], 404);
+            }
+
+            return response()->json([
+                'message' => 'ok',
+                'filename' => $filename,
+                'folder' => 'invoice-proforma',
+                'no_document' => $noProforma,
+                'no_invoice' => $invoice->no_invoice,
+                'no_proforma_invoice' => $noProforma,
+                'download_name' => $filename,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'message' => $th->getMessage() ?: 'Gagal download proforma',
+            ], 500);
         }
     }
 
@@ -130,20 +194,19 @@ class CreateInvoiceController extends Controller
 
     public function insertData(Request $request)
     {
-        DB::beginTransaction();
-        try {
-            if ($request->data) {
-                $splitData = array_map(function ($item) {
-                    return explode('_', $item);
-                }, $request->data);
+        if (!is_array($request->data) || empty($request->data)) {
+            return response()->json(['message' => 'Pilih minimal satu order untuk membuat invoice.'], 422);
+        }
 
-                foreach ($splitData as $item) {
-                    $allDocument[] = $item[0];
-                    $allOrders[] = $item[1];
-                }
-            }
-            $cek_rekening = $request->rekening == 'ppn' ? '4976688988' : '4978881988';
-            if (count($allOrders) >= 1) {
+        $lockName = null;
+        try {
+            $lockName = InvoiceNumber::acquireCreationLock();
+
+            return DB::transaction(function () use ($request) {
+                $allOrders = array_map(function ($item) {
+                    return explode('_', $item)[1];
+                }, $request->data);
+                $cek_rekening = $request->rekening == 'ppn' ? '4976688988' : '4978881988';
                 $invoiceYear = explode("-", $request->tgl_invoice)[0];
 
                 if ($request->faktur_pajak != "") {
@@ -159,24 +222,8 @@ class CreateInvoiceController extends Controller
                     }
                 }
 
-                // Buat nomor invoice
-                $shortYear = substr($invoiceYear, -2);
-
-                $lastInvoice = Invoice::where('rekening', $cek_rekening)
-                    ->whereYear('tgl_invoice', $invoiceYear)
-                    ->where('no_invoice', 'like', '%' . $shortYear . '%')
-                    ->orderBy('no_invoice', 'desc')
-                    ->value('no_invoice');
-
-                $rekPpn = $request->rekening == 'ppn' ? '4976688988' : '4978881988';
-                $prefix = $request->rekening == 'ppn' ? 'INV' : 'IV';
-                if ($invoiceYear == '2024') {
-                    $defaultNo = $request->rekening == 'ppn' ? '06767' : '00531';
-                } else {
-                    $defaultNo = '00001';
-                }
-                $no = $lastInvoice ? str_pad(intval(substr($lastInvoice, -5)) + 1, 5, "0", STR_PAD_LEFT) : $defaultNo;
-                $noInvoice = "ISL/{$prefix}/{$shortYear}{$no}";
+                $noInvoice = InvoiceNumber::next($cek_rekening, (string) $request->rekening, $invoiceYear);
+                $proformaFields = InvoiceNumber::proformaFields($noInvoice);
 
                 $expired = date('Y-m-d', strtotime($request->tgl_jatuh_tempo . ' + 2 years'));
                 // dd($expired);
@@ -261,7 +308,7 @@ class CreateInvoiceController extends Controller
                             $nilaiTagihan = $bagiHarga + $simpanHarga;
                         }
                     }
-                    $insert[] = [
+                    $insert[] = array_merge([
                         'no_quotation' => $getDetail->no_document,
                         'periode' => $periode,
                         'no_order' => $item,
@@ -296,74 +343,24 @@ class CreateInvoiceController extends Controller
                         'is_generate' => 0,
                         'is_active' => 1,
                         'expired' => $expired,
-                    ];
+                    ], $proformaFields);
                 }
                 DB::table('invoice')->insert($insert);
+
+                app(RenderInvoice::class)->renderInvoicePair($noInvoice);
+
+                return response()->json(['message' => 'Data Has been Create'], 201);
+            });
+        } catch (\Throwable $exception) {
+            Log::error('CreateInvoiceController: gagal membuat invoice.', ['exception' => $exception]);
+
+            return response()->json([
+                'message' => 'Gagal membuat invoice dan dokumennya. Silakan coba lagi.',
+            ], 500);
+        } finally {
+            if ($lockName !== null) {
+                InvoiceNumber::releaseCreationLock($lockName);
             }
-
-            // $filename = \str_replace("/", "_", $noInvoice);
-            // $path = public_path() . "/qr_documents/" . $filename . '.svg';
-            // $link = 'https://www.intilab.com/validation/';
-            // $unique = 'isldc' . (int)floor(microtime(true) * 1000);
-
-            // QrCode::size(200)->generate($link . $unique, $path);
-
-            // $dataQr = [
-            //     'type_document' => 'invoice',
-            //     'kode_qr' => $unique,
-            //     'file' => $filename,
-            //     'data' => json_encode([
-            //         'no_document' => $noInvoice,
-            //         'nama_customer' => $getDetail->nama_perusahaan,
-            //         'type_document' => 'invoice'
-            //     ]),
-            //     'created_at' => DATE('Y-m-d H:i:s'),
-            //     'created_by' => $this->karyawan,
-            // ];
-
-            // DB::table('qr_documents')->insert($dataQr);
-            $invoice = Invoice::where('is_active', true)->where('no_invoice', $noInvoice)->first();
-            $filename = \str_replace("/", "_", $noInvoice);
-            $path = public_path() . "/qr_documents/" . $filename . '.svg';
-            $link = 'https://www.intilab.com/validation/';
-            $unique = 'isldc' . (int) floor(microtime(true) * 1000);
-
-            $getDetail = Invoice::select('order_header.nama_perusahaan')
-                ->leftJoin('order_header', 'invoice.no_order', '=', 'order_header.no_order')
-                ->where('invoice.no_invoice', $noInvoice)
-                ->where('invoice.is_active', true)
-                ->first();
-
-            QrCode::size(200)->generate($link . $unique, $path);
-            $dataQr = [
-                'type_document' => 'invoice',
-                'kode_qr' => $unique,
-                'file' => $filename,
-                'data' => json_encode([
-                    'no_document' => $request->no_invoice,
-                    'nama_customer' => $getDetail->nama_perusahaan,
-                    'type_document' => 'invoice',
-                    'Tanggal_Pengesahan' => Carbon::parse($invoice->tgl_invoice)->locale('id')->isoFormat('DD MMMM YYYY'),
-                    'Disahkan_Oleh' => $invoice->nama_pj,
-                    'Jabatan' => $invoice->jabatan_pj
-                ]),
-                'created_at' => Carbon::now(),
-                'created_by' => $this->karyawan,
-            ];
-
-            DB::table('qr_documents')->insert($dataQr);
-            self::generatePDF($noInvoice);
-            // dd('masukkkk');
-            DB::commit();
-            return response()->json([
-                'message' => 'Data Has been Create',
-            ], 201);
-        } catch (\Exception $th) {
-            DB::rollback();
-            dd($th);
-            return response()->json([
-                'message' => $th->getMessage(),
-            ], 401);
         }
     }
 
