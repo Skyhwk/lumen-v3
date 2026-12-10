@@ -5,7 +5,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Backfill no_proforma_invoice untuk semua invoice yang masih kosong.
+ * Backfill no_proforma_invoice untuk invoice tahun 2026 yang masih kosong.
  * - ISL/INV/xxxxx → ISL/PRO-INV/xxxxx
  * - ISL/IV/xxxxx  → ISL/PRO-IV/xxxxx
  * is_proforma_invoice TIDAK diubah (tetap default/nilai existing).
@@ -20,6 +20,8 @@ return new class extends Migration
 
         DB::table('invoice')
             ->select(['id', 'no_invoice', 'no_proforma_invoice'])
+            ->where('tgl_invoice', '>=', '2026-01-01')
+            ->where('tgl_invoice', '<', '2027-01-01')
             ->where(function ($q) {
                 $q->whereNull('no_proforma_invoice')
                     ->orWhere('no_proforma_invoice', '');

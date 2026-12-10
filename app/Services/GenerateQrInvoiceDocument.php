@@ -42,25 +42,26 @@ class GenerateQrInvoiceDocument
         }
 
         $path = $dir . DIRECTORY_SEPARATOR . $filename . '.svg';
-        $existsRow = DB::table('qr_documents')
+        $existingQr = DB::table('qr_documents')
             ->where('file', $filename)
             ->where('type_document', 'invoice')
-            ->exists();
+            ->first(['kode_qr']);
 
-        if (is_file($path) && $existsRow) {
+        if ($existingQr && is_file($path)) {
             return;
         }
 
         $link = 'https://www.intilab.com/validation/';
-        $unique = 'isldc' . (int) floor(microtime(true) * 1000)
+        $code = $existingQr->kode_qr ?? ('isldc' . (int) floor(microtime(true) * 1000)
             . ($isProforma ? 'p' : 'i')
-            . substr(str_replace('.', '', uniqid('', true)), -6);
+            . substr(str_replace('.', '', uniqid('', true)), -6));
 
-        if (!is_file($path)) {
-            QrCode::size(200)->generate($link . $unique, $path);
+        $svg = (string) QrCode::size(200)->generate($link . $code);
+        if (file_put_contents($path, $svg) !== strlen($svg)) {
+            throw new \RuntimeException("Gagal membuat QR untuk dokumen {$noDocument}.");
         }
 
-        if ($existsRow) {
+        if ($existingQr) {
             return;
         }
 
@@ -75,7 +76,7 @@ class GenerateQrInvoiceDocument
 
         DB::table('qr_documents')->insert([
             'type_document' => 'invoice',
-            'kode_qr' => $unique,
+            'kode_qr' => $code,
             'file' => $filename,
             'data' => json_encode([
                 'no_document' => $noDocument,
