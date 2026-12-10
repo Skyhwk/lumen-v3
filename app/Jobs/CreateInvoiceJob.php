@@ -613,36 +613,17 @@ class CreateInvoiceJob extends Job
 
     private function generateQrInvoice($noInvoice, $insert)
     {
-        // Unit test (sqlite / tanpa QrCode facade) tidak perlu generate file QR.
-        if (($GLOBALS['APP_ENV'] ?? $_ENV['APP_ENV'] ?? getenv('APP_ENV') ?: null) === 'testing') {
-            return;
-        }
-
-        $filename = str_replace('/', '_', $noInvoice);
-        $path = public_path() . '/qr_documents/' . $filename . '.svg';
-
-        if (!file_exists($path)) {
-            $link = 'https://www.intilab.com/validation/';
-            $unique = 'isldc' . (int) floor(microtime(true) * 1000);
-
-            QrCode::size(200)->generate($link . $unique, $path);
-
-            DB::table('qr_documents')->insert([
-                'type_document' => 'invoice',
-                'kode_qr' => $unique,
-                'file' => $filename,
-                'data' => json_encode([
-                    'no_document' => $noInvoice,
-                    'nama_customer' => $insert['nama_perusahaan'],
-                    'type_document' => 'invoice',
-                    'Tanggal_Pengesahan' => Carbon::parse($insert['tgl_invoice'])->locale('id')->isoFormat('DD MMMM YYYY'),
-                    'Disahkan_Oleh' => $insert['nama_pj'],
-                    'Jabatan' => $insert['jabatan_pj'],
-                ]),
-                'created_at' => Carbon::now(),
-                'created_by' => 'System',
-            ]);
-        }
+        \App\Services\GenerateQrInvoiceDocument::ensureForInvoice(
+            $noInvoice,
+            $insert['no_proforma_invoice'] ?? null,
+            [
+                'nama_perusahaan' => $insert['nama_perusahaan'] ?? null,
+                'tgl_invoice' => $insert['tgl_invoice'] ?? null,
+                'nama_pj' => $insert['nama_pj'] ?? null,
+                'jabatan_pj' => $insert['jabatan_pj'] ?? null,
+                'created_by' => $insert['created_by'] ?? 'System',
+            ]
+        );
     }
 
     private function renderInvoice(array $invoiceNumbers, $noDocument)

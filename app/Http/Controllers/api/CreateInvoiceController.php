@@ -345,10 +345,6 @@ class CreateInvoiceController extends Controller
 
             // DB::table('qr_documents')->insert($dataQr);
             $invoice = Invoice::where('is_active', true)->where('no_invoice', $noInvoice)->first();
-            $filename = \str_replace("/", "_", $noInvoice);
-            $path = public_path() . "/qr_documents/" . $filename . '.svg';
-            $link = 'https://www.intilab.com/validation/';
-            $unique = 'isldc' . (int) floor(microtime(true) * 1000);
 
             $getDetail = Invoice::select('order_header.nama_perusahaan')
                 ->leftJoin('order_header', 'invoice.no_order', '=', 'order_header.no_order')
@@ -356,24 +352,17 @@ class CreateInvoiceController extends Controller
                 ->where('invoice.is_active', true)
                 ->first();
 
-            QrCode::size(200)->generate($link . $unique, $path);
-            $dataQr = [
-                'type_document' => 'invoice',
-                'kode_qr' => $unique,
-                'file' => $filename,
-                'data' => json_encode([
-                    'no_document' => $request->no_invoice,
-                    'nama_customer' => $getDetail->nama_perusahaan,
-                    'type_document' => 'invoice',
-                    'Tanggal_Pengesahan' => Carbon::parse($invoice->tgl_invoice)->locale('id')->isoFormat('DD MMMM YYYY'),
-                    'Disahkan_Oleh' => $invoice->nama_pj,
-                    'Jabatan' => $invoice->jabatan_pj
-                ]),
-                'created_at' => Carbon::now(),
-                'created_by' => $this->karyawan,
-            ];
-
-            DB::table('qr_documents')->insert($dataQr);
+            \App\Services\GenerateQrInvoiceDocument::ensureForInvoice(
+                $noInvoice,
+                $invoice->no_proforma_invoice ?? null,
+                [
+                    'nama_customer' => $getDetail->nama_perusahaan ?? null,
+                    'tgl_invoice' => $invoice->tgl_invoice,
+                    'nama_pj' => $invoice->nama_pj,
+                    'jabatan_pj' => $invoice->jabatan_pj,
+                    'created_by' => $this->karyawan,
+                ]
+            );
             self::generatePDF($noInvoice);
             // dd('masukkkk');
             DB::commit();
