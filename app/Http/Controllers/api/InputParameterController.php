@@ -54,6 +54,7 @@ use App\Services\FunctionValue;
 use App\Services\AnalystRender;
 use App\Services\AnalystFormula;
 use App\Services\AutomatedFormula;
+use App\Services\HasilAnalisaAirService;
 
 // UTILS
 use Illuminate\Http\Request;
@@ -876,7 +877,7 @@ class InputParameterController extends Controller
 		// $analyst = TemplateAnalyst::where('unique_id', $request->unique_id)->first();
 		if($stp->name == 'TITRIMETRI' && ($stp->sample->nama_kategori == 'Air' || $stp->sample->nama_kategori == 'Padatan')) {
 			// dd('masuk titri');
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				$result = self::HelperTitrimetri($request, $stp, $repo_quota);
 				if($result->status == 200){
 					return response()->json([
@@ -897,7 +898,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 401);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				$vts = $request->vts;
 				$vtb = $request->vtb;
 				$kt = $request->kt;
@@ -979,7 +981,7 @@ class InputParameterController extends Controller
 		}else if($stp->name == 'GRAVIMETRI' && ($stp->sample->nama_kategori == 'Air' || $stp->sample->nama_kategori == 'Padatan')) {
 		// }else if(($analyst->nama == 'GRAVIMETRI A' || $analyst->nama == 'GRAVIMETRI B' || $analyst->nama == 'GRAVIMETRI') && ($stp->sample->nama_kategori == 'Air' || $stp->sample->nama_kategori == 'Padatan')) {
 			// dd('masuk');
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				$result = self::HelperGravimetri($request, $stp, $repo_quota);
 				if($result->status == 200){
 					return response()->json([
@@ -998,7 +1000,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 401);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				$parame = $request->parameter;
 				$par = Parameter::where('nama_lab', $parame)->where('id_kategori',$stp->category_id)->where('is_active',true)->first();
 
@@ -1086,7 +1089,7 @@ class InputParameterController extends Controller
 			$stp->sample->nama_kategori == 'Air'
 		) {
 
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$result = self::HelperColorimetri($request, $stp, $repo_quota);
 
@@ -1114,7 +1117,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 403);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$hp = $request->hp;
 					$fp = $request->fp;
@@ -1206,7 +1210,7 @@ class InputParameterController extends Controller
 				], 403);
 			}
 		}else if($stp->name == 'KIMIA PANGAN A' && $stp->sample->nama_kategori == 'Pangan'){
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$result = self::HelperKimiaPangan($request, $stp);
 				} else {
@@ -1222,7 +1226,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 403);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$hp = $request->hp;
 					$fp = $request->fp;
@@ -1314,7 +1319,7 @@ class InputParameterController extends Controller
 			&&
 			$stp->sample->nama_kategori == 'Padatan'
 		) {
-			if (isset($request->jenis_pengujian) && $request->jenis_pengujian == 'sample') {
+			if (isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)) {
 				if (isset($request->no_sample) && $request->no_sample != null) {
 					$result = self::HelperColorimetriPadatan($request, $stp);
                     return response()->json([
@@ -1334,7 +1339,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 403);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$hp = $request->hp;
 					$fp = $request->fp;
@@ -1532,7 +1538,7 @@ class InputParameterController extends Controller
 					}
 			}
 		}else if($stp->name == 'DIRECT READING' && $stp->sample->nama_kategori == 'Udara'){
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$po = OrderDetail::where('no_sampel', $request->no_sample)
 						->where('is_active', true)
@@ -1566,7 +1572,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 401);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$po = OrderDetail::where('no_sampel', $request->no_sample)
 						->where('is_active', true)
@@ -1642,8 +1649,8 @@ class InputParameterController extends Controller
 			}
 		}else if($stp->name == 'MIKROBIOLOGI' && $stp->sample->nama_kategori == 'Udara'){
 			if (isset($request->jenis_pengujian)) {
-				// Jenis Pengujian: sample
-				if ($request->jenis_pengujian == 'sample') {
+				// Jenis Pengujian: sample & retest (retest lewat flow yang sama)
+				if (in_array($request->jenis_pengujian, ['sample', 'retest'], true)) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1666,8 +1673,8 @@ class InputParameterController extends Controller
 					], 401);
 				}
 
-				// Jenis Pengujian: retest
-				elseif ($request->jenis_pengujian == 'retest') {
+				// legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir)
+				elseif ($request->jenis_pengujian == 'retest' && false) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1788,8 +1795,8 @@ class InputParameterController extends Controller
 			}
 		}else if($stp->name == 'SWAB TEST' && ($stp->sample->nama_kategori == 'Swab Test')){
 			if (isset($request->jenis_pengujian)) {
-				// Jenis Pengujian: sample
-				if ($request->jenis_pengujian == 'sample') {
+				// Jenis Pengujian: sample & retest (retest lewat flow yang sama)
+				if (in_array($request->jenis_pengujian, ['sample', 'retest'], true)) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1814,8 +1821,8 @@ class InputParameterController extends Controller
 					], 401);
 				}
 
-				// Jenis Pengujian: retest
-				elseif ($request->jenis_pengujian == 'retest') {
+				// legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir)
+				elseif ($request->jenis_pengujian == 'retest' && false) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1917,8 +1924,8 @@ class InputParameterController extends Controller
 			}
 		} else if(in_array($stp->name, ['Other','OTHER']) && in_array($stp->sample->nama_kategori,['Air','Udara','Emisi','Padatan'])){
 			if (isset($request->jenis_pengujian)) {
-				// Jenis Pengujian: sample
-				if ($request->jenis_pengujian == 'sample') {
+				// Jenis Pengujian: sample & retest (retest lewat flow yang sama)
+				if (in_array($request->jenis_pengujian, ['sample', 'retest'], true)) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1934,7 +1941,8 @@ class InputParameterController extends Controller
 							], $result->status);
 						}
 					}
-				} else if ($request->jenis_pengujian == 'retest') {
+				/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+				} else if ($request->jenis_pengujian == 'retest' && false) {
 
 				} else {
 					return response()->json([
@@ -2249,7 +2257,8 @@ class InputParameterController extends Controller
 			// Simpan hasil kalkulasi
 			$data_kalkulasi['id_titrimetri'] = $data->id;
 			$data_kalkulasi['no_sampel'] = $request->no_sample;
-			WsValueAir::create($data_kalkulasi);
+			$wsAir = WsValueAir::create($data_kalkulasi);
+			HasilAnalisaAirService::syncFromWsValueAir($wsAir, $request);
 
             $parameterList = json_decode($check->parameter);
             $filteredParameter = array_map(function ($parameter) {
@@ -2395,7 +2404,8 @@ class InputParameterController extends Controller
 
 				$data_kalkulasi['id_gravimetri'] = $data->id;
 				$data_kalkulasi['no_sampel'] = $request->no_sample;
-				WsValueAir::create($data_kalkulasi);
+				$wsAir = WsValueAir::create($data_kalkulasi);
+				HasilAnalisaAirService::syncFromWsValueAir($wsAir, $request);
 				// if($request->parameter == "TDS"){
 				// 	// $data->metode				= "baru";
 				// 	$data->bk_1 				= $request->bk_1_baru;
@@ -2589,7 +2599,8 @@ class InputParameterController extends Controller
 				$data_kalkulasi['id_colorimetri'] = $data->id;
 				$data_kalkulasi['no_sampel'] = $request->no_sample;
 				if(isset($data_kalkulasi['hasil_mpn'])) unset($data_kalkulasi['hasil_mpn']);
-				WsValueAir::create($data_kalkulasi);
+				$wsAir = WsValueAir::create($data_kalkulasi);
+				HasilAnalisaAirService::syncFromWsValueAir($wsAir, $request);
 
 				$parameterList = json_decode($check->parameter);
 				$filteredParameter = array_map(function ($parameter) {

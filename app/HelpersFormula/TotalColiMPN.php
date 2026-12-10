@@ -7,7 +7,6 @@ class TotalColiMPN
 	public function index($data, $id_parameter, $mdl)
 	{
 		$hp = self::tabelMpn($data->tb1, $data->tb2, $data->tb3);
-		// dd($hp);
 		if ($hp == '<1.8' || $hp == '>1600') {
 			$nilai = $hp;
 		} else {
