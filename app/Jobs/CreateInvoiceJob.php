@@ -173,7 +173,7 @@ class CreateInvoiceJob extends Job
             ? ($this->payload['keterangan_tagihan'] ?? 'Total Tagihan')
             : 'Total Tagihan';
 
-        $insert = [
+        $insert = array_merge([
             'no_quotation' => $orderHeader->no_document,
             'periode' => $periode,
             'no_order' => $orderHeader->no_order,
@@ -207,7 +207,7 @@ class CreateInvoiceJob extends Job
             'is_emailed' => 0,
             'is_generate' => 0,
             'expired' => $expired,
-        ];
+        ], $this->proformaFieldsFromNoInvoice($noInvoice));
 
         Invoice::insert($insert);
         $this->generateQrInvoice($noInvoice, $insert);
@@ -269,7 +269,7 @@ class CreateInvoiceJob extends Job
             ? ($this->payload['keterangan_tagihan'] ?? 'Total Tagihan')
             : 'Total Tagihan';
 
-        $insert = [
+        $insert = array_merge([
             'no_quotation' => $orderHeader->no_document,
             'periode' => $periode,
             'no_order' => $orderHeader->no_order,
@@ -303,7 +303,7 @@ class CreateInvoiceJob extends Job
             'is_emailed' => 0,
             'is_generate' => 0,
             'expired' => $expired,
-        ];
+        ], $this->proformaFieldsFromNoInvoice($noInvoice));
 
         Invoice::insert($insert);
         $this->generateQrInvoice($noInvoice, $insert);
@@ -457,13 +457,15 @@ class CreateInvoiceJob extends Job
         $invoiceYear = $invoiceDate->format('Y');
         $shortYear = substr($invoiceYear, -2);
 
+        $prefix = $rekening == 'ppn' ? 'INV' : 'IV';
+
+        // Urutan hanya dari no_invoice final (INV/IV), bukan PRO-*, agar prefix tidak bentrok.
         $lastInvoice = Invoice::where('rekening', $cekRekening)
             ->whereYear('tgl_invoice', $invoiceYear)
-            ->where('no_invoice', 'like', '%' . $shortYear . '%')
+            ->where('no_invoice', 'like', "ISL/{$prefix}/{$shortYear}%")
             ->orderBy('no_invoice', 'desc')
             ->value('no_invoice');
 
-        $prefix = $rekening == 'ppn' ? 'INV' : 'IV';
         $defaultNo = $invoiceYear == '2024'
             ? ($rekening == 'ppn' ? '06767' : '00531')
             : '00001';
@@ -509,7 +511,7 @@ class CreateInvoiceJob extends Job
             ? $quotation->konsultan . ' (' . $quotation->nama_perusahaan . ')'
             : $quotation->nama_perusahaan;
 
-        return [
+        return array_merge([
             'no_quotation' => $orderHeader->no_document,
             'periode' => $periodeInvoice,
             'no_order' => $orderHeader->no_order,
@@ -543,7 +545,43 @@ class CreateInvoiceJob extends Job
             'is_emailed' => 0,
             'is_generate' => 0,
             'expired' => $expired,
+        ], $this->proformaFieldsFromNoInvoice($noInvoice));
+    }
+
+    /**
+     * Bentuk pasangan PRO dari no_invoice final yang sudah diterbitkan.
+     * ISL/INV/YY##### → ISL/PRO-INV/YY#####
+     * ISL/IV/YY#####  → ISL/PRO-IV/YY#####
+     * Format lain (invoice lama) → no_proforma null, flag 0.
+     *
+     * @return array{no_proforma_invoice: ?string, is_proforma_invoice: int}
+     */
+    private function proformaFieldsFromNoInvoice(string $noInvoice): array
+    {
+        $proforma = $this->deriveProformaInvoiceNumber($noInvoice);
+
+        return [
+            'no_proforma_invoice' => $proforma,
+            'is_proforma_invoice' => $proforma !== null ? 1 : 0,
         ];
+    }
+
+    private function deriveProformaInvoiceNumber(string $noInvoice): ?string
+    {
+        $parts = explode('/', $noInvoice);
+        if (count($parts) < 3) {
+            return null;
+        }
+
+        if ($parts[1] === 'INV') {
+            $parts[1] = 'PRO-INV';
+        } elseif ($parts[1] === 'IV') {
+            $parts[1] = 'PRO-IV';
+        } else {
+            return null;
+        }
+
+        return implode('/', $parts);
     }
 
     private function getInvoiceDate($periode)
@@ -575,6 +613,11 @@ class CreateInvoiceJob extends Job
 
     private function generateQrInvoice($noInvoice, $insert)
     {
+        // Unit test (sqlite / tanpa QrCode facade) tidak perlu generate file QR.
+        if (($GLOBALS['APP_ENV'] ?? $_ENV['APP_ENV'] ?? getenv('APP_ENV') ?: null) === 'testing') {
+            return;
+        }
+
         $filename = str_replace('/', '_', $noInvoice);
         $path = public_path() . '/qr_documents/' . $filename . '.svg';
 

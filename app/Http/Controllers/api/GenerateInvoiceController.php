@@ -85,9 +85,34 @@ class GenerateInvoiceController extends Controller
 
     private static function generatePDF($noInvoice)
     {
-        $render = new RenderInvoice();
-        $render->renderInvoice($noInvoice);
+        (new RenderInvoice())->renderInvoicePair($noInvoice);
         return true;
+    }
+
+    /**
+     * Invoice baru (punya no_proforma) belum lunas → blok generate/email final.
+     */
+    private function assertProformaPaidBeforeFinalActions(?Invoice $invoice)
+    {
+        if (!$invoice || empty($invoice->no_proforma_invoice)) {
+            return null;
+        }
+
+        $rows = Invoice::where('no_invoice', $invoice->no_invoice)
+            ->where('is_active', true)
+            ->get();
+
+        $tagihan = (float) $rows->sum(fn ($row) => (float) ($row->nilai_tagihan ?? 0));
+        $pelunasan = (float) $rows->max(fn ($row) => (float) ($row->nilai_pelunasan ?? 0));
+        $isPaid = $tagihan > 0 && $pelunasan > 0 && abs($pelunasan - $tagihan) <= 10;
+
+        if ($isPaid) {
+            return null;
+        }
+
+        return response()->json([
+            'message' => 'Invoice proforma belum lunas. Generate/email tersedia setelah pelunasan.',
+        ], 422);
     }
 
     public function updateAlamatPenagihan(Request $request)
@@ -232,6 +257,9 @@ class GenerateInvoiceController extends Controller
                 DB::raw('MAX(invoice.no_spk) AS no_spk'),
                 DB::raw('MAX(invoice.tgl_jatuh_tempo) AS tgl_jatuh_tempo'),
                 DB::raw('MAX(invoice.filename) AS filename'),
+                DB::raw('MAX(invoice.filename_proforma) AS filename_proforma'),
+                DB::raw('MAX(invoice.no_proforma_invoice) AS no_proforma_invoice'),
+                DB::raw('MAX(invoice.is_proforma_invoice) AS is_proforma_invoice'),
                 DB::raw('MAX(invoice.file_pph) AS file_pph'),
                 DB::raw('MAX(invoice.upload_file) AS upload_file'),
                 DB::raw('MAX(invoice.nama_perusahaan) AS nama_perusahaan'),
@@ -705,6 +733,13 @@ class GenerateInvoiceController extends Controller
     public function sendEmail(Request $request)
     {
         try {
+            $invoiceGuard = Invoice::where('no_invoice', $request->no_invoice)
+                ->where('is_active', true)
+                ->first();
+            if ($blocked = $this->assertProformaPaidBeforeFinalActions($invoiceGuard)) {
+                return $blocked;
+            }
+
             // $email = SendEmail::where('to', 'aliffadhil@intilab.com')
             $email = SendEmail::where('to', $request->to)
                 ->where('subject', $request->subject)
@@ -814,6 +849,9 @@ class GenerateInvoiceController extends Controller
     {
         if ($request->no_invoice != '') {
             $invoice = Invoice::with('orderHeaderQuot')->where('no_invoice', $request->no_invoice)->where('is_active', true)->first();
+            if ($blocked = $this->assertProformaPaidBeforeFinalActions($invoice)) {
+                return $blocked;
+            }
             // dd($invoice);
             if ($invoice->orderHeaderQuot == null) {
                 $quotation = $invoice->Quotation();

@@ -31,8 +31,7 @@ class CreateInvoiceController extends Controller
     private static function generatePDF($noInvoice)
     {
         try {
-            $render = new RenderInvoice();
-            $render->renderInvoice($noInvoice);
+            (new RenderInvoice())->renderInvoicePair($noInvoice);
             return true; // Jika sukses
         } catch (\Exception $e) {
             return [
@@ -46,8 +45,7 @@ class CreateInvoiceController extends Controller
     {
         // dd($request->all());
         try {
-            $render = new RenderInvoice();
-            $render->renderInvoice($request->no_invoice);
+            (new RenderInvoice())->renderInvoicePair($request->no_invoice);
             return true; // Jika sukses
         } catch (\Exception $e) {
             return [
@@ -59,13 +57,37 @@ class CreateInvoiceController extends Controller
 
     public function forceGenerate(Request $request)
     {
-        // dd('force generate');
         try {
-            $render = new RenderInvoice();
-            $render->renderInvoice($request->no_invoice);
-            if ($render) {
-                return response()->json(Invoice::where('no_invoice', $request->no_invoice)->first()->filename, 200);
+            $invoice = Invoice::where('no_invoice', $request->no_invoice)
+                ->where('is_active', true)
+                ->first();
+            if (!$invoice) {
+                return response()->json(['message' => 'Invoice tidak ditemukan'], 404);
             }
+
+            (new RenderInvoice())->renderInvoicePair($request->no_invoice);
+
+            $invoice->refresh();
+            $tagihan = (float) ($invoice->nilai_tagihan ?? 0);
+            $pelunasan = (float) ($invoice->nilai_pelunasan ?? 0);
+            $isPaid = $tagihan > 0 && $pelunasan > 0 && abs($pelunasan - $tagihan) <= 10;
+            // View proforma hanya jika flag invoice = 1 (+ ada file).
+            $useProforma = (int) ($invoice->is_proforma_invoice ?? 0) === 1
+                && !empty($invoice->filename_proforma);
+            $viewFile = $useProforma
+                ? $invoice->filename_proforma
+                : ($invoice->upload_file ?: $invoice->filename);
+
+            return response()->json([
+                'filename' => $invoice->filename,
+                'filename_proforma' => $invoice->filename_proforma,
+                'no_proforma_invoice' => $invoice->no_proforma_invoice,
+                'is_proforma_invoice' => (int) ($invoice->is_proforma_invoice ?? 0),
+                'view_filename' => $viewFile,
+                'view_folder' => $useProforma ? 'invoice-proforma' : 'invoice',
+                'is_proforma_view' => $useProforma,
+                'is_paid' => $isPaid,
+            ], 200);
         } catch (\Throwable $th) {
             return response()->json([
                 'message' => $th->getMessage(),
