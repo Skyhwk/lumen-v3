@@ -142,6 +142,14 @@ class UploadFakturPajakController extends Controller
                 return response()->json(['error' => 'Invoice tidak ditemukan'], 404);
             }
 
+            // Faktur yang sudah dirilis tidak boleh diganti lewat upload biasa.
+            if (!empty($inv->faktur_released_at)) {
+                return response()->json([
+                    'error' => 'Faktur sudah dirilis',
+                    'message' => 'Faktur pajak sudah dirilis. Gunakan halaman Release Faktur Pajak (mode koreksi) untuk mengganti PDF.',
+                ], 422);
+            }
+
             // Pastikan folder invoice ada
             $folder = public_path('invoice-faktur');
             if (!file_exists($folder)) {
