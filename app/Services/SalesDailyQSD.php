@@ -95,6 +95,17 @@ class SalesDailyQSD
             });
 
             printf("[SchaduleUpdateQsd] [%s] Updating status_customer\n", Carbon::now()->format('Y-m-d H:i:s'));
+            
+            DB::statement("
+                UPDATE daily_qsd
+                SET is_invoicing = 1
+            ");
+
+            DB::statement("
+                UPDATE daily_qsd dq
+                INNER JOIN order_detail od ON od.no_order = dq.no_order
+                SET dq.is_invoicing = 0
+            ");
 
             DB::statement("
                 UPDATE daily_qsd q
@@ -140,14 +151,9 @@ class SalesDailyQSD
             ");
 
             DB::statement("
-                UPDATE daily_qsd
-                SET is_invoicing = 1
-            ");
-
-            DB::statement("
                 UPDATE daily_qsd dq
-                INNER JOIN order_detail od ON od.no_order = dq.no_order
-                SET dq.is_invoicing = 0
+                SET dq.tanggal_kelompok = dq.tanggal_pembayaran
+                WHERE dq.is_invoicing = 1
             ");
 
             DB::statement("
