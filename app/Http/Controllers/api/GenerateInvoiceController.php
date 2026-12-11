@@ -397,7 +397,27 @@ class GenerateInvoiceController extends Controller
     public function getLink(Request $request)
     {
         $link = GenerateLink::where(['id_quotation' => $request->id, 'quotation_status' => $request->mode, 'type' => 'quotation'])->latest()->first();
-        return response()->json(['link' => env('PORTALV3_LINK') . $link->token], 200);
+        return $this->portalLinkResponse($link);
+    }
+
+    private function portalLinkResponse(?GenerateLink $link, array $data = [])
+    {
+        if (!$link || empty($link->token)) {
+            return response()->json(['message' => 'Token link portal belum tersedia.'], 404);
+        }
+
+        $base = trim((string) config('quotation_auto.link_tracking.portal_auth_base'));
+        if ($base === '') {
+            $base = trim((string) env('PORTAL_API'));
+        }
+
+        if (!filter_var($base, FILTER_VALIDATE_URL) || !in_array(parse_url($base, PHP_URL_SCHEME), ['http', 'https'], true)) {
+            return response()->json([
+                'message' => 'URL portal belum dikonfigurasi. Periksa PORTALV3_LINK atau PORTAL_API di backend.',
+            ], 503);
+        }
+
+        return response()->json(['link' => rtrim($base, '/') . '/' . ltrim($link->token, '/')] + $data);
     }
 
     public function getDataEmail(Request $request)
@@ -472,13 +492,12 @@ class GenerateInvoiceController extends Controller
                 $invoiceDatas->tanggal_max = '';
                 $invoiceDatas->tanggal_min = '';
                 $invoiceDatas->no_invoice = $displayNo;
-                return response()->json([
+                return $this->portalLinkResponse($link, [
                     'emails' => $emails,
                     'no_invoice' => $displayNo,
                     'data' => $invoiceDatas,
-                    'link' => env('PORTALV3_LINK') . $link->token,
                     'user' => $user,
-                ], 200);
+                ]);
             }
             // dd($invoiceDatas);
             $link = GenerateLink::where(['id' => $invoiceDatas[0]->id_token, 'quotation_status' => 'invoice', 'type' => 'invoice'])->latest()->first();
@@ -486,13 +505,12 @@ class GenerateInvoiceController extends Controller
             $emailData->no_invoice = $displayNo;
             // response
             // dd($invoiceDatas);
-            return response()->json([
+            return $this->portalLinkResponse($link, [
                 'emails' => $emails,
                 'no_invoice' => $displayNo,
                 'data' => $emailData,
-                'link' => env('PORTALV3_LINK') . $link->token,
                 'user' => $user,
-            ], 200);
+            ]);
         } catch (\Exception $th) {
             dd($th);
             return response()->json([
