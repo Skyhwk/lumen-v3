@@ -224,6 +224,20 @@ class UangMasukController extends Controller
                         ->where('is_active', true)
                         ->update(['is_proforma_invoice' => 0]);
 
+                    // Sync link portal ke PDF Invoice final (token tetap sama).
+                    $finalRow = Invoice::where('no_invoice', $no_invoice)
+                        ->where('is_active', true)
+                        ->first(['id_token', 'upload_file', 'filename']);
+                    $finalPdf = $finalRow
+                        ? trim((string) ($finalRow->upload_file ?: $finalRow->filename ?: ''))
+                        : '';
+                    if ($finalRow && !empty($finalRow->id_token) && $finalPdf !== '') {
+                        DB::table('generate_link_quotation')
+                            ->where('id', $finalRow->id_token)
+                            ->where('quotation_status', 'INVOICE')
+                            ->update(['fileName_pdf' => $finalPdf]);
+                    }
+
                     $pelangganId = $aktifInvoice->pluck('pelanggan_id')->filter()->first();
                     if ($pelangganId) {
                         $lunasForNotify[$no_invoice] = [

@@ -137,6 +137,157 @@ class CreateInvoiceController extends Controller
         }
     }
 
+    /**
+     * Switch Invoice final → Proforma (one-way).
+     * Urutan: validasi → siapkan QR/PDF proforma → baru set flag=1.
+     * Gagal di tengah: flag tetap 0 agar bisa diulang.
+     */
+    public function switchProforma(Request $request)
+    {
+        try {
+            $noInvoice = trim((string) $request->input('no_invoice', ''));
+            if ($noInvoice === '') {
+                return response()->json(['message' => 'No. Invoice wajib diisi'], 422);
+            }
+
+            $invoice = Invoice::where('no_invoice', $noInvoice)
+                ->where('is_active', true)
+                ->first();
+            if (!$invoice) {
+                return response()->json(['message' => 'Invoice tidak ditemukan'], 404);
+            }
+
+            if ((int) ($invoice->is_proforma_invoice ?? 0) === 1) {
+                return response()->json([
+                    'message' => 'Invoice sudah dalam mode Proforma',
+                    'no_invoice' => $invoice->no_invoice,
+                    'no_proforma_invoice' => $invoice->no_proforma_invoice,
+                    'is_proforma_invoice' => 1,
+                    'filename_proforma' => $invoice->filename_proforma,
+                ], 200);
+            }
+
+            $noProforma = trim((string) ($invoice->no_proforma_invoice ?? ''));
+            if ($noProforma === '') {
+                return response()->json([
+                    'message' => 'Nomor Proforma kosong. Mode tetap Invoice final.',
+                ], 422);
+            }
+
+            $qrExisted = $this->proformaQrDocumentsReady($noProforma);
+            try {
+                $namaCustomer = $invoice->nama_perusahaan
+                    ?? DB::table('order_header')
+                        ->where('no_order', $invoice->no_order)
+                        ->value('nama_perusahaan');
+
+                \App\Services\GenerateQrInvoiceDocument::ensure(
+                    $noProforma,
+                    [
+                        'nama_customer' => $namaCustomer,
+                        'tgl_invoice' => $invoice->tgl_invoice,
+                        'nama_pj' => $invoice->nama_pj,
+                        'jabatan_pj' => $invoice->jabatan_pj,
+                        'created_by' => $this->karyawan ?? ($invoice->created_by ?? 'System'),
+                    ],
+                    true
+                );
+            } catch (\Throwable $th) {
+                return response()->json([
+                    'message' => 'Gagal membuat QR Proforma: ' . ($th->getMessage() ?: 'unknown error'),
+                ], 500);
+            }
+
+            if (!$this->proformaQrDocumentsReady($noProforma)) {
+                return response()->json([
+                    'message' => 'Gagal membuat QR Proforma. Mode tetap Invoice final.',
+                ], 500);
+            }
+
+            $pdfExisted = $this->proformaPdfReady($invoice);
+            $needRenderPdf = !$pdfExisted || !$qrExisted;
+            if ($needRenderPdf) {
+                try {
+                    (new RenderInvoice())->renderInvoice($noInvoice, false, false, true);
+                } catch (\Throwable $th) {
+                    return response()->json([
+                        'message' => 'Gagal membuat PDF Proforma: ' . ($th->getMessage() ?: 'unknown error'),
+                    ], 500);
+                }
+            }
+
+            $invoice->refresh();
+            if (!$this->proformaPdfReady($invoice)) {
+                return response()->json([
+                    'message' => 'Gagal membuat PDF Proforma. Mode tetap Invoice final.',
+                ], 500);
+            }
+
+            Invoice::where('no_invoice', $noInvoice)
+                ->where('is_active', true)
+                ->update(['is_proforma_invoice' => 1]);
+
+            $invoice->refresh();
+
+            // Sync fileName_pdf di generate_link agar link yang sudah ada mengarah ke Proforma.
+            if (!empty($invoice->id_token) && !empty($invoice->filename_proforma)) {
+                DB::table('generate_link_quotation')
+                    ->where('id', $invoice->id_token)
+                    ->where('quotation_status', 'INVOICE')
+                    ->update(['fileName_pdf' => $invoice->filename_proforma]);
+            }
+
+            \App\Services\SummaryInvoiceSync::upsertByNoInvoice($noInvoice);
+
+            return response()->json([
+                'message' => 'Switch ke Proforma berhasil',
+                'no_invoice' => $invoice->no_invoice,
+                'no_proforma_invoice' => $invoice->no_proforma_invoice,
+                'is_proforma_invoice' => 1,
+                'filename' => $invoice->filename,
+                'filename_proforma' => $invoice->filename_proforma,
+                'view_filename' => $invoice->filename_proforma,
+                'view_folder' => 'invoice-proforma',
+                'qr_created' => !$qrExisted,
+                'pdf_created' => $needRenderPdf,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'message' => $th->getMessage() ?: 'Gagal switch mode proforma',
+            ], 500);
+        }
+    }
+
+    private function proformaQrDocumentsReady(string $noProforma): bool
+    {
+        $filename = str_replace('/', '_', trim($noProforma));
+        if ($filename === '') {
+            return false;
+        }
+
+        $path = public_path('qr_documents/' . $filename . '.svg');
+        $existsRow = DB::table('qr_documents')
+            ->where('file', $filename)
+            ->where('type_document', 'invoice')
+            ->exists();
+
+        return is_file($path) && $existsRow;
+    }
+
+    private function proformaPdfReady(?Invoice $invoice): bool
+    {
+        if (!$invoice) {
+            return false;
+        }
+
+        $filename = trim((string) ($invoice->filename_proforma ?? ''));
+        if ($filename === '') {
+            return false;
+        }
+
+        return is_file(public_path('invoice-proforma/' . $filename));
+    }
+
     public function index(Request $request)
     {
         try {
