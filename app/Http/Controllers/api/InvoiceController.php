@@ -91,7 +91,14 @@ class InvoiceController extends Controller
                     'COALESCE(request_quotation.kode_promo, request_quotation_kontrak_H.kode_promo) ' . $direction
                 );
             })
-            ->filterColumn('no_invoice', $like('summary_invoice.no_invoice'))
+            ->filterColumn('no_invoice', function ($query, $keyword) {
+                // Cari di nomor INV atau PRO (satu kolom tampilan, sama seperti Generate Invoice).
+                $likeValue = '%' . strtolower($keyword) . '%';
+                $query->where(function ($inner) use ($likeValue) {
+                    $inner->whereRaw('LOWER(summary_invoice.no_invoice) LIKE ?', [$likeValue])
+                        ->orWhereRaw('LOWER(summary_invoice.no_proforma_invoice) LIKE ?', [$likeValue]);
+                });
+            })
             ->filterColumn(
                 'tgl_invoice',
                 DateColumnFilterService::datatablesFilter('summary_invoice.tgl_invoice')
