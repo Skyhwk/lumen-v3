@@ -85,12 +85,8 @@ class TicketSamplingController extends Controller
     {
         return MasterKaryawan::query()
             ->where('is_active', true)
-            ->where(function ($q) {
-                $q->where(function ($inner) {
-                    $inner->whereIn('id_department', self::FULL_ACCESS_DEPARTMENTS)
-                        ->whereNotIn('id', self::EXCLUDED_USER_IDS);
-                })->orWhereIn('id', self::FULL_ACCESS_USER_IDS);
-            })
+            ->where('id_department', self::HANDLER_DEPARTMENT)
+            ->whereNotIn('id', self::EXCLUDED_USER_IDS)
             ->pluck('id')
             ->unique()
             ->values()
@@ -477,13 +473,7 @@ class TicketSamplingController extends Controller
 
             $data->save();
 
-            // $user_programming = MasterKaryawan::where('id_department', 7)
-            //     ->whereNotIn('id', [10, 15, 93, 123])
-            //     ->where('is_active', true)
-            //     ->pluck('id')
-            //     ->toArray();
-
-            Notification::where('nama_lengkap', $data->created_by)
+            Notification::whereIn('id', $this->getHandlerRecipientIds())
                 ->title('Ticket Sampling Update')
                 ->message($message . ' Oleh ' . $this->karyawan)
                 ->url('/request/ticket-sampling?ticket_id=' . $data->id)

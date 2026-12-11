@@ -2,7 +2,7 @@
 
 namespace App\Services;
 
-use App\Jobs\SendTicketProgrammingConversationJob;
+use App\Jobs\SendTicketSamplingConversationJob;
 use App\Models\MasterKaryawan;
 use App\Models\TicketSampling;
 use App\Models\TicketSamplingConversation;
@@ -79,7 +79,7 @@ class TicketSamplingConversationService
                 ->get(['id']);
 
             if ($users->isNotEmpty()) {
-                (new SendTicketProgrammingConversationJob([
+                (new SendTicketSamplingConversationJob([
                     'data' => $event + ['ticket_id' => $ticket->id],
                     'users' => $users,
                 ]))->handle();
