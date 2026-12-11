@@ -48,6 +48,7 @@ use App\Models\DetailLingkunganHidup;
 use App\Models\DetailLingkunganKerja;
 use App\Models\DetailSenyawaVolatile;
 use App\Models\DetailMicrobiologi;
+use App\Models\DataLapanganAir;
 
 // SERVICES
 use App\Services\FunctionValue;
@@ -2505,6 +2506,8 @@ class InputParameterController extends Controller
 				->where('is_total',false)
 				->first();
 
+			
+
 			if(isset($cek->id)){
 				return (object)[
 					'message'=> 'No Sample Sudah ada.!!',
@@ -2514,6 +2517,7 @@ class InputParameterController extends Controller
 				$parame = $request->parameter;
 				$data_parameter = Parameter::where('nama_lab', $parame)->where('id_kategori',$stp->category_id)->where('is_active',true)->first();
 				$check = OrderDetail::where('no_sampel',$request->no_sample)->where('is_active',true)->first();
+				$air = DataLapanganAir::where('no_sampel', $request->no_sample)->first();
 
 				if(!isset($check->id)){
 					return (object)[
@@ -2541,6 +2545,8 @@ class InputParameterController extends Controller
 
 				$data_parsing = $request->all();
 				$data_parsing = (object)$data_parsing;
+				$data_parsing->suhu_air = $air->suhu_air;
+				$data_parsing->ph = $air->ph;
 				if(isset($data_parsing->nilai_terkecil)) {
 					$hp = empty($data_parsing->nilai_terkecil) ? 'Tidak_Berbau' : $data_parsing->nilai_terkecil;
 					$data_parsing->hp = $hp;
