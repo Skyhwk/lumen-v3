@@ -1,5 +1,4 @@
 <?php
-
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
@@ -31,7 +30,7 @@ use Yajra\Datatables\Datatables;
 
 class RekapRLHPController extends Controller
 {
-
+ 
     public function index(Request $request)
     {
         try {
@@ -63,6 +62,7 @@ class RekapRLHPController extends Controller
                         return file_exists($filePath) ? file_get_contents($filePath) : 'File not found';
                     })
                     ->make(true);
+
             } else {
 
                 $grade = $this->grade;
@@ -104,6 +104,7 @@ class RekapRLHPController extends Controller
                     })
                     ->make(true);
             }
+
         } catch (\Exception $e) {
             return response()->json([
                 'data'    => [],

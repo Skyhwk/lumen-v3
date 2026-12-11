@@ -650,7 +650,7 @@ class TicketProgrammingController extends Controller
             $data->status = 'WAITING PROCESS';
             $data->kategori = $request->kategori;
 
-            if ($this->grade == 'MANAGER' && $data->kategori == 'PERUBAHAN_DATA') {
+            if($this->grade == 'MANAGER' && $data->kategori == 'PERUBAHAN_DATA') {
                 $data->approved_by = $this->karyawan;
                 $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
             }
@@ -714,7 +714,7 @@ class TicketProgrammingController extends Controller
 
             $data->save();
 
-            $message = 'Ticket Programming telah diapprove oleh ' . $this->karyawan . ' dan siap untuk diproses oleh tim IT';
+            $message = 'Ticket Programming telah diapprove oleh ' . $this->karyawan .' dan siap untuk diproses oleh tim IT';
 
             $user_programmer = MasterKaryawan::where('id_department', 7)
                 ->whereNotIn('id', [10, 15, 93, 123])
@@ -921,8 +921,7 @@ class TicketProgrammingController extends Controller
         }
     }
 
-    public function delete(Request $request)
-    {
+    public function delete(Request $request){
         try {
             $data = TicketProgramming::find($request->id);
             $data->is_active = false;
