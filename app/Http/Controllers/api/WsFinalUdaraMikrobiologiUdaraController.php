@@ -157,6 +157,7 @@ class WsFinalUdaraMikrobiologiUdaraController extends Controller
         $data = OrderDetail::with(['detailMicrobiologi', 'udaraMicrobio', 'udaraSubKontrak'])
             ->where('cfr', $request->cfr)
             ->where('is_active', 1)
+            ->where('status', '0')
             ->orderByDesc('id')
             ->get()
             ->map(function ($item) {
@@ -168,6 +169,7 @@ class WsFinalUdaraMikrobiologiUdaraController extends Controller
                 $item->getAnyDataLapanganUdara();
                 return $item;
             });
+
         return response()->json(
             [
                 'data' => $data,
