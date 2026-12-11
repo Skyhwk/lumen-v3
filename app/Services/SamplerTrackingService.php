@@ -433,8 +433,9 @@ class SamplerTrackingService
     }
 
     /**
-     * Penutup void dari menu jadwal: nonaktifkan session yang tersisa bila visit/tanggal
-     * sudah tidak punya jadwal aktif (mis. team_key lama vs baru karena kendaraan null).
+     * Penutup void dari menu jadwal: nonaktifkan SEMUA tracking session yang
+     * mengarah ke jadwal yang di-void (id_sampling / family QT / team_key),
+     * termasuk session revisi QT lama (R5 vs R6) yang masih aktif.
      */
     public function finalizeMenuJadwalVoid(Collection $voidedRows): void
     {
@@ -445,52 +446,163 @@ class SamplerTrackingService
         DB::transaction(function () use ($voidedRows) {
             foreach ($voidedRows->groupBy(function ($row) {
                 $date = $row->tanggal ? Carbon::parse($row->tanggal)->toDateString() : 'date-null';
+                // Prefer id_sampling agar revisi QT (R5/R6) tetap satu visit.
+                $visitKey = $row->id_sampling
+                    ? ('sampling:' . $row->id_sampling)
+                    : ('qt:' . $this->quotationRoot($row->no_quotation ?? ''));
 
-                return ($row->no_quotation ?? '') . '|' . $date;
+                return $visitKey . '|' . $date;
             }) as $group) {
                 $first = $group->first();
-                $quotation = $first->no_quotation ?? null;
-                if (!$quotation || !$first->tanggal) {
+                if (!$first->tanggal) {
                     continue;
                 }
                 $date = Carbon::parse($first->tanggal)->toDateString();
 
-                $stillActiveOnDate = Jadwal::where('no_quotation', $quotation)
-                    ->whereDate('tanggal', $date)
-                    ->where('is_active', true)
-                    ->exists();
-
-                if (!$stillActiveOnDate) {
-                    $this->deactivateAllSessionsForQuotationDate($quotation, $date);
+                if (!$this->hasActiveJadwalForVoidedVisit($first, $date)) {
+                    $this->deactivateSessionsForVoidedVisit($first, $date);
                     continue;
                 }
 
                 foreach ($group as $row) {
-                    $this->deactivateSessionIfNoActiveJadwalForTeamKey($quotation, $row);
+                    $this->deactivateSessionIfNoActiveJadwalForTeamKey($row->no_quotation ?? '', $row);
                 }
             }
         }, 5);
     }
 
+    /** Masih ada jadwal aktif untuk visit yang sama (id_sampling / family QT) di tanggal itu? */
+    protected function hasActiveJadwalForVoidedVisit($row, string $date): bool
+    {
+        $active = Jadwal::whereDate('tanggal', $date)->where('is_active', true);
+
+        if (!empty($row->id_sampling)) {
+            return (clone $active)->where('id_sampling', $row->id_sampling)->exists();
+        }
+
+        $quotation = $row->no_quotation ?? null;
+        if (!$quotation) {
+            return false;
+        }
+
+        return $active->get()->contains(function ($jadwal) use ($quotation) {
+            return $this->matchesQuotationFamily($jadwal->no_quotation, $quotation);
+        });
+    }
+
+    /**
+     * Matikan session aktif yang mengarah ke visit voided (id_sampling+tanggal
+     * atau family QT + perusahaan + tanggal). Event/bukti tidak dihapus.
+     */
+    protected function deactivateSessionsForVoidedVisit($row, string $date): void
+    {
+        $quotation = $row->no_quotation ?? null;
+        $idSampling = $row->id_sampling ?: null;
+        $company = mb_strtolower(trim((string) ($row->nama_perusahaan ?? '')));
+
+        $sessions = SamplerTrackingSession::where('is_active', true)
+            ->whereDate('tanggal_sampling', $date)
+            ->get()
+            ->filter(function ($session) use ($idSampling, $quotation, $company) {
+                if ($idSampling && (string) $session->id_sampling === (string) $idSampling) {
+                    return true;
+                }
+
+                if (!$this->matchesQuotationFamily($session->no_quotation, $quotation)) {
+                    return false;
+                }
+
+                if ($company === '') {
+                    return true;
+                }
+
+                return mb_strtolower(trim((string) $session->nama_perusahaan)) === $company;
+            });
+
+        $this->deactivateTrackingSessions($sessions, 'schedule_voided');
+    }
+
     protected function deactivateAllSessionsForQuotationDate(string $quotation, string $date): void
     {
+        $sessions = SamplerTrackingSession::where('is_active', true)
+            ->whereDate('tanggal_sampling', $date)
+            ->get()
+            ->filter(function ($session) use ($quotation) {
+                return $this->matchesQuotationFamily($session->no_quotation, $quotation);
+            });
+
+        $this->deactivateTrackingSessions($sessions, 'schedule_voided');
+    }
+
+    protected function deactivateSessionIfNoActiveJadwalForTeamKey(string $quotation, $row): void
+    {
+        $teamKey = $this->makeTeamKey($row);
+        $legacyKey = $this->makeLegacyTeamKey($row);
+        $visit = $this->visitIdentity($row);
+        $date = Carbon::parse($row->tanggal)->toDateString();
+        $idSampling = $row->id_sampling ?: null;
+
+        // Hanya jadwal di tanggal yang sama — jadwal aktif di tanggal lain tidak menahan session hari void.
+        $stillActiveForTeam = Jadwal::whereDate('tanggal', $date)
+            ->where('is_active', true)
+            ->get()
+            ->contains(function ($jadwal) use ($teamKey, $quotation, $idSampling) {
+                if ($this->makeTeamKey($jadwal) !== $teamKey) {
+                    return false;
+                }
+
+                if ($idSampling && (string) $jadwal->id_sampling === (string) $idSampling) {
+                    return true;
+                }
+
+                return $this->matchesQuotationFamily($jadwal->no_quotation, $quotation);
+            });
+
+        if ($stillActiveForTeam) {
+            return;
+        }
+
+        $sessions = SamplerTrackingSession::where('is_active', true)
+            ->whereDate('tanggal_sampling', $date)
+            ->get()
+            ->filter(function ($session) use ($teamKey, $legacyKey, $visit, $quotation, $idSampling) {
+                $sameTeam = $session->team_key === $teamKey
+                    || $session->team_key === $legacyKey
+                    || $this->visitIdentity($session) === $visit;
+
+                if (!$sameTeam) {
+                    return false;
+                }
+
+                if ($idSampling && (string) $session->id_sampling === (string) $idSampling) {
+                    return true;
+                }
+
+                return $this->matchesQuotationFamily($session->no_quotation, $quotation);
+            });
+
+        $this->deactivateTrackingSessions($sessions, 'schedule_team_voided');
+    }
+
+    /** Nonaktifkan session + member; event/bukti tetap. */
+    protected function deactivateTrackingSessions($sessions, string $reason): void
+    {
+        $sessions = collect($sessions)->filter()->unique('id')->values();
+        if ($sessions->isEmpty()) {
+            return;
+        }
+
         $sessionUpdate = $this->onlyExistingColumns((new SamplerTrackingSession())->getTable(), ['is_active' => false]);
         if ($sessionUpdate === []) {
             return;
         }
 
-        $sessionIds = SamplerTrackingSession::where('no_quotation', $quotation)
-            ->whereDate('tanggal_sampling', $date)
-            ->where('is_active', true)
-            ->pluck('id');
+        $sessionIds = $sessions->pluck('id')->map(fn ($id) => (int) $id)->values();
 
-        if ($sessionIds->isEmpty()) {
-            return;
-        }
-
-        foreach (SamplerTrackingSession::whereIn('id', $sessionIds)->get() as $session) {
+        foreach ($sessions as $session) {
             SamplerTrackingHistory::append((int) $session->id, 'session_deactivated', [
-                'reason' => 'schedule_voided', 'before' => SamplerTrackingHistory::snapshot($session),
+                'reason' => $reason,
+                'before' => SamplerTrackingHistory::snapshot($session),
             ]);
         }
 
@@ -500,50 +612,8 @@ class SamplerTrackingService
         if ($memberUpdate !== []) {
             SamplerTrackingMember::whereIn('sampler_tracking_session_id', $sessionIds)->update($memberUpdate);
         }
+
         (new SamplerTrackingTroubleService())->deactivateForSessions($sessionIds->all());
-    }
-
-    protected function deactivateSessionIfNoActiveJadwalForTeamKey(string $quotation, $row): void
-    {
-        $teamKey = $this->makeTeamKey($row);
-        $legacyKey = $this->makeLegacyTeamKey($row);
-        $visit = $this->visitIdentity($row);
-        $date = Carbon::parse($row->tanggal)->toDateString();
-
-        $stillActiveForTeam = Jadwal::where('no_quotation', $quotation)
-            ->where('is_active', true)
-            ->get()
-            ->contains(function ($jadwal) use ($teamKey) {
-                return $this->makeTeamKey($jadwal) === $teamKey;
-            });
-
-        if ($stillActiveForTeam) {
-            return;
-        }
-
-        $sessions = SamplerTrackingSession::where('no_quotation', $quotation)
-            ->whereDate('tanggal_sampling', $date)
-            ->where('is_active', true)
-            ->get()
-            ->filter(function ($session) use ($teamKey, $legacyKey, $visit) {
-                return $session->team_key === $teamKey
-                    || $session->team_key === $legacyKey
-                    || $this->visitIdentity($session) === $visit;
-            });
-
-        foreach ($sessions as $session) {
-            SamplerTrackingHistory::append((int) $session->id, 'session_deactivated', [
-                'reason' => 'schedule_team_voided', 'before' => SamplerTrackingHistory::snapshot($session),
-            ]);
-            $session->fill($this->onlyExistingColumns($session->getTable(), ['is_active' => false]));
-            $session->save();
-
-            $memberUpdate = $this->onlyExistingColumns((new SamplerTrackingMember())->getTable(), ['is_active' => false]);
-            if ($memberUpdate !== []) {
-                SamplerTrackingMember::where('sampler_tracking_session_id', $session->id)->update($memberUpdate);
-            }
-            (new SamplerTrackingTroubleService())->deactivateForSessions([$session->id]);
-        }
     }
 
     /** Call after the schedule transaction commits, using its pre-edit snapshot. */

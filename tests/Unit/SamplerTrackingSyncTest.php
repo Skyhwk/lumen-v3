@@ -2200,6 +2200,60 @@ class SamplerTrackingSyncTest extends TestCase
         $this->assertCount(0, $this->service->listByDate('2026-09-17'));
     }
 
+    public function testFinalizeVoidDeactivatesSessionAcrossQuotationRevisionByIdSampling(): void
+    {
+        $row = $this->schedule([
+            'no_quotation' => 'ISL/QTC/26-IV/000654R6',
+            'id_sampling' => 36153,
+            'nama_perusahaan' => 'BT COCOA',
+        ]);
+        $session = $this->prepare('2026-09-17')->first();
+        $this->assertNotNull($session);
+        // Session tetap di revisi lama (R5) — kasus void R6 tidak boleh meninggalkan zombie R5.
+        $session->no_quotation = 'ISL/QTC/26-IV/000654R5';
+        $session->id_sampling = 36153;
+        $session->nama_perusahaan = 'BT COCOA';
+        $session->save();
+
+        $voided = collect([$row->fresh()]);
+        $row->is_active = false;
+        $row->save();
+
+        $this->service->finalizeMenuJadwalVoid($voided);
+
+        $this->assertFalse((bool) $session->fresh()->is_active);
+        $this->assertSame(0, SamplerTrackingMember::where('sampler_tracking_session_id', $session->id)->where('is_active', true)->count());
+    }
+
+    public function testFinalizeVoidIgnoresActiveScheduleOnOtherDateForSameTeam(): void
+    {
+        $today = $this->schedule([
+            'no_quotation' => 'ISL/QT/26-III/003746',
+            'id_sampling' => 35441,
+            'tanggal' => '2026-09-17',
+            'nama_perusahaan' => 'AUTOACCINDO',
+        ]);
+        $otherDate = $this->schedule([
+            'no_quotation' => 'ISL/QT/26-III/003746',
+            'id_sampling' => 35441,
+            'tanggal' => '2026-06-10',
+            'nama_perusahaan' => 'AUTOACCINDO',
+            'userid' => 11,
+            'sampler' => 'B',
+        ]);
+        $session = $this->prepare('2026-09-17')->first();
+        $this->assertNotNull($session);
+        $this->assertTrue((bool) $otherDate->fresh()->is_active);
+
+        $voided = collect([$today->fresh()]);
+        $today->is_active = false;
+        $today->save();
+        $this->service->finalizeMenuJadwalVoid($voided);
+
+        $this->assertFalse((bool) $session->fresh()->is_active);
+        $this->assertTrue((bool) $otherDate->fresh()->is_active);
+    }
+
     public function testEditSameDayTimeAndVehicleKeepsSessionMemberAndAttendanceIds(): void
     {
         $row = $this->schedule();
