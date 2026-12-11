@@ -101,6 +101,7 @@ class WsFinalUdaraMikrobiologiUdaraController extends Controller
             ->groupBy('cfr', 'kategori_2', 'kategori_3', 'nama_perusahaan', 'no_order')
             ->havingRaw('SUM(CASE WHEN status = 0 THEN 1 ELSE 0 END) > 0')
             ->orderBy('tanggal_sampling')
+            ->where('status', 0)
             ->get();
     }
 
