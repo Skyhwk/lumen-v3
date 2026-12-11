@@ -75,15 +75,20 @@ class RenderInvoice
             );
 
             // 1. Generate PDF invoice utama
-            // Proforma selalu dari template (bukan upload_file final).
-            if (!$asProforma && $invoice->upload_file && !$ignoreUploadFile) {
+            // Proforma: selalu dari template (custom ATAU header) + nomor/title/QR proforma.
+            // Custom + is_proforma tidak mengubah mode — tetap Proforma Invoice.
+            $useCustom = (int) ($invoice->is_custom ?? 0) === 1
+                && !empty($invoice->custom_invoice);
+            if ($asProforma) {
+                $filename = $useCustom
+                    ? $this->renderCustom($canonicalNo, $forceSignature, $displayNo, true)
+                    : $this->renderHeader($canonicalNo, $forceSignature, $displayNo, true);
+            } elseif ($invoice->upload_file && !$ignoreUploadFile) {
                 $filename = $invoice->upload_file;
             } else {
-                if ($invoice->is_custom == true) {
-                    $filename = $this->renderCustom($canonicalNo, $forceSignature, $displayNo, $asProforma);
-                } else {
-                    $filename = $this->renderHeader($canonicalNo, $forceSignature, $displayNo, $asProforma);
-                }
+                $filename = $useCustom
+                    ? $this->renderCustom($canonicalNo, $forceSignature, $displayNo, false)
+                    : $this->renderHeader($canonicalNo, $forceSignature, $displayNo, false);
             }
 
             if (!$filename) {
