@@ -659,6 +659,7 @@ class DraftUdaraAmbientController extends Controller
                         'akr'           => $val->akr,
                         'parameter'     => $val->parameter,
                         'baku_mutu'     => $val->baku_mutu,
+                        'attr'          => $val->attr ?? '',
                         'satuan'        => $val->satuan,
                         'hasil_uji'     => $val->hasil_uji,
                         'methode'       => $val->methode,
@@ -730,6 +731,7 @@ class DraftUdaraAmbientController extends Controller
                                     'akr'           => $val->akr,
                                     'parameter'     => $val->parameter,
                                     'baku_mutu'     => $val->baku_mutu,
+                                    'attr'          => $val->attr ?? '',
                                     'satuan'        => $val->satuan,
                                     'hasil_uji'     => $val->hasil_uji,
                                     'methode'       => $val->methode,
@@ -932,6 +934,7 @@ class DraftUdaraAmbientController extends Controller
                     : 'ẍ'
             ),
             'parameter'     => $parameter,
+            'attr'          => '',
            'satuan'            => (! empty($bakumutu->satuan))
                 ? $bakumutu->satuan
                 : 'µg/Nm³',

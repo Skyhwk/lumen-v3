@@ -1,6 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Models\HistoryAppReject;
@@ -42,8 +43,18 @@ class DraftUdaraKebisinganController extends Controller
 {
     // id regulasi untuk template lh
     private $lh_ids = [
-        "46", "54", "151", "167", "168",
-        "382", "1321", "1672", "1740", "1786", "1981", "1950"
+        "46",
+        "54",
+        "151",
+        "167",
+        "168",
+        "382",
+        "1321",
+        "1672",
+        "1740",
+        "1786",
+        "1981",
+        "1950"
     ];
 
     // done if status = 2
@@ -189,6 +200,7 @@ class DraftUdaraKebisinganController extends Controller
             $header->regulasi = ($request->regulasi != null) ? json_encode($request->regulasi) : NULL; //ok
             $header->regulasi_custom = ($request->regulasi_custom != null) ? json_encode($request->regulasi_custom) : NULL; //ok
             $header->tanggal_lhp = ($request->tanggal_lhp != '') ? $request->tanggal_lhp : NULL; //ok
+            $header->keterangan = ($request->keterangan != null) ? json_encode($request->keterangan) : NULL;
             $header->save();
 
 
@@ -214,6 +226,7 @@ class DraftUdaraKebisinganController extends Controller
             $cleaned_lm         = $this->cleanArrayKeys($request->leq_lm ?? []);
             $cleaned_tanggal_sampling = $this->cleanArrayKeys($request->tanggal_sampling ?? []);
             $cleaned_nama_pekerja = [];
+            $cleaned_attr = $this->cleanArrayKeys($request->attr ?? []);
             $cleaned_nab        = [];
             $cleaned_nama_pekerja = $this->cleanArrayKeys($request->nama_pekerja ?? []);
             $cleaned_nab          = $this->cleanArrayKeys($request->nab ?? []);
@@ -236,6 +249,7 @@ class DraftUdaraKebisinganController extends Controller
                     $detail->hasil_uji = $cleaned_hasil_uji[$val] ?? null;
                     $detail->nama_pekerja = $cleaned_nama_pekerja[$val] ?? null;
                     $detail->nab = $cleaned_nab[$val] ?? null;
+                    $detail->attr = $cleaned_attr[$val] ?? null;
                     $detail->save();
                 }
             }
@@ -258,9 +272,11 @@ class DraftUdaraKebisinganController extends Controller
                     $custom_cleaned_lm         = $this->cleanArrayKeys($request->custom_lm[$key] ?? []);
                     $custom_cleaned_titik_koordinat         = $this->cleanArrayKeys($request->custom_titik_koordinat[$key] ?? []);
                     $custom_cleaned_nama_pekerja = [];
+                    $custom_cleaned_attr = [];
                     $custom_cleaned_nab        = [];
                     $custom_cleaned_nama_pekerja = $this->cleanArrayKeys($request->custom_nama_pekerja[$key] ?? []);
                     $custom_cleaned_nab          = $this->cleanArrayKeys($request->custom_nab[$key] ?? []);
+                    $custom_cleaned_attr = $this->cleanArrayKeys($request->custom_attr[$key] ?? []);
 
                     foreach ($request->custom_no_sampel[$key] as $idx => $val) {
                         // dd($idx, $val, $key);
@@ -283,6 +299,7 @@ class DraftUdaraKebisinganController extends Controller
                             $custom->hasil_uji = $custom_cleaned_hasil_uji[$val] ?? null;
                             $custom->nama_pekerja = $custom_cleaned_nama_pekerja[$val] ?? null;
                             $custom->nab = $custom_cleaned_nab[$val] ?? null;
+                            $custom->attr = $custom_cleaned_attr[$val] ?? null;
                             $custom->save();
                         }
                     }
@@ -293,7 +310,7 @@ class DraftUdaraKebisinganController extends Controller
             $custom = collect(LhpsKebisinganCustom::where('id_header', $header->id)->get())
                 ->groupBy('page')
                 ->toArray();
-            
+
             if ($header != null) {
 
                 $file_qr = new GenerateQrDocumentLhp();
@@ -340,7 +357,7 @@ class DraftUdaraKebisinganController extends Controller
 
                 $header->save();
             }
-            
+
             DB::commit();
             return response()->json([
                 'message' => 'Data draft Kebisingan udara no LHP ' . $request->no_lhp . ' berhasil disimpan',
@@ -399,9 +416,9 @@ class DraftUdaraKebisinganController extends Controller
             // Render ulang file LHP
             $detail = LhpsKebisinganDetail::where('id_header', $dataHeader->id)->get();
             $detail = collect($detail)->sortBy([
-                    ['tanggal_sampling', 'asc'],
-                    ['no_sampel', 'asc']
-                ])->values()->toArray();
+                ['tanggal_sampling', 'asc'],
+                ['no_sampel', 'asc']
+            ])->values()->toArray();
             $custom = collect(LhpsKebisinganCustom::where('id_header', $dataHeader->id)->get())
                 ->groupBy('page')
                 ->toArray();
@@ -535,12 +552,13 @@ class DraftUdaraKebisinganController extends Controller
                     'leq_lsm'             => $val->ws_udara->hasil1 ?? null,
                     'hasil_uji'       => $val->ws_udara->hasil1 ?? null,
                     'nab'             => $val->ws_udara->nab ?? null,
+                    'attr'            => '',
                     'tanggal_sampling' => $tanggal_sampling ?? null,
                 ];
             })->values()->toArray();
 
             $jumlah_custom = count($request->regulasi) - 1;
-            
+
             if ($cekLhp) {
                 $detail = LhpsKebisinganDetail::where('id_header', $cekLhp->id)->get();
                 $custom = LhpsKebisinganCustom::where('id_header', $cekLhp->id)
@@ -568,15 +586,15 @@ class DraftUdaraKebisinganController extends Controller
                         $custom[$idx][] = $value;
                     }
                 }
-                
+
                 if (count($custom) < $jumlah_custom) {
                     $custom[] = $detail;
                 }
 
                 $detail = collect($detail)
-                ->sortBy('tanggal_sampling')
-                ->values()
-                ->toArray();
+                    ->sortBy('tanggal_sampling')
+                    ->values()
+                    ->toArray();
 
                 foreach ($custom as $idx => $cstm) {
                     $custom[$idx] = collect($cstm)
@@ -589,6 +607,11 @@ class DraftUdaraKebisinganController extends Controller
                     'data'    => $cekLhp,
                     'detail'  => $detail,
                     'custom'  => $custom,
+                    'keterangan' => [
+                        '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
+                        '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
+                        'ẍ Parameter belum terakreditasi.',
+                    ],
                     'success' => true,
                     'status'  => 200,
                     'message' => 'Data berhasil diambil'
@@ -619,6 +642,11 @@ class DraftUdaraKebisinganController extends Controller
                 'data'    => [],
                 'detail'  => $mappedData,
                 'custom'  => $custom,
+                'keterangan' => [
+                    '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
+                    '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
+                    'ẍ Parameter belum terakreditasi.',
+                ],
                 'status'  => 200,
                 'success' => true,
                 'message' => 'Data berhasil diambil !'
@@ -709,7 +737,7 @@ class DraftUdaraKebisinganController extends Controller
                 if ($qr != null) {
                     $dataQr = json_decode($qr->data);
                     $dataQr->Tanggal_Pengesahan = Carbon::now()->format('Y-m-d H:i:s');
-                     $dataQr->Disahkan_Oleh = $data->nama_karyawan;
+                    $dataQr->Disahkan_Oleh = $data->nama_karyawan;
                     $dataQr->Jabatan = $data->jabatan_karyawan;
                     $qr->data = json_encode($dataQr);
                     $qr->save();
@@ -729,7 +757,7 @@ class DraftUdaraKebisinganController extends Controller
                 }
 
                 $orderHeader = OrderHeader::where('id', $cekDetail->id_order_header)
-                ->first();
+                    ->first();
 
                 EmailLhpRilisHelpers::run([
                     'cfr'              => $request->cfr,
@@ -739,7 +767,6 @@ class DraftUdaraKebisinganController extends Controller
                     'periode'          => $cekDetail->periode,
                     'karyawan'         => $this->karyawan
                 ]);
-
             } else {
                 DB::rollBack();
                 return response()->json([
