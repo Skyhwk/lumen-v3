@@ -50,24 +50,29 @@ class MedanMagnetStatis
 
         $rataRataMagnet_raw = ($nilmagnet_3_ + $nilmagnet_30_ + $nilmagnet_100_) / 3;
 
-        // cek mdl magnet
-        if ($data->data_lapangan['parameter'] == 'Medan Magnet Statis') {
-            $rataRataMagnet = $this->formatOrMdl($rataRataMagnet_raw / 1000000, $mdl, 8);
-            if ($rataRataMagnet !== '' && $rataRataMagnet[0] !== '<') {
-                $rataRataMagnet = rtrim(rtrim($rataRataMagnet, '0'), '.');
-            }
-        } else {
-            $rataRataMagnet = $this->formatOrMdl($rataRataMagnet_raw, 0.0079, 4);
-        }
+        $frekuensi = null;
+
+        // hasil24 (nT), hasil25 (µT), hasil26 (T) — rumus sama untuk semua parameter
+        $hasil24 = $this->formatOrMdl($rataRataMagnet_raw, $mdl, 4);
+        $hasil25 = $this->formatOrMdl($rataRataMagnet_raw / 1000, $mdl, 4);
+        $hasil26 = $this->formatOrMdl($rataRataMagnet_raw / 1000000, $mdl, 4);
+        // if ($hasil26 !== '' && $hasil26[0] !== '<') {
+        //     $hasil26 = rtrim(rtrim($hasil26, '0'), '.');
+        // }
+
+        $frekuensi = $rata_rata_nilfrekuensi;
+        
 
         // $hasil = json_encode(["Magnet_3" => $nilmagnet_3_, "Magnet_30" => $nilmagnet_30_, "Magnet_100" =>$nilmagnet_100_]);
         return [
-            'hasilWs' => [
-                'medan_magnet' => $rataRataMagnet,
-                'rata_frekuensi' => $rata_rata_nilfrekuensi,
-            ],
+            'hasil24' => $hasil24,
+            'hasil25' => $hasil25,
+            'hasil26' => $hasil26,
+            'frekuensi' => $frekuensi,
             'hasil_asli' => [
-                'medan_magnet' => number_format($rataRataMagnet_raw, 4, '.', ''),
+                'hasil24' => number_format($rataRataMagnet_raw, 4, '.', ''),
+                'hasil25' => number_format($rataRataMagnet_raw / 1000, 4, '.', ''),
+                'hasil26' => number_format($rataRataMagnet_raw / 1000000, 8, '.', ''),
                 'rata_frekuensi' => number_format($rata_rata_nilfrekuensi, 4, '.', ''),
             ],
         ];
