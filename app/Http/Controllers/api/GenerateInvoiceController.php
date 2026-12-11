@@ -89,21 +89,6 @@ class GenerateInvoiceController extends Controller
         return true;
     }
 
-    /**
-     * Flag is_proforma_invoice = 1 → blok generate/email final
-     * (flag di-clear saat pelunasan / uang masuk).
-     */
-    private function assertProformaPaidBeforeFinalActions(?Invoice $invoice)
-    {
-        if (!$invoice || (int) ($invoice->is_proforma_invoice ?? 0) !== 1) {
-            return null;
-        }
-
-        return response()->json([
-            'message' => 'Invoice masih proforma (is_proforma_invoice=1). Generate/email tersedia setelah pelunasan.',
-        ], 422);
-    }
-
     public function updateAlamatPenagihan(Request $request)
     {
         // dd($request->all());
@@ -458,13 +443,9 @@ class GenerateInvoiceController extends Controller
                 ->groupBy('invoice.no_invoice')
                 ->get();
 
-            $result = $invoiceDatas->map(function ($data) {
-                return [
-                    'no_invoice' => $data->no_invoice,
-                    'tanggal_awal_sampling' => $data->tanggal_min,
-                    'tanggal_akhir_sampling' => $data->tanggal_min === $data->tanggal_max ? null : $data->tanggal_max,
-                ];
-            });
+            $displayNo = ((int) ($invoice->is_proforma_invoice ?? 0) === 1 && !empty($invoice->no_proforma_invoice))
+                ? $invoice->no_proforma_invoice
+                : $request->no_invoice;
 
             //Email
             $emails = ['sales@intilab.com'];
@@ -490,9 +471,10 @@ class GenerateInvoiceController extends Controller
                 $link = GenerateLink::where(['id' => $invoiceDatas->id_token, 'quotation_status' => 'invoice', 'type' => 'invoice'])->latest()->first();
                 $invoiceDatas->tanggal_max = '';
                 $invoiceDatas->tanggal_min = '';
+                $invoiceDatas->no_invoice = $displayNo;
                 return response()->json([
                     'emails' => $emails,
-                    'no_invoice' => $request->no_invoice,
+                    'no_invoice' => $displayNo,
                     'data' => $invoiceDatas,
                     'link' => env('PORTALV3_LINK') . $link->token,
                     'user' => $user,
@@ -500,12 +482,14 @@ class GenerateInvoiceController extends Controller
             }
             // dd($invoiceDatas);
             $link = GenerateLink::where(['id' => $invoiceDatas[0]->id_token, 'quotation_status' => 'invoice', 'type' => 'invoice'])->latest()->first();
+            $emailData = $invoiceDatas[0];
+            $emailData->no_invoice = $displayNo;
             // response
             // dd($invoiceDatas);
             return response()->json([
                 'emails' => $emails,
-                'no_invoice' => $request->no_invoice,
-                'data' => $invoiceDatas[0],
+                'no_invoice' => $displayNo,
+                'data' => $emailData,
                 'link' => env('PORTALV3_LINK') . $link->token,
                 'user' => $user,
             ], 200);
@@ -715,11 +699,36 @@ class GenerateInvoiceController extends Controller
     public function sendEmail(Request $request)
     {
         try {
-            $invoiceGuard = Invoice::where('no_invoice', $request->no_invoice)
+            $attachments = $request->attachments;
+            if (!is_array($attachments)) {
+                $attachments = empty($attachments) ? [] : [$attachments];
+            }
+
+            // Mode Proforma: selalu lampirkan PDF Proforma dari server (bukan upload final).
+            $invoice = Invoice::where('no_invoice', $request->no_invoice)
                 ->where('is_active', true)
                 ->first();
-            if ($blocked = $this->assertProformaPaidBeforeFinalActions($invoiceGuard)) {
-                return $blocked;
+            if (
+                $invoice
+                && (int) ($invoice->is_proforma_invoice ?? 0) === 1
+                && !empty($invoice->filename_proforma)
+            ) {
+                $proformaRel = 'invoice-proforma/' . $invoice->filename_proforma;
+                if (is_file(public_path($proformaRel))) {
+                    $alreadyAttached = false;
+                    foreach ($attachments as $att) {
+                        if (is_array($att) && (($att['path'] ?? '') === $proformaRel || ($att['name'] ?? '') === $invoice->filename_proforma)) {
+                            $alreadyAttached = true;
+                            break;
+                        }
+                    }
+                    if (!$alreadyAttached) {
+                        array_unshift($attachments, [
+                            'path' => $proformaRel,
+                            'name' => $invoice->filename_proforma,
+                        ]);
+                    }
+                }
             }
 
             // $email = SendEmail::where('to', 'aliffadhil@intilab.com')
@@ -728,7 +737,7 @@ class GenerateInvoiceController extends Controller
                 ->where('body', $request->content)
                 ->where('cc', $request->cc)
                 ->where('bcc', $request->bcc)
-                ->where('attachments', $request->attachments)
+                ->where('attachments', $attachments)
                 ->where('karyawan', $this->karyawan)
                 ->noReply()
                 ->send();
@@ -831,9 +840,6 @@ class GenerateInvoiceController extends Controller
     {
         if ($request->no_invoice != '') {
             $invoice = Invoice::with('orderHeaderQuot')->where('no_invoice', $request->no_invoice)->where('is_active', true)->first();
-            if ($blocked = $this->assertProformaPaidBeforeFinalActions($invoice)) {
-                return $blocked;
-            }
             // dd($invoice);
             if ($invoice->orderHeaderQuot == null) {
                 $quotation = $invoice->Quotation();
@@ -887,7 +893,16 @@ class GenerateInvoiceController extends Controller
                     self::generatePDF($request->no_invoice);
 
                     $tokenService = new GenerateToken();
-                    if ($invoice->upload_file != null) {
+                    $isProforma = (int) ($invoice->is_proforma_invoice ?? 0) === 1;
+                    if ($isProforma) {
+                        // Link portal harus mengarah ke PDF Proforma.
+                        if (empty($invoice->filename_proforma)) {
+                            return response()->json([
+                                'message' => 'PDF Proforma belum tersedia. Generate gagal.',
+                            ], 400);
+                        }
+                        $invoice->filename = $invoice->filename_proforma;
+                    } elseif ($invoice->upload_file != null) {
                         $invoice->filename = $invoice->upload_file;
                     }
                     $token = $tokenService->save('INVOICE', $invoice, $this->karyawan, 'invoice');

@@ -91,7 +91,14 @@ class InvoiceController extends Controller
                     'COALESCE(request_quotation.kode_promo, request_quotation_kontrak_H.kode_promo) ' . $direction
                 );
             })
-            ->filterColumn('no_invoice', $like('summary_invoice.no_invoice'))
+            ->filterColumn('no_invoice', function ($query, $keyword) {
+                // Cari di nomor INV atau PRO (satu kolom tampilan, sama seperti Generate Invoice).
+                $likeValue = '%' . strtolower($keyword) . '%';
+                $query->where(function ($inner) use ($likeValue) {
+                    $inner->whereRaw('LOWER(summary_invoice.no_invoice) LIKE ?', [$likeValue])
+                        ->orWhereRaw('LOWER(summary_invoice.no_proforma_invoice) LIKE ?', [$likeValue]);
+                });
+            })
             ->filterColumn(
                 'tgl_invoice',
                 DateColumnFilterService::datatablesFilter('summary_invoice.tgl_invoice')
@@ -185,6 +192,22 @@ class InvoiceController extends Controller
 
             Invoice::where('no_invoice', $request->no_invoice)
                 ->update($update);
+
+            // Token link tetap; fileName_pdf diganti ke PDF final saat lunas.
+            if ((float) $sisaPembayaran <= 0) {
+                $finalRow = Invoice::where('no_invoice', $request->no_invoice)
+                    ->where('is_active', true)
+                    ->first(['id_token', 'upload_file', 'filename']);
+                $finalPdf = $finalRow
+                    ? trim((string) ($finalRow->upload_file ?: $finalRow->filename ?: ''))
+                    : '';
+                if ($finalRow && !empty($finalRow->id_token) && $finalPdf !== '') {
+                    DB::table('generate_link_quotation')
+                        ->where('id', $finalRow->id_token)
+                        ->where('quotation_status', 'INVOICE')
+                        ->update(['fileName_pdf' => $finalPdf]);
+                }
+            }
 
             \App\Services\SummaryInvoiceSync::upsertByNoInvoice($request->no_invoice);
 
