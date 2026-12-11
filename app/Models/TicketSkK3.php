@@ -11,6 +11,7 @@ class TicketSkK3 extends Sector
 
     protected $casts = [
         'is_active' => 'boolean',
+        'kategori_master' => 'array',
     ];
 
     public function conversations()

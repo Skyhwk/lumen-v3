@@ -12,6 +12,7 @@ use App\Models\QuotationKontrakD;
 use App\Models\QuotationKontrakH;
 use App\Models\QuotationNonKontrak;
 use App\Models\SamplingPlan;
+use App\Models\MasterKategoriSkK3;
 use App\Models\TicketSkK3;
 use App\Models\TicketSkK3Conversation;
 use App\Services\GetAtasan;
@@ -867,14 +868,33 @@ class TicketSkK3Controller extends Controller
                 $message = 'Ticket SK K3 telah diperbarui';
             }
 
+            $kategoriMaster = $this->normalizeKategoriMasterInput($request->kategori_master ?? null);
+            if ($kategoriMaster['error']) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => $kategoriMaster['error'],
+                    'invalid_kategori' => $kategoriMaster['invalid'] ?? [],
+                ], 422);
+            }
+
             if ($request->hasFile('dokumentasi')) {
                 $dir = 'ticket_sk_k3';
                 if (!file_exists(public_path($dir))) {
                     mkdir(public_path($dir), 0777, true);
                 }
 
+                // Hapus file lama agar update tidak tetap menampilkan dokumen sebelumnya (nama file sama / cache).
+                if (!empty($data->dokumentasi)) {
+                    $oldPath = public_path($dir . '/' . $data->dokumentasi);
+                    if (is_file($oldPath)) {
+                        @unlink($oldPath);
+                    }
+                }
+
                 $file = $request->file('dokumentasi');
-                $filenameDok = 'SKK3_' . $data->nomor_ticket . '.' . $file->getClientOriginalExtension();
+                $ext = strtolower($file->getClientOriginalExtension() ?: 'bin');
+                $filenameDok = 'SKK3_' . $data->nomor_ticket . '_' . date('YmdHis') . '_' . uniqid() . '.' . $ext;
                 $file->move(public_path($dir), $filenameDok);
                 $data->dokumentasi = $filenameDok;
             }
@@ -896,6 +916,7 @@ class TicketSkK3Controller extends Controller
                 0,
                 $request->kategori_terpilih ?? null
             );
+            $data->kategori_master = $kategoriMaster['data'];
 
             $autoApprove = strtoupper((string) $this->grade) === 'MANAGER';
             $data->status = $autoApprove ? 'WAITING PROCESS' : 'WAITING APPROVE';
@@ -970,6 +991,192 @@ class TicketSkK3Controller extends Controller
                 'message' => 'Gagal memuat kategori SK K3: ' . $th->getMessage(),
             ], 500);
         }
+    }
+
+    /**
+     * Checklist Master Kategori SK K3 untuk form create/edit.
+     */
+    public function getMasterKategoriChecklist(Request $request)
+    {
+        try {
+            $masters = MasterKategoriSkK3::query()
+                ->where('is_active', true)
+                ->orderBy('nama_kategori')
+                ->get(['id', 'nama_kategori']);
+
+            $savedMap = [];
+            if ($request->filled('id')) {
+                $ticket = $this->findTicket($request->id, true);
+                foreach ($this->decodeKategoriMasterRaw($ticket->kategori_master ?? null) as $row) {
+                    $id = (int) ($row['id'] ?? 0);
+                    if ($id > 0) {
+                        $savedMap[$id] = (int) ($row['jumlah_titik'] ?? 0);
+                    }
+                }
+            }
+
+            $data = $masters->map(function ($item) use ($savedMap) {
+                $id = (int) $item->id;
+                $checked = array_key_exists($id, $savedMap);
+
+                return [
+                    'id' => $id,
+                    'nama_kategori' => $item->nama_kategori,
+                    'checked' => $checked,
+                    'jumlah_titik' => $checked ? $savedMap[$id] : null,
+                ];
+            })->values();
+
+            return response()->json([
+                'success' => true,
+                'data' => $data,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal memuat master kategori SK K3: ' . $th->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * @return array{data:?array, error:?string, invalid:array}
+     */
+    private function normalizeKategoriMasterInput($raw): array
+    {
+        $items = [];
+        if (is_string($raw) && trim($raw) !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) {
+                $items = $decoded;
+            } else {
+                return [
+                    'data' => null,
+                    'error' => 'Format checklist kategori master tidak valid.',
+                    'invalid' => [],
+                ];
+            }
+        } elseif (is_array($raw)) {
+            $items = $raw;
+        }
+
+        if ($items === []) {
+            return ['data' => null, 'error' => null, 'invalid' => []];
+        }
+
+        $normalized = [];
+        $invalid = [];
+        $seen = [];
+
+        foreach ($items as $item) {
+            if (!is_array($item)) {
+                $invalid[] = 'baris tidak valid';
+                continue;
+            }
+
+            $id = (int) ($item['id'] ?? 0);
+            $jumlahRaw = $item['jumlah_titik'] ?? null;
+            $jumlah = is_numeric($jumlahRaw) ? (int) $jumlahRaw : 0;
+            $namaHint = trim((string) ($item['nama_kategori'] ?? ''));
+
+            if ($id < 1) {
+                $invalid[] = $namaHint !== '' ? $namaHint : 'ID kosong';
+                continue;
+            }
+            if (isset($seen[$id])) {
+                continue;
+            }
+            $seen[$id] = true;
+
+            $master = MasterKategoriSkK3::query()
+                ->where('id', $id)
+                ->where('is_active', true)
+                ->first(['id', 'nama_kategori']);
+
+            $label = $master ? (string) $master->nama_kategori : ($namaHint !== '' ? $namaHint : "ID {$id}");
+
+            if (!$master) {
+                $invalid[] = $label;
+                continue;
+            }
+            if ($jumlah < 1) {
+                $invalid[] = $label;
+                continue;
+            }
+
+            $normalized[] = [
+                'id' => $id,
+                'jumlah_titik' => $jumlah,
+            ];
+        }
+
+        if ($invalid !== []) {
+            $unique = array_values(array_unique($invalid));
+            return [
+                'data' => null,
+                'error' => 'Perbaiki checklist kategori: ' . implode(', ', $unique)
+                    . '. Pastikan kategori aktif dan Jumlah Titik diisi angka minimal 1.',
+                'invalid' => $unique,
+            ];
+        }
+
+        return [
+            'data' => $normalized === [] ? null : $normalized,
+            'error' => null,
+            'invalid' => [],
+        ];
+    }
+
+    private function decodeKategoriMasterRaw($raw): array
+    {
+        if (is_array($raw)) {
+            return $raw;
+        }
+        if (is_string($raw) && trim($raw) !== '') {
+            $decoded = json_decode($raw, true);
+            return is_array($decoded) ? $decoded : [];
+        }
+
+        return [];
+    }
+
+    private function hydrateKategoriMaster($raw): array
+    {
+        $rows = $this->decodeKategoriMasterRaw($raw);
+        if ($rows === []) {
+            return [];
+        }
+
+        $ids = [];
+        foreach ($rows as $row) {
+            $id = (int) ($row['id'] ?? 0);
+            if ($id > 0) {
+                $ids[] = $id;
+            }
+        }
+        $ids = array_values(array_unique($ids));
+        if ($ids === []) {
+            return [];
+        }
+
+        $names = MasterKategoriSkK3::query()
+            ->whereIn('id', $ids)
+            ->pluck('nama_kategori', 'id');
+
+        $hydrated = [];
+        foreach ($rows as $row) {
+            $id = (int) ($row['id'] ?? 0);
+            if ($id < 1) {
+                continue;
+            }
+            $hydrated[] = [
+                'id' => $id,
+                'nama_kategori' => (string) ($names[$id] ?? ($row['nama_kategori'] ?? '')),
+                'jumlah_titik' => (int) ($row['jumlah_titik'] ?? 0),
+            ];
+        }
+
+        return $hydrated;
     }
 
     private function resolveKategoriTerpilih(
@@ -1412,6 +1619,7 @@ class TicketSkK3Controller extends Controller
             $payload['kategori_labels'] = $kategoriPayload['kategori_labels'] ?? $kategoriPayload['selected_all'];
             $payload['kategori_list'] = $kategoriPayload['kategori_list'] ?? [];
             $payload['kategori_semua_labels'] = $kategoriPayload['kategori_semua_labels'] ?? [];
+            $payload['kategori_master'] = $this->hydrateKategoriMaster($data->kategori_master ?? null);
 
             return response()->json([
                 'success' => true,
