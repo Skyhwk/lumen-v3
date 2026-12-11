@@ -1,4 +1,5 @@
 <?php
+
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
@@ -80,100 +81,235 @@ class TicketRLHPController extends Controller
     //         ], 201);
     //     }
     // }
+    private function isTeamView(Request $request): bool
+    {
+        $department = $request->attributes->get('user')->karyawan->id_department;
+
+        // Akses penuh: dept TC 22, dept 7, user 13.
+        // Pengecualian user [10, 15, 93, 123] tetap berlaku.
+        return ($department == 22 || $department == 7 || in_array($this->user_id, [13]))
+            && ! in_array($this->user_id, [10, 15, 93, 123]);
+    }
+
+    private function isManagerGrade(): bool
+    {
+        return in_array($this->grade, ['MANAGER', 'SENIOR MANAGER'], true);
+    }
+
+    private function isSalesTeam(Request $request): bool
+    {
+        $karyawan = $request->attributes->get('user')->karyawan;
+        $departmentId = (int) ($karyawan->id_department ?? 0);
+        if ($departmentId === 9) {
+            return true;
+        }
+
+        $deptName = strtoupper(trim((string) ($karyawan->department ?? '')));
+
+        return $deptName !== '' && str_contains($deptName, 'SALES');
+    }
+
+    /**
+     * Non TC/IT: Manager/Senior Manager boleh akses.
+     * Selain itu wajib dari tim Sales.
+     */
+    private function canAccessRequesterView(Request $request): bool
+    {
+        return $this->isManagerGrade() || $this->isSalesTeam($request);
+    }
+
+    private const PENDING_SOLVE_LIMIT = 10;
+
+    private function canCreateTicketRlhp(Request $request): bool
+    {
+        return $this->isSalesTeam($request);
+    }
+
+    private function countPendingSolveTicketsForUser(): int
+    {
+        return TicketRLHP::where('created_by', $this->karyawan)
+            ->where('status', 'SOLVE')
+            ->where('is_active', true)
+            ->count();
+    }
+
+    private function pendingSolveBlockedMessage(): string
+    {
+        return 'Terdapat lebih dari 10 ticket belum diselesaikan. '
+            . 'Silahkan update terlebih dahulu, pastikan kondisi sudah Solve dan klik Done '
+            . 'maka ticket akan dianggap selesai.';
+    }
+
+    public function checkPendingSolveTickets(Request $request)
+    {
+        try {
+            $count = $this->countPendingSolveTicketsForUser();
+
+            return response()->json([
+                'success' => true,
+                'count' => $count,
+                'limit' => self::PENDING_SOLVE_LIMIT,
+                'is_blocked' => $count > self::PENDING_SOLVE_LIMIT,
+                'message' => $count > self::PENDING_SOLVE_LIMIT
+                    ? $this->pendingSolveBlockedMessage()
+                    : null,
+            ], 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    private function resolveBawahanNames(): array
+    {
+        if ($this->grade == 'MANAGER' || $this->grade == 'SENIOR MANAGER') {
+            return GetBawahan::where('id', $this->user_id)->get()
+                ->pluck('nama_lengkap')
+                ->toArray();
+        }
+
+        return [$this->karyawan];
+    }
+
+    private function baseTicketListQuery(Request $request)
+    {
+        if ($this->isTeamView($request)) {
+            return TicketRLHP::where('is_active', true)
+                ->orderByDesc('id');
+        }
+
+        if (! $this->canAccessRequesterView($request)) {
+            return TicketRLHP::whereRaw('0 = 1');
+        }
+
+        return TicketRLHP::whereIn('request_by', $this->resolveBawahanNames())
+            ->where('is_active', true)
+            ->orderByDesc('id');
+    }
+
+    private function applyStatusTabFilter($query, ?string $statusTab)
+    {
+        if (!$statusTab) {
+            return $query;
+        }
+
+        switch ($statusTab) {
+            case 'waiting_approval':
+                return $query
+                    ->where('kategori', 'DATA')
+                    ->whereNull('approved_by')
+                    ->where('status', 'WAITING PROCESS');
+            case 'waiting_process':
+                return $query->where(function ($builder) {
+                    $builder->where('status', 'REOPEN')
+                        ->orWhere(function ($waiting) {
+                            $waiting->where('status', 'WAITING PROCESS')
+                                ->where(function ($approvalScope) {
+                                    $approvalScope->where('kategori', '!=', 'DATA')
+                                        ->orWhereNotNull('approved_by');
+                                });
+                        });
+                });
+            case 'process':
+                return $query->whereIn('status', ['PROCESS', 'PENDING']);
+            case 'solve':
+                return $query->where('status', 'SOLVE');
+            case 'done':
+                return $query->where('status', 'DONE');
+            case 'reject':
+                return $query->where('status', 'REJECT');
+            default:
+                return $query;
+        }
+    }
+
+    private function makeTicketRlhpDatatable($data, bool $includeCanApprove = false, array $getBawahan = [])
+    {
+        $datatable = DataTables::of($data)
+            ->editColumn('data_perusahaan', function ($row) {
+                return $row->data_perusahaan
+                    ? json_decode($row->data_perusahaan, true)
+                    : [];
+            })
+            ->editColumn('perubahan_data', function ($row) {
+                return $row->perubahan_data
+                    ? json_decode($row->perubahan_data, true)
+                    : [];
+            })
+            ->editColumn('perubahan_tanggal', function ($row) {
+                return $row->perubahan_tanggal
+                    ? json_decode($row->perubahan_tanggal, true)
+                    : [];
+            })
+            ->addColumn('reff', function ($row) {
+                $filePath = public_path('ticket_rlhp/' . $row->filename);
+                return file_exists($filePath) ? file_get_contents($filePath) : 'File not found';
+            })
+            ->filterColumn('data_perusahaan.nama_perusahaan', function ($query, $keyword) {
+                $uppercaseKeyword = strtoupper($keyword);
+                $query->whereRaw(
+                    "JSON_UNQUOTE(JSON_EXTRACT(data_perusahaan, '$.nama_perusahaan')) LIKE ?",
+                    ["%{$uppercaseKeyword}%"]
+                );
+            });
+
+        if ($includeCanApprove) {
+            $datatable->addColumn('can_approve', function ($row) use ($getBawahan) {
+                return in_array($row->created_by, $getBawahan) && $this->karyawan != $row->created_by;
+            });
+        }
+
+        return $datatable->make(true);
+    }
+
+    public function tabCounts(Request $request)
+    {
+        try {
+            $tabs = [
+                'waiting_approval',
+                'waiting_process',
+                'process',
+                'solve',
+                'done',
+                'reject',
+            ];
+            $counts = [];
+
+            foreach ($tabs as $tab) {
+                $query = $this->baseTicketListQuery($request);
+                $counts[$tab] = $this->applyStatusTabFilter($query, $tab)->count();
+            }
+
+            return response()->json([
+                'success' => true,
+                'data' => $counts,
+            ], 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+                'data' => [],
+            ], 500);
+        }
+    }
+
     public function index(Request $request)
     {
         try {
-            $karyawan = $request->attributes->get('user')->karyawan;
-            $department = $karyawan->id_department;
+            $data = $this->applyStatusTabFilter(
+                $this->baseTicketListQuery($request),
+                $request->status_tab
+            );
 
-            // Akses penuh: dept TC 22, dept 7, user 13.
-            // Pengecualian user [10, 15, 93, 123] tetap berlaku.
-            if (
-                ($department == 22 || $department == 7 || in_array($this->user_id, [13]))
-                && ! in_array($this->user_id, [10, 15, 93, 123])
-            ) {
-                $data = TicketRLHP::where('is_active', true)
-                    ->whereNotIn('status', ['DONE', 'REJECT', 'VOID'])
-                    ->orderByDesc('id');
-
-                return DataTables::of($data)
-                    ->editColumn('data_perusahaan', function ($row) {
-                        return $row->data_perusahaan
-                            ? json_decode($row->data_perusahaan, true)
-                            : [];
-                    })
-                    ->editColumn('perubahan_data', function ($row) {
-                        return $row->perubahan_data
-                            ? json_decode($row->perubahan_data, true)
-                            : [];
-                    })
-                    ->editColumn('perubahan_tanggal', function ($row) {
-                        return $row->perubahan_tanggal
-                            ? json_decode($row->perubahan_tanggal, true)
-                            : [];
-                    })
-                    ->addColumn('reff', function ($row) {
-                        $filePath = public_path('ticket_rlhp/' . $row->filename);
-                        return file_exists($filePath) ? file_get_contents($filePath) : 'File not found';
-                    })
-                    ->filterColumn('data_perusahaan.nama_perusahaan', function ($query, $keyword) {
-                        $uppercaseKeyword = strtoupper($keyword);
-                        $query->whereRaw(
-                            "JSON_UNQUOTE(JSON_EXTRACT(data_perusahaan, '$.nama_perusahaan')) LIKE ?",
-                            ["%{$uppercaseKeyword}%"]
-                        );
-                    })
-                    ->make(true);
-
-            } else {
-
-                $grade = $this->grade;
-                // dd($grade);
-                if ($grade == 'MANAGER' || $grade == 'SENIOR MANAGER') {
-                    $getBawahan = GetBawahan::where('id', $this->user_id)->get()
-                        ->pluck('nama_lengkap')
-                        ->toArray();
-                } else {
-                    $getBawahan = [$this->karyawan];
-                }
-
-                $data = TicketRLHP::whereIn('request_by', $getBawahan)
-                    ->where('is_active', true)
-                    ->orderByDesc('id');
-
-                return DataTables::of($data)
-                    ->editColumn('data_perusahaan', function ($row) {
-                        return $row->data_perusahaan
-                            ? json_decode($row->data_perusahaan, true)
-                            : [];
-                    })
-                    ->editColumn('perubahan_data', function ($row) {
-                        return $row->perubahan_data
-                            ? json_decode($row->perubahan_data, true)
-                            : [];
-                    })
-                    ->editColumn('perubahan_tanggal', function ($row) {
-                        return $row->perubahan_tanggal
-                            ? json_decode($row->perubahan_tanggal, true)
-                            : [];
-                    })
-                    ->addColumn('reff', function ($row) {
-                        $filePath = public_path('ticket_rlhp/' . $row->filename);
-                        return file_exists($filePath) ? file_get_contents($filePath) : 'File not found';
-                    })
-                    ->addColumn('can_approve', function ($row) use ($getBawahan) {
-                        return in_array($row->created_by, $getBawahan) && $this->karyawan != $row->created_by;
-                    })
-                    ->filterColumn('data_perusahaan.nama_perusahaan', function ($query, $keyword) {
-                        $uppercaseKeyword = strtoupper($keyword);
-                        $query->whereRaw(
-                            "JSON_UNQUOTE(JSON_EXTRACT(data_perusahaan, '$.nama_perusahaan')) LIKE ?",
-                            ["%{$uppercaseKeyword}%"]
-                        );
-                    })
-                    ->make(true);
+            if ($this->isTeamView($request)) {
+                return $this->makeTicketRlhpDatatable($data);
             }
 
+            $getBawahan = $this->resolveBawahanNames();
+
+            return $this->makeTicketRlhpDatatable($data, true, $getBawahan);
         } catch (\Exception $e) {
             return response()->json([
                 'data'    => [],
@@ -536,7 +672,6 @@ class TicketRLHPController extends Controller
                     return LhpsMicrobiologiHeader::class;
                 }
             }
-
         }
     }
 
@@ -634,7 +769,23 @@ class TicketRLHPController extends Controller
         // dd($request->all());
         DB::beginTransaction();
         try {
-            $data             = TicketRLHP::find($request->id);
+            $data = TicketRLHP::find($request->id);
+            if (! $data) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket R-LHP tidak ditemukan',
+                ], 404);
+            }
+
+            if ($data->kategori === 'DATA' && empty($data->approved_by)) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket ini belum diapprove oleh atasan.',
+                ], 422);
+            }
+
             $data->status     = 'SOLVE';
             $data->solve_by   = $this->karyawan;
             $data->solve_time = Carbon::now();
@@ -655,6 +806,7 @@ class TicketRLHPController extends Controller
                 'message' => $message,
             ], 200);
         } catch (\Throwable $th) {
+            DB::rollBack();
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal Proses solve Ticket R-LHP: ' . $th->getMessage(),
@@ -673,6 +825,12 @@ class TicketRLHPController extends Controller
             $data->rejected_by    = $this->karyawan;
             $data->rejected_time  = Carbon::now();
             $data->rejected_notes = $request->notes;
+
+            // Ticket DATA yang di-reject wajib approval ulang saat diajukan kembali.
+            if ($data->kategori === 'DATA') {
+                $data->approved_by = null;
+                $data->approved_at = null;
+            }
             // $data->is_active = false;
             $message = 'Ticket R-LHP telah di reject';
 
@@ -772,7 +930,23 @@ class TicketRLHPController extends Controller
         // dd($request->all());
         DB::beginTransaction();
         try {
-            $data               = TicketRLHP::find($request->id);
+            $data = TicketRLHP::find($request->id);
+            if (! $data) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket R-LHP tidak ditemukan',
+                ], 404);
+            }
+
+            if ($data->kategori === 'DATA' && empty($data->approved_by)) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket kategori DATA belum diapprove. Process tidak dapat dilakukan sebelum approved_by terisi.',
+                ], 422);
+            }
+
             $data->status       = 'PROCESS';
             $data->process_by   = $this->karyawan;
             $data->process_time = Carbon::now();
@@ -822,7 +996,28 @@ class TicketRLHPController extends Controller
         // dd($request->all());
         DB::beginTransaction();
         try {
+            $wasRejected = false;
+
             if (empty($request->id)) {
+                if (! $this->canCreateTicketRlhp($request)) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Hanya tim Sales yang dapat membuat request Ticket R-LHP.',
+                    ], 403);
+                }
+
+                $pendingSolveCount = $this->countPendingSolveTicketsForUser();
+                if ($pendingSolveCount > self::PENDING_SOLVE_LIMIT) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'message' => $this->pendingSolveBlockedMessage(),
+                        'count' => $pendingSolveCount,
+                        'limit' => self::PENDING_SOLVE_LIMIT,
+                    ], 422);
+                }
+
                 $data               = new TicketRLHP();
                 $data->request_by   = $this->karyawan;
                 $data->created_by   = $this->karyawan;
@@ -912,14 +1107,22 @@ class TicketRLHPController extends Controller
                 $message = 'Ticket R-LHP Telah Diperbarui';
             }
             $data->perubahan_tanggal = $request->perubahan_tanggal ? json_encode($request->perubahan_tanggal) : null;
-            $data->perubahan_data    = $request->perubahan_data ? json_encode($request->perubahan_data) : null;
+
+            $perubahanData = $request->perubahan_data;
+            if (is_string($perubahanData)) {
+                $decoded = json_decode($perubahanData, true);
+                if (json_last_error() === JSON_ERROR_NONE) {
+                    $perubahanData = $decoded;
+                }
+            }
+            $data->perubahan_data = !empty($perubahanData) ? json_encode($perubahanData) : null;
 
             $data->status   = 'WAITING PROCESS';
             $data->kategori = $request->kategori;
 
-            if ($this->grade == 'MANAGER' && $data->kategori == 'PERUBAHAN_DATA') {
+            if (($this->grade == 'MANAGER'  || $this->grade == 'SENIOR MANAGER') && $data->kategori == 'DATA') {
                 $data->approved_by   = $this->karyawan;
-                $data->approved_time = Carbon::now()->format('Y-m-d H:i:s');
+                $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
             }
 
             $data->save();
@@ -938,10 +1141,11 @@ class TicketRLHPController extends Controller
 
             $getAtasan = GetAtasan::where('nama_lengkap', $this->karyawan)->get()->pluck('id');
 
-            $isPerubahanData = $data->kategori == 'PERUBAHAN_DATA';
+            $isPerubahanData = $data->kategori == 'DATA';
+            $isAlreadyApproved = ! empty($data->approved_by);
             Notification::whereIn('id', $getAtasan)
                 ->title('Ticket R-LHP !')
-                ->message($message . ' Oleh ' . $this->karyawan . ' Perubahan ' . str_replace('_', ' ', $data->category) . ($isPerubahanData ? ' Yang Harus Disetujui Oleh Atasan' : ''))
+                ->message($message . ' Oleh ' . $this->karyawan . ' Perubahan ' . str_replace('_', ' ', $data->kategori) . ($isPerubahanData && ! $isAlreadyApproved ? ' Yang Harus Disetujui Oleh Atasan' : ''))
                 ->url('/request/ticket-rlhp')
                 ->send();
 
@@ -960,12 +1164,69 @@ class TicketRLHPController extends Controller
         }
     }
 
+    private function canApproveTicketRlhp(TicketRLHP $ticket): bool
+    {
+        if (! $this->isManagerGrade()) {
+            return false;
+        }
+
+        if ($ticket->created_by === $this->karyawan) {
+            return false;
+        }
+
+        $bawahanNames = GetBawahan::where('id', $this->user_id)->get()
+            ->pluck('nama_lengkap')
+            ->toArray();
+
+        return in_array($ticket->created_by, $bawahanNames, true);
+    }
+
     public function approveTicket(Request $request)
     {
         // dd($request->all());
         DB::beginTransaction();
         try {
-            $data              = TicketRLHP::find($request->id);
+            $data = TicketRLHP::find($request->id);
+            if (! $data) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket R-LHP tidak ditemukan',
+                ], 404);
+            }
+
+            if ($data->kategori !== 'DATA') {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Hanya ticket kategori DATA yang memerlukan approve atasan.',
+                ], 422);
+            }
+
+            if ($data->status !== 'WAITING PROCESS') {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket hanya dapat diapprove saat status WAITING PROCESS.',
+                ], 422);
+            }
+
+            if (! empty($data->approved_by)) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket ini sudah diapprove oleh ' . $data->approved_by . '.',
+                ], 422);
+            }
+
+            if (! $this->canApproveTicketRlhp($data)) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Anda tidak berwenang meng-approve ticket ini. Approve hanya boleh dilakukan oleh MANAGER/SENIOR MANAGER atasan dari pembuat ticket.',
+                ], 403);
+            }
+
             $data->approved_by = $this->karyawan;
             $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
 
@@ -1003,5 +1264,19 @@ class TicketRLHPController extends Controller
                 'message' => 'Gagal Proses Ticket R-LHP: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    public function isProgrammingTeamView(Request $request): bool
+    {
+        $department = $request->attributes->get('user')->karyawan->id_department;
+
+        return $department == 7 && !in_array($this->user_id, [10, 15, 93, 123]);
+    }
+
+    public function isTechnicalControlTeamView(Request $request): bool
+    {
+        $department = $request->attributes->get('user')->karyawan->id_department;
+
+        return $department == 22 && !in_array($this->user_id, [10, 15, 93, 123]);
     }
 }
