@@ -1,4 +1,5 @@
 <?php
+
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
@@ -30,28 +31,6 @@ use Yajra\Datatables\Datatables;
 
 class RekapRLHPController extends Controller
 {
-    private function decodeJsonPayload($value): array
-    {
-        if (is_array($value)) {
-            return $value;
-        }
-
-        if (! is_string($value) || trim($value) === '') {
-            return [];
-        }
-
-        $decoded = json_decode($value, true);
-
-        while (is_string($decoded)) {
-            $next = json_decode($decoded, true);
-            if (json_last_error() !== JSON_ERROR_NONE) {
-                break;
-            }
-            $decoded = $next;
-        }
-
-        return is_array($decoded) ? $decoded : [];
-    }
 
     public function index(Request $request)
     {
@@ -65,20 +44,25 @@ class RekapRLHPController extends Controller
 
                 return DataTables::of($data)
                     ->editColumn('data_perusahaan', function ($row) {
-                        return $this->decodeJsonPayload($row->data_perusahaan);
+                        return $row->data_perusahaan
+                            ? json_decode($row->data_perusahaan, true)
+                            : [];
                     })
                     ->editColumn('perubahan_data', function ($row) {
-                        return $this->decodeJsonPayload($row->perubahan_data);
+                        return $row->perubahan_data
+                            ? json_decode($row->perubahan_data, true)
+                            : [];
                     })
                     ->editColumn('perubahan_tanggal', function ($row) {
-                        return $this->decodeJsonPayload($row->perubahan_tanggal);
+                        return $row->perubahan_tanggal
+                            ? json_decode($row->perubahan_tanggal, true)
+                            : [];
                     })
                     ->addColumn('reff', function ($row) {
                         $filePath = public_path('ticket_rlhp/' . $row->filename);
                         return file_exists($filePath) ? file_get_contents($filePath) : 'File not found';
                     })
                     ->make(true);
-
             } else {
 
                 $grade = $this->grade;
@@ -97,13 +81,19 @@ class RekapRLHPController extends Controller
 
                 return DataTables::of($data)
                     ->editColumn('data_perusahaan', function ($row) {
-                        return $this->decodeJsonPayload($row->data_perusahaan);
+                        return $row->data_perusahaan
+                            ? json_decode($row->data_perusahaan, true)
+                            : [];
                     })
                     ->editColumn('perubahan_data', function ($row) {
-                        return $this->decodeJsonPayload($row->perubahan_data);
+                        return $row->perubahan_data
+                            ? json_decode($row->perubahan_data, true)
+                            : [];
                     })
                     ->editColumn('perubahan_tanggal', function ($row) {
-                        return $this->decodeJsonPayload($row->perubahan_tanggal);
+                        return $row->perubahan_tanggal
+                            ? json_decode($row->perubahan_tanggal, true)
+                            : [];
                     })
                     ->addColumn('reff', function ($row) {
                         $filePath = public_path('ticket_rlhp/' . $row->filename);
@@ -114,7 +104,6 @@ class RekapRLHPController extends Controller
                     })
                     ->make(true);
             }
-
         } catch (\Exception $e) {
             return response()->json([
                 'data'    => [],
