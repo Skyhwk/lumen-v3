@@ -41,6 +41,11 @@ class AppsBasController extends Controller
         return $this->service->preview($request);
     }
 
+    public function previewStatus(Request $request)
+    {
+        return $this->service->previewStatus($request);
+    }
+
     public function storeSampelTidakSelesai(Request $request)
     {
         return $this->service->storeSampelTidakSelesai($request);

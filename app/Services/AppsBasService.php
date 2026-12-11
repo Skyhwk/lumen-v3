@@ -64,6 +64,10 @@ use App\Models\TemplateStp;
 use Illuminate\Support\Str;
 
 use App\Services\SendEmail;
+use App\Jobs\GenerateBasPreviewJob;
+use App\Models\JobTask;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Schema;
 
 use Mpdf;
 
@@ -1723,240 +1727,68 @@ class AppsBasService
         ];
     }
 
+    /**
+     * Preview BAS. Sampel banyak (≥ threshold) → antre job agar HTTP tidak timeout.
+     * Response sync lama: ["file.pdf"]
+     * Response async: { async: true, job_id, status: processing }
+     */
     public function preview(Request $request)
     {
         try {
             if (!$request->has('no_document') || empty($request->no_document)) {
-                return response()->json([
-                    'data' => [],
-                ], 200);
+                return response()->json(['data' => []], 200);
             }
 
-            $jsonDecode = html_entity_decode($request->info_sampling);
-            $infoSampling = json_decode($jsonDecode, true);
+            $this->normalizePreviewKategori($request);
+            $noSample = $this->resolvePreviewNoSample($request);
+            $threshold = (int) env('BAS_PREVIEW_ASYNC_THRESHOLD', 40);
+            $forceSync = filter_var($request->input('sync', false), FILTER_VALIDATE_BOOLEAN);
+            $queueConnection = $this->previewQueueConnection();
+            // Async hanya jika queue nyata (database/redis). QUEUE_CONNECTION=sync → inline
+            // (kalau dipaksa database tanpa worker, progress akan menggantung selamanya).
+            $useAsync = !$forceSync
+                && count($noSample) >= $threshold
+                && $queueConnection !== null
+                && $queueConnection !== 'sync';
 
-            $tipe = explode("/", $request->no_document);
-            $request->kategori = explode(",", $request->kategori);
-
-            // Get No Sample
-            $noSample = [];
-            if ($request->has('no_sampel') && is_array($request->no_sampel)) {
-                $noSample = BasDocumentScope::samples($request->no_sampel, $request->no_order);
-            } else {
-                foreach ($request->kategori as $item) {
-                    $parts = explode(" - ", $item);
-                    if (isset($parts[1])) {
-                        array_push($noSample, $request->no_order . '/' . trim($parts[1]));
-                    }
-                }
+            if (!$useAsync) {
+                $filename = $this->executePreviewGeneration($request);
+                return response()->json([$filename], 200);
             }
 
-            // Ambil data sampling plan
-            $sp = SamplingPlan::where('id', $infoSampling['id_sp'])
-                ->where('quotation_id', $infoSampling['id_request'])
-                ->where('status_quotation', $infoSampling['status_quotation'])
-                ->where('is_active', true)
-                ->first();
+            $jobId = (string) Str::uuid();
+            $payload = $this->serializePreviewRequest($request);
+            $noDocument = (string) $request->no_document;
 
-            if (!$sp) {
-                return response()->json([
-                    'message' => 'Data sampling plan tidak ditemukan.!'
-                ], 401);
-            } else {
-                $jadwal = Jadwal::select([
-                    'id_sampling',
-                    'kategori',
-                    'tanggal',
-                    'durasi',
-                    'jam_mulai',
-                    'jam_selesai',
-                    DB::raw('GROUP_CONCAT(DISTINCT sampler SEPARATOR ",") AS sampler'),
-                    DB::raw('GROUP_CONCAT(id SEPARATOR ",") AS batch_id')
-                ])
-                    ->where('id_sampling', $sp->id)
-                    ->where('tanggal', $request->tanggal_sampling)
-                    ->where('is_active', true)
-                    ->groupBy(['id_sampling', 'kategori', 'tanggal', 'durasi', 'jam_mulai', 'jam_selesai'])
-                    ->get()->pluck('tanggal');
-            }
+            Cache::put('bas_preview:' . $jobId, [
+                'job_id' => $jobId,
+                'status' => 'processing',
+                'progress' => 0,
+                'filename' => null,
+                'message' => 'Antrian preview BAS…',
+                'sample_count' => count($noSample),
+                'no_document' => $noDocument,
+            ], Carbon::now()->addHours(2));
 
-            if ($jadwal->isEmpty()) {
-                return response()->json([
-                    'message' => 'Data jadwal tidak ditemukan.!',
-                ], 401);
-            }
+            $this->recordBasPreviewJobTask($jobId, $noDocument, count($noSample), 'processing');
 
-            $samplerJadwal = Jadwal::select(['sampler', 'kategori'])
-                ->where([
-                    ['id_sampling', '=', $sp->id],
-                    ['tanggal', '=', $request->tanggal_sampling],
-                    ['is_active', '=', true],
-                ])
-                ->get();
+            $job = new GenerateBasPreviewJob($jobId, $payload, $this->karyawan, $this->user_id);
+            dispatch($job)->onConnection($queueConnection);
 
-            if ($samplerJadwal->isEmpty()) {
-                return response()->json([
-                    'message' => 'Data jadwal tidak ditemukan.!',
-                ], 401);
-            }
-
-            // Ambil data order header berdasarkan no_document dan no_order
-            $orderH = OrderHeader::where('no_document', $request->no_document)
-                ->where('no_order', $request->no_order)
-                ->first();
-
-            $expectednoSampel = [];
-            $kategoriList = is_array($request['kategori'])
-                ? $request['kategori']
-                : (strpos($request['kategori'], ',') !== false
-                    ? explode(',', $request['kategori'])
-                    : [$request['kategori']]);
-
-            foreach ($kategoriList as $kategoriItem) {
-                $parts = explode(' - ', trim($kategoriItem));
-                $kode = trim(end($parts));
-                // Sekarang hanya gunakan kodenya saja agar sesuai dengan yang disimpan di updateData
-                $expectednoSampel[] = $kode;
-            }
-
-            $persiapanHeader = BasDocumentScope::resolve([
-                'id_persiapan' => $request->id_persiapan,
-                'no_order' => $request->no_order,
-                'no_quotation' => $request->no_document,
-                'tanggal_sampling' => $request->tanggal_sampling,
-                'no_sampel' => $request->no_sampel ?: $expectednoSampel,
+            Log::info('GenerateBasPreviewJob dispatched', [
+                'job_id' => $jobId,
+                'no_document' => $noDocument,
+                'sample_count' => count($noSample),
+                'connection' => $queueConnection,
             ]);
 
-            if ($persiapanHeader && !empty($persiapanHeader->detail_bas_documents)) {
-                $orderH->detail_bas_documents = $persiapanHeader->detail_bas_documents;
-            } else {
-                $orderH->detail_bas_documents = json_encode([]);
-            }
-
-            // Ambil data order detail beserta relasi codingSampling
-            // Menggunakan subquery agar tidak duplikasi baris saat LEFT JOIN memiliki multiple match
-            $orderD = OrderDetail::with(['codingSampling'])
-                ->select(
-                    'order_detail.*',
-                    DB::raw('(SELECT bss.id FROM bas_sampel_selesai bss WHERE bss.no_sampel = order_detail.no_sampel ORDER BY bss.id DESC LIMIT 1) as bas_selesai_id'),
-                    DB::raw('(SELECT bss.created_at FROM bas_sampel_selesai bss WHERE bss.no_sampel = order_detail.no_sampel ORDER BY bss.id DESC LIMIT 1) as bas_selesai_created_at'),
-                    DB::raw('(SELECT sts.id FROM sampel_tidak_selesai sts WHERE sts.no_sampel = order_detail.no_sampel ORDER BY sts.id DESC LIMIT 1) as ts_id')
-                )
-                ->where('order_detail.id_order_header', $orderH->id)
-                ->where('order_detail.no_order', $request->no_order)
-                ->whereIn('order_detail.no_sampel', $noSample)
-                ->whereIn('order_detail.tanggal_sampling', $jadwal)
-                ->where('order_detail.is_active', true)
-                ->get();
-
-            $status = [];
-            $hariTanggal = [];
-            $data_sampling = [];
-            $dat_param = [];
-
-            foreach ($orderD as $vv) {
-                $data_sampling[] = (object) [
-                    'no_sample' => $vv->no_sampel,
-                    'kategori_2' => $vv->kategori_2,
-                    'kategori_3' => $vv->kategori_3,
-                    'nama_perusahaan' => $vv->nama_perusahaan,
-                    'koding_sampling' => $vv->koding_sampling,
-                    'file_koding_sample' => $vv->file_koding_sampel,
-                    'file_koding_sampling' => $vv->file_koding_sampling,
-                    'konsultan' => $vv->orderHeader->konsultan,
-                    'tanggal_sampling' => $vv->tanggal_sampling,
-                    'keterangan_1' => $vv->keterangan_1,
-                    'jumlah_label' => $vv->codingSampling->jumlah_label ?? null,
-                    'status_sampling' => $vv->kategori_1,
-                    'id' => $vv->id,
-                    'id_order_header' => $vv->id_order_header,
-                    'id_req_header' => $infoSampling['id_request'],
-                    'id_req_detail' => $request->id_req_detail,
-                    'periode_kontrak' => $vv->periode,
-                    'tgl_order' => $orderH->tanggal_order,
-                    'botol' => $vv->botol,
-                    'parameter' => $vv->parameter,
-                    'no_order' => $vv->orderHeader->no_order,
-                    'no_document' => $request->no_document,
-                ];
-
-                if (!is_null($vv->bas_selesai_id)) {
-                    $status[$vv->no_sampel] = 'selesai';
-                    $hariTanggal[$vv->no_sampel] = $vv->bas_selesai_created_at;
-                } else {
-                    if ($vv->kategori_2 === "1-Air") {
-                        $exists = DataLapanganAir::where('no_sampel', $vv->no_sampel)->exists();
-                        $status[$vv->no_sampel] = $exists ? 'selesai' : 'belum selesai';
-                    } else if ($vv->kategori_3 === "118-Psikologi") {
-                        $status[$vv->no_sampel] = 'selesai';
-                    } else {
-                        $status_sample = $this->getStatusSampling($vv);
-                        $status[$vv->no_sampel] = ($status_sample === 'parsial' || $status_sample === 'selesai') ? 'selesai' : 'belum selesai';
-                    }
-
-                    if ($status[$vv->no_sampel] === 'selesai') {
-                        $dataLapangan = $this->getDataLapangan($vv->kategori_2, $vv->kategori_3, $vv->no_sampel, $vv->parameter);
-                        if ($dataLapangan && isset($dataLapangan->created_at)) {
-                            $hariTanggal[$vv->no_sampel] = $dataLapangan->created_at;
-                        } else {
-                            $hariTanggal[$vv->no_sampel] = null;
-                        }
-                    } else {
-                        $hariTanggal[$vv->no_sampel] = null;
-                    }
-                }
-
-                if ($vv->codingSampling) {
-                    $dat_param[] = $vv->codingSampling;
-                }
-            }
-            // Gunakan nama file dari request agar sinkron dengan frontend
-            $file_name_old = $request->filename_old ?? null;
-            $file_name = $request->filename ?? null;
-            if ($file_name !== null && !BasDocumentScope::filename($file_name)) {
-                throw new \InvalidArgumentException('Filename BAS tidak valid.');
-            }
-            $previewSamples = BasDocumentScope::samples($request->no_sampel ?: $expectednoSampel, $request->no_order);
-            foreach (json_decode($persiapanHeader->detail_bas_documents, true) ?? [] as $doc) {
-                if (!empty($doc['no_sampel']) && BasDocumentScope::samples($doc['no_sampel'], $request->no_order) === $previewSamples) {
-                    $file_name = $doc['filename'] ?? $file_name;
-                    if (!empty($doc['email_pending']) && BasDocumentScope::filename($file_name) && is_file(public_path('dokumen/bas/' . $file_name))) {
-                        return response()->json([$file_name], 200);
-                    }
-                } elseif ($file_name && ($doc['filename'] ?? null) === $file_name) {
-                    throw new \InvalidArgumentException('Filename digunakan dokumen lain.');
-                }
-            }
-
-            $generatedFilename = self::cetakBASPDF($orderH, $data_sampling, $dat_param, $persiapanHeader, $file_name_old, $file_name, $samplerJadwal, $status, $hariTanggal);
-
-            // Sinkronisasikan mapping record dokumen ke database
-            if ($persiapanHeader && $generatedFilename) {
-                $existingDocs = json_decode($persiapanHeader->detail_bas_documents, true) ?? [];
-                $isMatched = false;
-                foreach ($existingDocs as &$doc) {
-                    if (!empty($doc['no_sampel']) && BasDocumentScope::samples($doc['no_sampel'], $request->no_order) === $previewSamples) {
-                        $doc['filename'] = $generatedFilename;
-                        $isMatched = true;
-                        break;
-                    }
-                }
-                if (!$isMatched) {
-                    $existingDocs[] = [
-                        'no_sampel' => $expectednoSampel,
-                        'filename' => $generatedFilename,
-                        'catatan' => '',
-                        'informasi_teknis' => '',
-                        'waktu_mulai' => '',
-                        'waktu_selesai' => '',
-                        'tanda_tangan' => []
-                    ];
-                }
-                $persiapanHeader->detail_bas_documents = json_encode($existingDocs);
-                $persiapanHeader->save();
-            }
-
-            return response()->json([$generatedFilename], 200);
+            return response()->json([
+                'async' => true,
+                'job_id' => $jobId,
+                'status' => 'processing',
+                'sample_count' => count($noSample),
+                'message' => 'Preview BAS sedang digenerate di antrian. Poll previewStatus.',
+            ], 200);
         } catch (\Exception $e) {
             return response()->json([
                 'message' => $e->getMessage(),
@@ -1965,8 +1797,527 @@ class AppsBasService
         }
     }
 
+    public function previewStatus(Request $request)
+    {
+        $jobId = trim((string) ($request->job_id ?? $request->id ?? ''));
+        if ($jobId === '') {
+            return response()->json(['message' => 'job_id wajib.'], 422);
+        }
+
+        $state = Cache::get('bas_preview:' . $jobId);
+        if (!is_array($state)) {
+            return response()->json([
+                'job_id' => $jobId,
+                'status' => 'not_found',
+                'message' => 'Job preview tidak ditemukan atau sudah kedaluwarsa.',
+            ], 404);
+        }
+
+        $status = $state['status'] ?? 'processing';
+        if ($status === 'success' && !empty($state['filename'])) {
+            // Kompatibel FE lama yang mengharapkan [filename] setelah poll selesai
+            return response()->json([
+                'async' => true,
+                'job_id' => $jobId,
+                'status' => 'success',
+                'filename' => $state['filename'],
+                'data' => [$state['filename']],
+                '0' => $state['filename'],
+                'message' => $state['message'] ?? 'Preview siap',
+                'progress' => 100,
+            ], 200);
+        }
+
+        return response()->json([
+            'async' => true,
+            'job_id' => $jobId,
+            'status' => $status,
+            'filename' => $state['filename'] ?? null,
+            'message' => $state['message'] ?? null,
+            'progress' => $state['progress'] ?? 0,
+            'sample_count' => $state['sample_count'] ?? null,
+        ], 200);
+    }
+
+    /**
+     * Inti generate preview (dipakai sync HTTP atau queue worker).
+     *
+     * @param  callable|null  $onProgress  fn(int $percent, string $message)
+     * @return string filename PDF
+     */
+    public function executePreviewGeneration(Request $request, $onProgress = null)
+    {
+        @ini_set('memory_limit', '1024M');
+        @set_time_limit(900);
+
+        $progress = function ($pct, $msg) use ($onProgress, $request) {
+            Log::info('[BAS Preview] ' . $pct . '% — ' . $msg, [
+                'no_document' => $request->no_document ?? null,
+                'no_order' => $request->no_order ?? null,
+            ]);
+            if (is_callable($onProgress)) {
+                $onProgress($pct, $msg);
+            }
+        };
+
+        $progress(5, 'Normalisasi request…');
+        $this->normalizePreviewKategori($request);
+
+        if (!$request->has('no_document') || empty($request->no_document)) {
+            throw new \InvalidArgumentException('no_document wajib.');
+        }
+
+        $jsonDecode = html_entity_decode((string) $request->info_sampling);
+        $infoSampling = json_decode($jsonDecode, true);
+        if (!is_array($infoSampling)) {
+            throw new \InvalidArgumentException('info_sampling tidak valid.');
+        }
+
+        $noSample = $this->resolvePreviewNoSample($request);
+        if (empty($noSample)) {
+            throw new \InvalidArgumentException('Daftar sampel kosong.');
+        }
+
+        $progress(15, 'Memuat sampling plan & jadwal…');
+        $sp = SamplingPlan::where('id', $infoSampling['id_sp'])
+            ->where('quotation_id', $infoSampling['id_request'])
+            ->where('status_quotation', $infoSampling['status_quotation'])
+            ->where('is_active', true)
+            ->first();
+
+        if (!$sp) {
+            throw new \RuntimeException('Data sampling plan tidak ditemukan.!');
+        }
+
+        $jadwal = Jadwal::select([
+            'id_sampling',
+            'kategori',
+            'tanggal',
+            'durasi',
+            'jam_mulai',
+            'jam_selesai',
+            DB::raw('GROUP_CONCAT(DISTINCT sampler SEPARATOR ",") AS sampler'),
+            DB::raw('GROUP_CONCAT(id SEPARATOR ",") AS batch_id'),
+        ])
+            ->where('id_sampling', $sp->id)
+            ->where('tanggal', $request->tanggal_sampling)
+            ->where('is_active', true)
+            ->groupBy(['id_sampling', 'kategori', 'tanggal', 'durasi', 'jam_mulai', 'jam_selesai'])
+            ->get()
+            ->pluck('tanggal');
+
+        if ($jadwal->isEmpty()) {
+            throw new \RuntimeException('Data jadwal tidak ditemukan.!');
+        }
+
+        $samplerJadwal = Jadwal::select(['sampler', 'kategori'])
+            ->where([
+                ['id_sampling', '=', $sp->id],
+                ['tanggal', '=', $request->tanggal_sampling],
+                ['is_active', '=', true],
+            ])
+            ->get();
+
+        if ($samplerJadwal->isEmpty()) {
+            throw new \RuntimeException('Data jadwal tidak ditemukan.!');
+        }
+
+        $orderH = OrderHeader::where('no_document', $request->no_document)
+            ->where('no_order', $request->no_order)
+            ->first();
+        if (!$orderH) {
+            throw new \RuntimeException('Order header tidak ditemukan.');
+        }
+
+        $expectednoSampel = [];
+        $kategoriList = is_array($request->kategori)
+            ? $request->kategori
+            : (strpos((string) $request->kategori, ',') !== false
+                ? explode(',', $request->kategori)
+                : [$request->kategori]);
+
+        foreach ($kategoriList as $kategoriItem) {
+            $parts = explode(' - ', trim($kategoriItem));
+            $expectednoSampel[] = trim(end($parts));
+        }
+
+        $persiapanHeader = BasDocumentScope::resolve([
+            'id_persiapan' => $request->id_persiapan,
+            'no_order' => $request->no_order,
+            'no_quotation' => $request->no_document,
+            'tanggal_sampling' => $request->tanggal_sampling,
+            'no_sampel' => $request->no_sampel ?: $expectednoSampel,
+        ]);
+
+        if (!$persiapanHeader) {
+            throw new \RuntimeException('Sampel belum disiapkan, Silahkan melakukan update terlebih dahulu.!');
+        }
+
+        if (!empty($persiapanHeader->detail_bas_documents)) {
+            $orderH->detail_bas_documents = $persiapanHeader->detail_bas_documents;
+        } else {
+            $orderH->detail_bas_documents = json_encode([]);
+        }
+
+        $progress(30, 'Memuat ' . count($noSample) . ' order detail…');
+        // Eager load orderHeader + codingSampling; status selesai di-batch (hindari N+1 subquery)
+        $orderD = OrderDetail::with(['codingSampling', 'orderHeader'])
+            ->where('order_detail.id_order_header', $orderH->id)
+            ->where('order_detail.no_order', $request->no_order)
+            ->whereIn('order_detail.no_sampel', $noSample)
+            ->whereIn('order_detail.tanggal_sampling', $jadwal)
+            ->where('order_detail.is_active', true)
+            ->get();
+
+        $progress(45, 'Batch status sampel…');
+        [$status, $hariTanggal] = $this->resolvePreviewStatusesBatched($orderD);
+
+        $data_sampling = [];
+        $dat_param = [];
+        foreach ($orderD as $vv) {
+            $data_sampling[] = (object) [
+                'no_sample' => $vv->no_sampel,
+                'kategori_2' => $vv->kategori_2,
+                'kategori_3' => $vv->kategori_3,
+                'nama_perusahaan' => $vv->nama_perusahaan,
+                'koding_sampling' => $vv->koding_sampling,
+                'file_koding_sample' => $vv->file_koding_sampel,
+                'file_koding_sampling' => $vv->file_koding_sampling,
+                'konsultan' => optional($vv->orderHeader)->konsultan,
+                'tanggal_sampling' => $vv->tanggal_sampling,
+                'keterangan_1' => $vv->keterangan_1,
+                'jumlah_label' => optional($vv->codingSampling)->jumlah_label,
+                'status_sampling' => $vv->kategori_1,
+                'id' => $vv->id,
+                'id_order_header' => $vv->id_order_header,
+                'id_req_header' => $infoSampling['id_request'],
+                'id_req_detail' => $request->id_req_detail,
+                'periode_kontrak' => $vv->periode,
+                'tgl_order' => $orderH->tanggal_order,
+                'botol' => $vv->botol,
+                'parameter' => $vv->parameter,
+                'no_order' => optional($vv->orderHeader)->no_order ?: $request->no_order,
+                'no_document' => $request->no_document,
+            ];
+
+            if ($vv->codingSampling) {
+                $dat_param[] = $vv->codingSampling;
+            }
+        }
+
+        $file_name_old = $request->filename_old ?? null;
+        $file_name = $request->filename ?? null;
+        if ($file_name !== null && !BasDocumentScope::filename($file_name)) {
+            throw new \InvalidArgumentException('Filename BAS tidak valid.');
+        }
+
+        $previewSamples = BasDocumentScope::samples($request->no_sampel ?: $expectednoSampel, $request->no_order);
+        foreach (json_decode($persiapanHeader->detail_bas_documents ?? '[]', true) ?? [] as $doc) {
+            if (!empty($doc['no_sampel']) && BasDocumentScope::samples($doc['no_sampel'], $request->no_order) === $previewSamples) {
+                $file_name = $doc['filename'] ?? $file_name;
+                if (!empty($doc['email_pending']) && BasDocumentScope::filename($file_name) && is_file(public_path('dokumen/bas/' . $file_name))) {
+                    $progress(100, 'Memakai file pending email');
+                    return $file_name;
+                }
+            } elseif ($file_name && ($doc['filename'] ?? null) === $file_name) {
+                throw new \InvalidArgumentException('Filename digunakan dokumen lain.');
+            }
+        }
+
+        $progress(60, 'Generate PDF BAS…');
+        $generatedFilename = self::cetakBASPDF(
+            $orderH,
+            $data_sampling,
+            $dat_param,
+            $persiapanHeader,
+            $file_name_old,
+            $file_name,
+            $samplerJadwal,
+            $status,
+            $hariTanggal
+        );
+
+        if ($persiapanHeader && $generatedFilename) {
+            $progress(90, 'Menyimpan mapping dokumen…');
+            $existingDocs = json_decode($persiapanHeader->detail_bas_documents, true) ?? [];
+            $isMatched = false;
+            foreach ($existingDocs as &$doc) {
+                if (!empty($doc['no_sampel']) && BasDocumentScope::samples($doc['no_sampel'], $request->no_order) === $previewSamples) {
+                    $doc['filename'] = $generatedFilename;
+                    $isMatched = true;
+                    break;
+                }
+            }
+            unset($doc);
+            if (!$isMatched) {
+                $existingDocs[] = [
+                    'no_sampel' => $expectednoSampel,
+                    'filename' => $generatedFilename,
+                    'catatan' => '',
+                    'informasi_teknis' => '',
+                    'waktu_mulai' => '',
+                    'waktu_selesai' => '',
+                    'tanda_tangan' => [],
+                ];
+            }
+            $persiapanHeader->detail_bas_documents = json_encode($existingDocs);
+            $persiapanHeader->save();
+        }
+
+        $progress(100, 'Selesai');
+        return $generatedFilename;
+    }
+
+    protected function normalizePreviewKategori(Request $request): void
+    {
+        if (is_string($request->kategori)) {
+            $request->kategori = array_values(array_filter(array_map('trim', explode(',', $request->kategori))));
+        } elseif (!is_array($request->kategori)) {
+            $request->kategori = [];
+        }
+    }
+
+    protected function resolvePreviewNoSample(Request $request): array
+    {
+        if ($request->has('no_sampel') && is_array($request->no_sampel)) {
+            return BasDocumentScope::samples($request->no_sampel, $request->no_order);
+        }
+
+        $noSample = [];
+        $kategori = is_array($request->kategori) ? $request->kategori : [];
+        foreach ($kategori as $item) {
+            $parts = explode(' - ', $item);
+            if (isset($parts[1])) {
+                $noSample[] = $request->no_order . '/' . trim($parts[1]);
+            }
+        }
+        return $noSample;
+    }
+
+    protected function serializePreviewRequest(Request $request): array
+    {
+        return [
+            'no_document' => $request->no_document,
+            'no_order' => $request->no_order,
+            'tanggal_sampling' => $request->tanggal_sampling,
+            'kategori' => $request->kategori,
+            'info_sampling' => $request->info_sampling,
+            'no_sampel' => $request->no_sampel,
+            'id_persiapan' => $request->id_persiapan,
+            'filename' => $request->filename,
+            'filename_old' => $request->filename_old,
+            'id_req_detail' => $request->id_req_detail,
+        ];
+    }
+
+    /**
+     * Koneksi queue untuk preview async.
+     * - sync / kosong → null (jangan async; generate inline)
+     * - database / redis → pakai itu (butuh queue:work / container worker)
+     */
+    protected function previewQueueConnection(): ?string
+    {
+        $default = config('queue.default') ?: env('QUEUE_CONNECTION', 'sync');
+        $default = is_string($default) ? strtolower(trim($default)) : 'sync';
+        if ($default === '' || $default === 'sync' || $default === 'null') {
+            return null;
+        }
+        return $default;
+    }
+
+    protected function recordBasPreviewJobTask(string $jobId, string $noDocument, int $sampleCount, string $status, ?string $extra = null): void
+    {
+        if (!Schema::hasTable('job_task')) {
+            return;
+        }
+
+        $message = 'GenerateBasPreviewJob|' . $jobId . '|' . $sampleCount . ' sampel';
+        if ($extra) {
+            $message .= '|' . mb_substr($extra, 0, 180);
+        }
+
+        // no_document = nomor QT asli agar mudah dicari di job_task
+        $row = [
+            'job' => 'GenerateBasPreviewJob',
+            'status' => $status,
+            'no_document' => $noDocument !== '' ? $noDocument : $jobId,
+            'timestamp' => Carbon::now()->format('Y-m-d H:i:s'),
+        ];
+        if (Schema::hasColumn('job_task', 'message')) {
+            $row['message'] = $message;
+        }
+
+        try {
+            DB::table('job_task')->insert($row);
+        } catch (\Throwable $e) {
+            Log::warning('Gagal insert job_task BAS preview: ' . $e->getMessage(), [
+                'job_id' => $jobId,
+                'no_document' => $noDocument,
+            ]);
+        }
+    }
+
+    /**
+     * Batch lookup status + tanggal lapangan (kurangi N+1).
+     *
+     * @return array{0: array<string,string>, 1: array<string,mixed>}
+     */
+    protected function resolvePreviewStatusesBatched(Collection $orderD): array
+    {
+        $status = [];
+        $hariTanggal = [];
+        if ($orderD->isEmpty()) {
+            return [$status, $hariTanggal];
+        }
+
+        $nos = $orderD->pluck('no_sampel')->filter()->unique()->values()->all();
+
+        $basSelesaiMap = BasSampelSelesai::whereIn('no_sampel', $nos)
+            ->orderByDesc('id')
+            ->get()
+            ->unique('no_sampel')
+            ->keyBy('no_sampel');
+
+        $airNos = $orderD
+            ->filter(function ($r) use ($basSelesaiMap) {
+                return $r->kategori_2 === '1-Air' && !$basSelesaiMap->has($r->no_sampel);
+            })
+            ->pluck('no_sampel')
+            ->unique()
+            ->values()
+            ->all();
+
+        $airExists = [];
+        if (!empty($airNos)) {
+            $airExists = array_fill_keys(
+                DataLapanganAir::whereIn('no_sampel', $airNos)->distinct()->pluck('no_sampel')->all(),
+                true
+            );
+        }
+
+        $needLapanganDates = [];
+
+        foreach ($orderD as $vv) {
+            $no = $vv->no_sampel;
+            if ($basSelesaiMap->has($no)) {
+                $status[$no] = 'selesai';
+                $hariTanggal[$no] = $basSelesaiMap->get($no)->created_at;
+                continue;
+            }
+
+            if ($vv->kategori_2 === '1-Air') {
+                $status[$no] = isset($airExists[$no]) ? 'selesai' : 'belum selesai';
+            } elseif ($vv->kategori_3 === '118-Psikologi') {
+                $status[$no] = 'selesai';
+            } else {
+                $statusSample = $this->getStatusSampling($vv);
+                $status[$no] = ($statusSample === 'parsial' || $statusSample === 'selesai')
+                    ? 'selesai'
+                    : 'belum selesai';
+            }
+
+            if ($status[$no] === 'selesai') {
+                $needLapanganDates[] = $vv;
+            } else {
+                $hariTanggal[$no] = null;
+            }
+        }
+
+        if (!empty($needLapanganDates)) {
+            $lapanganMap = $this->preloadDataLapanganCreatedAt($needLapanganDates);
+            foreach ($needLapanganDates as $vv) {
+                $hariTanggal[$vv->no_sampel] = $lapanganMap[$vv->no_sampel] ?? null;
+            }
+        }
+
+        return [$status, $hariTanggal];
+    }
+
+    /**
+     * Preload created_at data lapangan per no_sampel (batch whereIn per model).
+     *
+     * @param  iterable  $rows
+     * @return array<string, mixed>
+     */
+    protected function preloadDataLapanganCreatedAt($rows): array
+    {
+        $byModel = [];
+        foreach ($rows as $vv) {
+            $model = $this->resolveDataLapanganModel($vv->kategori_2, $vv->kategori_3);
+            if (!$model) {
+                continue;
+            }
+            $byModel[$model][] = $vv->no_sampel;
+        }
+
+        $map = [];
+        foreach ($byModel as $modelClass => $sampleNos) {
+            $sampleNos = array_values(array_unique($sampleNos));
+            if (empty($sampleNos)) {
+                continue;
+            }
+            $records = $modelClass::whereIn('no_sampel', $sampleNos)
+                ->orderByDesc('created_at')
+                ->get(['no_sampel', 'created_at']);
+            foreach ($records as $rec) {
+                if (!isset($map[$rec->no_sampel])) {
+                    $map[$rec->no_sampel] = $rec->created_at;
+                }
+            }
+        }
+
+        return $map;
+    }
+
+    protected function resolveDataLapanganModel($kategori_2, $kategori_3): ?string
+    {
+        if ($kategori_2 === '1-Air') {
+            return DataLapanganAir::class;
+        }
+        if ($kategori_2 === '4-Udara' && $kategori_3 === '23-Kebisingan') {
+            return DataLapanganKebisingan::class;
+        }
+        if ($kategori_2 == '4-Udara' && $kategori_3 == '24-Kebisingan (24 Jam)') {
+            return DataLapanganKebisingan::class;
+        }
+        if ($kategori_2 === '4-Udara' && $kategori_3 === '28-Pencahayaan') {
+            return DataLapanganCahaya::class;
+        }
+        if ($kategori_2 === '5-Emisi' && in_array($kategori_3, ['32-Emisi Kendaraan (Solar)', '31-Emisi Kendaraan (Bensin)'])) {
+            return DataLapanganEmisiKendaraan::class;
+        }
+        if ($kategori_2 === '4-Udara' && in_array($kategori_3, ['19-Getaran (Mesin)', '15-Getaran (Kejut Bangunan)', '13-Getaran'])) {
+            return DataLapanganGetaran::class;
+        }
+        if ($kategori_2 === '4-Udara' && in_array($kategori_3, ['17-Getaran (Lengan & Tangan)', '20-Getaran (Seluruh Tubuh)'])) {
+            return DataLapanganGetaranPersonal::class;
+        }
+        if ($kategori_2 === '4-Udara' && $kategori_3 === '21-Iklim Kerja') {
+            return DataLapanganIklimPanas::class;
+        }
+        if ($kategori_2 === '4-Udara' && in_array($kategori_3, ['11-Udara Ambient', '27-Udara Lingkungan Kerja', '12-Udara Angka Kuman'])) {
+            return DataLapanganPartikulatMeter::class;
+        }
+        if ($kategori_2 === '4-Udara' && $kategori_3 === '46-Udara Swab Test') {
+            return DataLapanganSwab::class;
+        }
+        if ($kategori_2 === '4-Udara' && $kategori_3 === '53-Ergonomi') {
+            return DataLapanganErgonomi::class;
+        }
+        if ($kategori_2 === '4-Udara' && $kategori_3 === '118-Psikologi') {
+            return DataLapanganPsikologi::class;
+        }
+        if ($kategori_2 === '5-Emisi' && $kategori_3 === '34-Emisi Sumber Tidak Bergerak') {
+            return DataLapanganEmisiCerobong::class;
+        }
+        return null;
+    }
+
     private function cetakBASPDF($dataHeader, $dataSampling, $dataParam, $dataPersiapan, $file_name_old, $file_name, $samplerJadwal, $status, $hariTanggal)
     {
+        @ini_set('memory_limit', '1024M');
+        @set_time_limit(900);
+
         $forceAllSelesai = false;
 
         $psh = $dataPersiapan;
