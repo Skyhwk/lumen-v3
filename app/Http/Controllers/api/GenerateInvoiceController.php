@@ -461,14 +461,33 @@ class GenerateInvoiceController extends Controller
             // user
             $user = MasterKaryawan::with(['divisi', 'jabatan'])->where('id', $request->id ?: $this->user_id)->first();
 
-            //Link
-            // dd($invoiceDatas);
+            // Link portal: GenerateToken menyimpan quotation_status = 'INVOICE' (huruf besar).
+            $resolvePortalLink = function ($idToken) {
+                if (empty($idToken)) {
+                    return null;
+                }
+                $link = GenerateLink::where('id', $idToken)
+                    ->where('type', 'invoice')
+                    ->where(function ($q) {
+                        $q->where('quotation_status', 'INVOICE')
+                            ->orWhere('quotation_status', 'invoice');
+                    })
+                    ->latest()
+                    ->first();
+                if (!$link) {
+                    $link = GenerateLink::where('id', $idToken)->first();
+                }
+                if (!$link || empty($link->token)) {
+                    return null;
+                }
+                return env('PORTALV3_LINK') . $link->token;
+            };
+
             if ($invoiceDatas->isEmpty()) {
                 $invoiceDatas = Invoice::where('no_invoice', $request->no_invoice)
                     ->where('is_active', true)
                     ->first();
 
-                $link = GenerateLink::where(['id' => $invoiceDatas->id_token, 'quotation_status' => 'invoice', 'type' => 'invoice'])->latest()->first();
                 $invoiceDatas->tanggal_max = '';
                 $invoiceDatas->tanggal_min = '';
                 $invoiceDatas->no_invoice = $displayNo;
@@ -476,21 +495,19 @@ class GenerateInvoiceController extends Controller
                     'emails' => $emails,
                     'no_invoice' => $displayNo,
                     'data' => $invoiceDatas,
-                    'link' => env('PORTALV3_LINK') . $link->token,
+                    'link' => $resolvePortalLink($invoiceDatas->id_token ?? $invoice->id_token),
                     'user' => $user,
                 ], 200);
             }
-            // dd($invoiceDatas);
-            $link = GenerateLink::where(['id' => $invoiceDatas[0]->id_token, 'quotation_status' => 'invoice', 'type' => 'invoice'])->latest()->first();
+
             $emailData = $invoiceDatas[0];
             $emailData->no_invoice = $displayNo;
-            // response
-            // dd($invoiceDatas);
+            $idToken = $emailData->id_token ?? $invoice->id_token;
             return response()->json([
                 'emails' => $emails,
                 'no_invoice' => $displayNo,
                 'data' => $emailData,
-                'link' => env('PORTALV3_LINK') . $link->token,
+                'link' => $resolvePortalLink($idToken),
                 'user' => $user,
             ], 200);
         } catch (\Exception $th) {

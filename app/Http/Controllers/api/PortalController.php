@@ -318,8 +318,10 @@ class PortalController extends Controller
                                 $data->setRelation('link', $cek);
                                 $data->link->fileName_pdf = $pdfName;
                             }
-                            // PUBLIC_FILE_URL untuk lokal (mis. http://localhost/v3); fallback APP_URL.
-                            $fileBase = rtrim((string) (env('PUBLIC_FILE_URL') ?: env('APP_URL')), '/');
+                            // Lokal: file PDF ada di mesin ini (belum tentu di apps.intilab.com).
+                            $fileBase = env('APP_ENV') === 'local'
+                                ? 'http://localhost/v3'
+                                : rtrim((string) env('APP_URL'), '/');
                             $uri = $fileBase . '/public/' . ($useProforma ? 'invoice-proforma/' : 'invoice/');
                         } else if ($cek->quotation_status == 'promo') {
                             return response()
