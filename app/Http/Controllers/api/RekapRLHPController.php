@@ -30,7 +30,29 @@ use Yajra\Datatables\Datatables;
 
 class RekapRLHPController extends Controller
 {
- 
+    private function decodeJsonPayload($value): array
+    {
+        if (is_array($value)) {
+            return $value;
+        }
+
+        if (! is_string($value) || trim($value) === '') {
+            return [];
+        }
+
+        $decoded = json_decode($value, true);
+
+        while (is_string($decoded)) {
+            $next = json_decode($decoded, true);
+            if (json_last_error() !== JSON_ERROR_NONE) {
+                break;
+            }
+            $decoded = $next;
+        }
+
+        return is_array($decoded) ? $decoded : [];
+    }
+
     public function index(Request $request)
     {
         try {
@@ -43,19 +65,13 @@ class RekapRLHPController extends Controller
 
                 return DataTables::of($data)
                     ->editColumn('data_perusahaan', function ($row) {
-                        return $row->data_perusahaan
-                            ? json_decode($row->data_perusahaan, true)
-                            : [];
+                        return $this->decodeJsonPayload($row->data_perusahaan);
                     })
                     ->editColumn('perubahan_data', function ($row) {
-                        return $row->perubahan_data
-                            ? json_decode($row->perubahan_data, true)
-                            : [];
+                        return $this->decodeJsonPayload($row->perubahan_data);
                     })
                     ->editColumn('perubahan_tanggal', function ($row) {
-                        return $row->perubahan_tanggal
-                            ? json_decode($row->perubahan_tanggal, true)
-                            : [];
+                        return $this->decodeJsonPayload($row->perubahan_tanggal);
                     })
                     ->addColumn('reff', function ($row) {
                         $filePath = public_path('ticket_rlhp/' . $row->filename);
@@ -81,19 +97,13 @@ class RekapRLHPController extends Controller
 
                 return DataTables::of($data)
                     ->editColumn('data_perusahaan', function ($row) {
-                        return $row->data_perusahaan
-                            ? json_decode($row->data_perusahaan, true)
-                            : [];
+                        return $this->decodeJsonPayload($row->data_perusahaan);
                     })
                     ->editColumn('perubahan_data', function ($row) {
-                        return $row->perubahan_data
-                            ? json_decode($row->perubahan_data, true)
-                            : [];
+                        return $this->decodeJsonPayload($row->perubahan_data);
                     })
                     ->editColumn('perubahan_tanggal', function ($row) {
-                        return $row->perubahan_tanggal
-                            ? json_decode($row->perubahan_tanggal, true)
-                            : [];
+                        return $this->decodeJsonPayload($row->perubahan_tanggal);
                     })
                     ->addColumn('reff', function ($row) {
                         $filePath = public_path('ticket_rlhp/' . $row->filename);

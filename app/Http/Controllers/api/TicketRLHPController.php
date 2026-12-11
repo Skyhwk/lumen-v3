@@ -21,9 +21,11 @@ use App\Models\MasterKaryawan;
 use App\Models\OrderDetail;
 use App\Models\ParameterFdl;
 use App\Models\TicketRLHP;
+use App\Models\TicketRLHPConversation;
 use App\Services\GetAtasan;
 use App\Services\GetBawahan;
 use App\Services\Notification;
+use App\Services\TicketRLHPConversationService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -246,6 +248,9 @@ class TicketRLHPController extends Controller
             ->addColumn('reff', function ($row) {
                 $filePath = public_path('ticket_rlhp/' . $row->filename);
                 return file_exists($filePath) ? file_get_contents($filePath) : 'File not found';
+            })
+            ->addColumn('unread_count', function ($row) {
+                return TicketRLHPConversationService::getUnreadCount($row->id, $this->user_id);
             })
             ->filterColumn('data_perusahaan.nama_perusahaan', function ($query, $keyword) {
                 $uppercaseKeyword = strtoupper($keyword);
@@ -710,6 +715,8 @@ class TicketRLHPController extends Controller
                     ->send();
             }
 
+            TicketRLHPConversationService::notifyConversationClosed($data, $this->karyawan);
+
             DB::commit();
             return response()->json([
                 'success' => true,
@@ -749,6 +756,8 @@ class TicketRLHPController extends Controller
                 ->message($message . ' Oleh ' . $this->karyawan)
                 ->url('/request/ticket-rlhp')
                 ->send();
+
+            TicketRLHPConversationService::notifyConversationClosed($data, $this->karyawan);
 
             DB::commit();
             return response()->json([
@@ -800,6 +809,8 @@ class TicketRLHPController extends Controller
                 ->url('/request/ticket-rlhp')
                 ->send();
 
+            TicketRLHPConversationService::notifyConversationClosed($data, $this->karyawan);
+
             DB::commit();
             return response()->json([
                 'success' => true,
@@ -841,6 +852,8 @@ class TicketRLHPController extends Controller
                 ->message($message . ' Oleh ' . $this->karyawan)
                 ->url('/request/ticket-rlhp')
                 ->send();
+
+            TicketRLHPConversationService::notifyConversationClosed($data, $this->karyawan);
 
             DB::commit();
             return response()->json([
@@ -1262,6 +1275,161 @@ class TicketRLHPController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal Proses Ticket R-LHP: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    public function getConversations(Request $request)
+    {
+        try {
+            $ticket = TicketRLHP::find($request->ticket_id);
+            if (! $ticket) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket tidak ditemukan',
+                ], 404);
+            }
+
+            $conversations = TicketRLHPConversation::where('ticket_r_lhp_id', $ticket->id)
+                ->orderBy('id', 'asc')
+                ->get()
+                ->map(function ($item) {
+                    return TicketRLHPConversationService::formatConversation($item, $this->user_id);
+                });
+
+            return response()->json([
+                'success' => true,
+                'data' => $conversations,
+                'is_closed' => TicketRLHPConversationService::isConversationClosed($ticket->status),
+                'is_open' => TicketRLHPConversationService::isConversationOpen($ticket->status),
+                'message' => 'Conversation berhasil diambil',
+            ], 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    public function sendConversation(Request $request)
+    {
+        DB::beginTransaction();
+        try {
+            $message = trim($request->message ?? '');
+            $hasAttachment = $request->hasFile('attachment');
+
+            if (empty($request->ticket_id) || (empty($message) && ! $hasAttachment)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket ID dan pesan atau lampiran wajib diisi',
+                ], 422);
+            }
+
+            $ticket = TicketRLHP::find($request->ticket_id);
+            if (! $ticket) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket tidak ditemukan',
+                ], 404);
+            }
+
+            if (TicketRLHPConversationService::isConversationClosed($ticket->status)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket sudah ditutup, tidak dapat mengirim pesan',
+                ], 422);
+            }
+
+            if (! TicketRLHPConversationService::isConversationOpen($ticket->status)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Conversation belum dibuka. Ticket harus diproses terlebih dahulu',
+                ], 422);
+            }
+
+            $attachmentFilename = null;
+            if ($hasAttachment) {
+                $file = $request->file('attachment');
+                $allowedExt = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+                $ext = strtolower($file->getClientOriginalExtension());
+
+                if (! in_array($ext, $allowedExt)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Format lampiran harus jpg, jpeg, png, gif, atau webp',
+                    ], 422);
+                }
+
+                if ($file->getSize() > 2097152) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Ukuran lampiran maksimal 2MB',
+                    ], 422);
+                }
+
+                $dir = 'ticket_rlhp/conversation';
+                if (! file_exists(public_path($dir))) {
+                    mkdir(public_path($dir), 0777, true);
+                }
+
+                $attachmentFilename = 'CONV_' . $ticket->nomor_ticket . '_' . time() . '.' . $ext;
+                $file->move(public_path($dir), $attachmentFilename);
+            }
+
+            $conversation = TicketRLHPConversationService::createMessage(
+                $ticket,
+                $this->user_id,
+                $this->karyawan,
+                TicketRLHPConversationService::resolveSenderRole($this->department),
+                $message ?: '[Lampiran gambar]',
+                $attachmentFilename
+            );
+
+            DB::commit();
+
+            return response()->json([
+                'success' => true,
+                'data' => TicketRLHPConversationService::formatConversation($conversation, $this->user_id),
+                'message' => 'Pesan berhasil dikirim',
+            ], 200);
+        } catch (\Exception $e) {
+            DB::rollback();
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal mengirim pesan: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    public function markConversationRead(Request $request)
+    {
+        try {
+            if (empty($request->ticket_id)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket ID wajib diisi',
+                ], 422);
+            }
+
+            $ticket = TicketRLHP::find($request->ticket_id);
+            if (! $ticket) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket tidak ditemukan',
+                ], 404);
+            }
+
+            TicketRLHPConversationService::markAsRead($request->ticket_id, $this->user_id);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Conversation ditandai sudah dibaca',
+            ], 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
             ], 500);
         }
     }
