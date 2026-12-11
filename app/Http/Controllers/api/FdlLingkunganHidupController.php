@@ -156,7 +156,6 @@ class FdlLingkunganHidupController extends Controller
                             $nilaiList = $details->pluck($column)->filter(fn($val) => $val !== null && $val !== '');
                             $rataRata = $nilaiList->count() > 0 ? round($nilaiList->avg(), $angkaKoma ? 2 : 1) : null;
 
-                            $satuan = null;
                             $lowerParam = strtolower($param);
 
                             // Simpan Header
@@ -201,15 +200,14 @@ class FdlLingkunganHidupController extends Controller
                                 $dataUdara['satuan'] = 'm/s';
                             }
 
-
                             // Simpan ke WsValueLingkungan
-                            WsValueLingkungan::updateOrCreate(
-                                [
-                                    'lingkungan_header_id' => $id_header,
-                                    'no_sampel' => $data->no_sampel,
-                                ],
-                                $dataLingkungan
-                            );
+                            // WsValueLingkungan::updateOrCreate(
+                            //     [
+                            //         'lingkungan_header_id' => $id_header,
+                            //         'no_sampel' => $data->no_sampel,
+                            //     ],
+                            //     $dataLingkungan
+                            // );
 
                             // Simpan ke WsValueUdara
                             WsValueUdara::updateOrCreate(
