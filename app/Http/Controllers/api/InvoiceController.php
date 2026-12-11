@@ -186,6 +186,22 @@ class InvoiceController extends Controller
             Invoice::where('no_invoice', $request->no_invoice)
                 ->update($update);
 
+            // Token link tetap; fileName_pdf diganti ke PDF final saat lunas.
+            if ((float) $sisaPembayaran <= 0) {
+                $finalRow = Invoice::where('no_invoice', $request->no_invoice)
+                    ->where('is_active', true)
+                    ->first(['id_token', 'upload_file', 'filename']);
+                $finalPdf = $finalRow
+                    ? trim((string) ($finalRow->upload_file ?: $finalRow->filename ?: ''))
+                    : '';
+                if ($finalRow && !empty($finalRow->id_token) && $finalPdf !== '') {
+                    DB::table('generate_link_quotation')
+                        ->where('id', $finalRow->id_token)
+                        ->where('quotation_status', 'INVOICE')
+                        ->update(['fileName_pdf' => $finalPdf]);
+                }
+            }
+
             \App\Services\SummaryInvoiceSync::upsertByNoInvoice($request->no_invoice);
 
             DB::commit();
