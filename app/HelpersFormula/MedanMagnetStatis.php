@@ -65,6 +65,12 @@ class MedanMagnetStatis
 
         // $hasil = json_encode(["Magnet_3" => $nilmagnet_3_, "Magnet_30" => $nilmagnet_30_, "Magnet_100" =>$nilmagnet_100_]);
         return [
+            'hasilWs' => [
+                'hasil24' => $hasil24,
+                'hasil25' => $hasil25,
+                'hasil26' => $hasil26,
+                'rata_frekuensi' => $frekuensi,
+            ],
             'hasil24' => $hasil24,
             'hasil25' => $hasil25,
             'hasil26' => $hasil26,
