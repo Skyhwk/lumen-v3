@@ -548,7 +548,7 @@ class DraftEmisiSumberBergerakController extends Controller
             // CASE 2: Ambil dari lapangan (SELALU dijalankan)
             //         lalu GABUNG dengan $data_entry dari LHP
             // =============================================
-            $order_details = OrderDetail::where('cfr', $request->cfr)
+            $order_details = OrderDetail::where('cfr', $request->cfr)->where('status', '2')
                 ->where('is_active', true)->get();
             $no_sampel = $order_details->pluck('no_sampel')->toArray();
 
