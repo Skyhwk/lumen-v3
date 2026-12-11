@@ -2545,8 +2545,8 @@ class InputParameterController extends Controller
 
 				$data_parsing = $request->all();
 				$data_parsing = (object)$data_parsing;
-				$data_parsing->suhu_air = $air->suhu_air;
-				$data_parsing->ph = $air->ph;
+				$data_parsing->suhu_air = $air->suhu_air ?? null;
+				$data_parsing->ph = $air->ph ?? null;
 				if(isset($data_parsing->nilai_terkecil)) {
 					$hp = empty($data_parsing->nilai_terkecil) ? 'Tidak_Berbau' : $data_parsing->nilai_terkecil;
 					$data_parsing->hp = $hp;
