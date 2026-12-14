@@ -691,6 +691,7 @@ class DraftUlkMedanMagnetController extends Controller
 
                 $cekDetail = OrderDetail::where('cfr', $data->no_lhp)
                     ->where('is_active', true)
+                    ->where('status', 3)
                     ->first();
 
                 $cekLink = LinkLhp::where('no_order', $data->no_order);

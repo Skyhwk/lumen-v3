@@ -728,6 +728,7 @@ class DraftEmisiSumberBergerakController extends Controller
             }
 
             OrderDetail::where('cfr', $data->cfr)
+                ->where('status', 2)
                 ->update([
                     'status' => 1
                 ]);
@@ -883,6 +884,7 @@ class DraftEmisiSumberBergerakController extends Controller
                 OrderDetail::where('cfr', $request->no_lhp)
                     ->whereIn('no_sampel', $noSampel)
                     ->where('is_active', true)
+                    ->where('status', 2)
                     ->update([
                         'is_approve' => 1,
                         'status' => 3,
@@ -919,7 +921,7 @@ class DraftEmisiSumberBergerakController extends Controller
 
                 if ($qr != null) {
                     $dataQr = json_decode($qr->data);
-                    $dataQr->Tanggal_Pengesahan = Carbon::now()->format('Y-m-d H:i:s');
+                    $dataQr->Tanggal_Pengesahan = Carbon::parse($data->tanggal_lhp)->locale('id')->isoFormat('DD MMMM YYYY');
                     $dataQr->Disahkan_Oleh = $pengesahan->nama_karyawan ?? 'Abidah Walfathiyyah';
                     $dataQr->Jabatan = $pengesahan->jabatan_karyawan ?? 'Technical Control Supervisor';
                     $qr->data = json_encode($dataQr);
