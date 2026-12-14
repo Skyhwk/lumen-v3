@@ -517,8 +517,8 @@ class DraftUdaraKebisinganController extends Controller
                 return [
                     'lokasi_keterangan' => $keteranganOrder !== ''
                         ? $keteranganOrder
-                        : ($lokasiKeterangan($val->data_lapangan->informasi_tambahan ?? null)
-                            ?? $lokasiKeterangan($val->data_lapangan->keterangan ?? null)
+                        : ($lokasiKeterangan($val->data_lapangan->keterangan ?? null)
+                            ?? $lokasiKeterangan($val->data_lapangan->informasi_tambahan ?? null)
                             ?? $lokasiKeterangan($val->data_lapangan_personal->keterangan ?? null)),
                     'paparan'          => $val->data_lapangan->jam_pemaparan
                         ?? $val->data_lapangan_personal->waktu_pengukuran
