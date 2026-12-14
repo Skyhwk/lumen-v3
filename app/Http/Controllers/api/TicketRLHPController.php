@@ -680,12 +680,43 @@ class TicketRLHPController extends Controller
         }
     }
 
+    private function ticketModificationError(?TicketRLHP $ticket)
+    {
+        if (! $ticket) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Ticket R-LHP tidak ditemukan',
+            ], 404);
+        }
+
+        $isTechnical = (int) $this->department === 22 || (int) $this->user_id === 13;
+        if ($isTechnical || ! $this->user_id || ! $this->karyawan || $ticket->created_by !== $this->karyawan) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Hanya pembuat ticket yang dapat mengubah atau menghapus Ticket R-LHP.',
+            ], 403);
+        }
+
+        if ($ticket->status !== 'WAITING PROCESS') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Ticket R-LHP hanya dapat diubah atau dihapus saat berstatus WAITING PROCESS.',
+            ], 422);
+        }
+
+        return null;
+    }
+
     public function void(Request $request)
     {
-        // dd($request->all());
         DB::beginTransaction();
         try {
-            $data             = TicketRLHP::find($request->id);
+            $data = TicketRLHP::where('is_active', true)->lockForUpdate()->find($request->id);
+            if ($error = $this->ticketModificationError($data)) {
+                DB::rollBack();
+                return $error;
+            }
+
             $data->status     = 'VOID';
             $data->void_by    = $this->karyawan;
             $data->void_time  = Carbon::now();
@@ -695,25 +726,17 @@ class TicketRLHPController extends Controller
 
             $data->save();
 
-            if ($this->karyawan == $data->created_by) {
-                $user_tc = MasterKaryawan::where('id_department', 22)
-                    ->whereNotIn('id', [10, 15, 93, 123])
-                    ->where('is_active', true)
-                    ->pluck('id')
-                    ->toArray();
+            $user_tc = MasterKaryawan::where('id_department', 22)
+                ->whereNotIn('id', [10, 15, 93, 123])
+                ->where('is_active', true)
+                ->pluck('id')
+                ->toArray();
 
-                Notification::whereIn('id', $user_tc)
-                    ->title('Ticket R-LHP Update')
-                    ->message($message . ' Oleh ' . $this->karyawan)
-                    ->url('/request/ticket-rlhp')
-                    ->send();
-            } else {
-                Notification::where('nama_lengkap', $data->created_by)
-                    ->title('Ticket R-LHP Update')
-                    ->message($message . ' Oleh ' . $this->karyawan)
-                    ->url('/request/ticket-rlhp')
-                    ->send();
-            }
+            Notification::whereIn('id', $user_tc)
+                ->title('Ticket R-LHP Update')
+                ->message($message . ' Oleh ' . $this->karyawan)
+                ->url('/request/ticket-rlhp')
+                ->send();
 
             TicketRLHPConversationService::notifyConversationClosed($data, $this->karyawan);
 
@@ -723,6 +746,7 @@ class TicketRLHPController extends Controller
                 'message' => $message,
             ], 200);
         } catch (\Throwable $th) {
+            DB::rollBack();
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal Proses void Ticket R-LHP: ' . $th->getMessage(),
@@ -1006,11 +1030,8 @@ class TicketRLHPController extends Controller
 
     public function store(Request $request)
     {
-        // dd($request->all());
         DB::beginTransaction();
         try {
-            $wasRejected = false;
-
             if (empty($request->id)) {
                 if (! $this->canCreateTicketRlhp($request)) {
                     DB::rollBack();
@@ -1076,12 +1097,10 @@ class TicketRLHPController extends Controller
                 $data->filename     = $filename;
                 $message            = 'Ticket R-LHP Telah Ditambahkan';
             } else {
-                $data = TicketRLHP::find($request->id);
-                if (! $data) {
-                    return response()->json([
-                        'success' => false,
-                        'message' => 'Ticket R-LHP tidak ditemukan',
-                    ], 404);
+                $data = TicketRLHP::where('is_active', true)->lockForUpdate()->find($request->id);
+                if ($error = $this->ticketModificationError($data)) {
+                    DB::rollBack();
+                    return $error;
                 }
 
                 if ($request->hasFile('dokumentasi')) {
@@ -1167,9 +1186,8 @@ class TicketRLHPController extends Controller
                 'success' => true,
                 'message' => $message,
             ], 200);
-        } catch (\Exception $e) {
-            DB::rollback();
-            dd($e);
+        } catch (\Throwable $e) {
+            DB::rollBack();
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal Proses Ticket R-LHP: ' . $e->getMessage(),
