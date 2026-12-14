@@ -796,7 +796,8 @@ class TicketSkK3Controller extends Controller
     {
         DB::beginTransaction();
         try {
-            if (empty($request->id) && !$this->canSubmitTicket()) {
+            $isCreate = empty($request->id);
+            if ($isCreate && !$this->canSubmitTicket()) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Hanya divisi Sales atau IT Programming yang dapat mengajukan Ticket SK K3',
@@ -831,7 +832,7 @@ class TicketSkK3Controller extends Controller
                 ], 422);
             }
 
-            if (empty($request->id)) {
+            if ($isCreate) {
                 $data = new TicketSkK3();
                 $data->nomor_ticket = 'SKK3' . str_replace('.', '', (string) microtime(true));
                 $data->request_by = $this->karyawan;
@@ -869,14 +870,30 @@ class TicketSkK3Controller extends Controller
             }
 
             $kategoriMaster = $this->normalizeKategoriMasterInput($request->kategori_master ?? null);
-            if ($kategoriMaster['error']) {
+            if ($kategoriMaster['error'] || ($isCreate && empty($kategoriMaster['data']))) {
                 DB::rollBack();
                 return response()->json([
                     'success' => false,
-                    'message' => $kategoriMaster['error'],
+                    'message' => $kategoriMaster['error'] ?? 'Centang minimal satu kategori pada Checklist Kategori SK K3.',
                     'invalid_kategori' => $kategoriMaster['invalid'] ?? [],
                 ], 422);
             }
+
+            $data->kategori_terpilih = $this->resolveKategoriTerpilih(
+                $noQuotation,
+                $quotation['tipe'],
+                $quotation['tipe'] === 'kontrak' ? $periode : null,
+                0,
+                $request->kategori_terpilih ?? null
+            );
+            if ($isCreate && $data->kategori_terpilih === null) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pilih minimal satu kategori yang tersedia untuk quotation atau periode ini.',
+                ], 422);
+            }
+            $data->kategori_master = $kategoriMaster['data'];
 
             if ($request->hasFile('dokumentasi')) {
                 $dir = 'ticket_sk_k3';
@@ -909,14 +926,6 @@ class TicketSkK3Controller extends Controller
             $data->no_document_sp = null;
             $data->wilayah_surat = $wilayahSurat;
             $data->keterangan = $keterangan;
-            $data->kategori_terpilih = $this->resolveKategoriTerpilih(
-                $noQuotation,
-                $quotation['tipe'],
-                $quotation['tipe'] === 'kontrak' ? $periode : null,
-                0,
-                $request->kategori_terpilih ?? null
-            );
-            $data->kategori_master = $kategoriMaster['data'];
 
             $autoApprove = strtoupper((string) $this->grade) === 'MANAGER';
             $data->status = $autoApprove ? 'WAITING PROCESS' : 'WAITING APPROVE';
