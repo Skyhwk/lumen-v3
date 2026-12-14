@@ -709,8 +709,8 @@ class DraftUdaraKebisinganController extends Controller
 
                 if ($qr != null) {
                     $dataQr = json_decode($qr->data);
-                    $dataQr->Tanggal_Pengesahan = Carbon::now()->format('Y-m-d H:i:s');
-                     $dataQr->Disahkan_Oleh = $data->nama_karyawan;
+                    $dataQr->Tanggal_Pengesahan = Carbon::parse($data->tanggal_lhp)->locale('id')->isoFormat('DD MMMM YYYY');
+                    $dataQr->Disahkan_Oleh = $data->nama_karyawan;
                     $dataQr->Jabatan = $data->jabatan_karyawan;
                     $qr->data = json_encode($dataQr);
                     $qr->save();
@@ -818,6 +818,7 @@ class DraftUdaraKebisinganController extends Controller
             $noSampel = array_map('trim', explode(",", $request->no_sampel));
             OrderDetail::where('cfr', $request->no_lhp)
                 ->whereIn('no_sampel', $noSampel)
+                ->where('status', 2)
                 ->update([
                     'status' => 1
                 ]);

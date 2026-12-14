@@ -1268,6 +1268,7 @@ class DraftUlkController extends Controller
 
             $update = OrderDetail::where('cfr', $request->no_lhp)
                 ->where('is_active', true)
+                ->where('status', 2)
                 ->update([
                     'status' => 1
                 ]);
