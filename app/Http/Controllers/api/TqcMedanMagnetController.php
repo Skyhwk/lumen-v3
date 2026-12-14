@@ -140,57 +140,21 @@ class TqcMedanMagnetController extends Controller
                     $item->source = $item->data_type === 'medanlm' ? 'Medan LM' : 'Subkontrak';
                     if ($item->source == 'Medan LM' && $item->ws_udara) {
                         $item->ws_udara->hasil1 = json_decode($item->ws_udara->hasil1);
-                        $item->ws_udara->hasil24 = json_decode($item->ws_udara->hasil24);
+                        $item->ws_udara->hasil24 = $item->ws_udara->hasil24;
+                        $item->ws_udara->hasil25 = $item->ws_udara->hasil25;
+                        $item->ws_udara->hasil26 = $item->ws_udara->hasil26;
+                        $item->ws_udara->frekuensi = $item->ws_udara->frekuensi;
                     } 
                     return $item;
                 });
 
                 return Datatables::of($processedData)->make(true);
-            } else if ($request->kategori == 23 || $request->kategori == 24 || $request->kategori == 25 || $request->kategori == 26) {
-                $data = KebisinganHeader::with(['ws_udara'])->where('no_sampel', $request->no_sampel)
-                    ->where('is_approved', 1)
-                    ->where('status', 0);
-
-                return Datatables::of($data)->make(true);
-            } else if ($request->kategori == 28) {
-                $data = PencahayaanHeader::with(['data_lapangan', 'ws_udara'])
-                    ->where('no_sampel', $request->no_sampel)
-                    ->where('is_approved', 1)
-                    ->where('status', 0);
-
-                return Datatables::of($data)->make(true);
-            } else if ($request->kategori == 21) {
-                $data = IklimHeader::with(['iklim_panas', 'iklim_dingin', 'ws_udara'])->where('no_sampel', $request->no_sampel)
-                    ->where('is_approve', 1)
-                    ->where('status', 0);
-
-                return Datatables::of($data)->make(true);
-            } else if ($request->kategori == 17 || $request->kategori == 19 || $request->kategori == 20 || $request->kategori == 14 || $request->kategori == 15 || $request->kategori == 18 || $request->kategori == 13 || $request->kategori == 16) {
-
-                $data = GetaranHeader::with(['lapangan_getaran', 'lapangan_getaran_personal', 'ws_udara'])->where('no_sampel', $request->no_sampel)
-                    ->where('is_approve', 1)
-                    ->where('status', 0);
-
-                return Datatables::of($data)->make(true);
             }
         } catch (\Throwable $th) {
             return response()->json([
                 'message' => $th->getMessage(),
             ], 401);
         }
-    }
-
-    public function detailPsikologi(Request $request)
-    {
-        $data = PsikologiHeader::with('data_lapangan')
-            ->where('no_sampel', $request->no_sampel)
-            ->where('is_approve', true)
-            ->where('is_active', true)
-            ->select('*')
-            ->addSelect(DB::raw("'psikologi' as data_type"))
-            ->first();
-        $data->data_lapangan->hasil = json_decode($data->data_lapangan->hasil);
-        return response()->json($data, 200);
     }
 
     public function detailLapangan(Request $request)
@@ -301,7 +265,10 @@ class TqcMedanMagnetController extends Controller
             foreach ($headerAll as $header) {
                 $ws = $wsAll->where('id_medan_lm_header', $header->id)->first();
                 $hasil1 = json_decode($ws->hasil1 ?? '{}', true) ?: [];
-                $hasil24 = json_decode($ws->hasil24 ?? '{}', true) ?: [];
+                $hasil24 = $ws->hasil24;
+                $hasil25 = $ws->hasil25;
+                $hasil26 = $ws->hasil26;
+                $frekuensi = $ws->frekuensi;
 
                 $nilai = null;
                 $rata_listrik = null;
@@ -310,9 +277,9 @@ class TqcMedanMagnetController extends Controller
                 if ($header->parameter === 'Power Density' || $header->parameter === 'Gelombang Elektro') {
                     $nilai = $hasil24['hasil_mwatt'] ?? $hasil1['hasil_mwatt'] ?? null;
                     $rata_listrik = $hasil24['rata_listrik'] ?? $hasil1['rata_listrik'] ?? null;
-                    $rata_magnet = $hasil24['rata_magnet'] ?? $hasil24['medan_magnet'] ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet'] ?? null;
+                    $rata_magnet = $hasil24 ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet'] ?? null;
                 } elseif (in_array($header->parameter, ['Medan Magnet', 'Medan Magnet Statis', 'Medan Magnit Statis'], true)) {
-                    $nilai = $hasil24['medan_magnet'] ?? $hasil24['rata_magnet'] ?? $hasil1['medan_magnet'] ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet_am'] ?? null;
+                    $nilai = $hasil24 ?? $hasil1['medan_magnet'] ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet_am'] ?? null;
                 } elseif ($header->parameter === 'Medan Listrik') {
                     $nilai = $hasil24['rata_listrik'] ?? $hasil24['medan_listrik'] ?? $hasil1['rata_listrik'] ?? $hasil1['medan_listrik'] ?? null;
                 }
