@@ -48,11 +48,12 @@ class MedanMagnetStatis
         $nilmagnet_30_ = $nilmagnet_30 / $totmagnet_30;
         $nilmagnet_100_ = $nilmagnet_100 / $totmagnet_100;
 
+        // Rata-rata pembacaan alat (µT)
         $rataRataMagnet_raw = ($nilmagnet_3_ + $nilmagnet_30_ + $nilmagnet_100_) / 3;
 
         $frekuensi = null;
 
-        // hasil24 (nT), hasil25 (µT), hasil26 (T) — rumus sama untuk semua parameter
+        // hasil24 = µT, hasil25 = mT, hasil26 = T
         $hasil24 = $this->formatOrMdl($rataRataMagnet_raw, $mdl, 4);
         $hasil25 = $this->formatOrMdl($rataRataMagnet_raw / 1000, $mdl, 4);
         $hasil26 = $this->formatOrMdl($rataRataMagnet_raw / 1000000, $mdl, 4);

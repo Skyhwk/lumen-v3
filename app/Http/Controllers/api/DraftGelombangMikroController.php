@@ -201,7 +201,6 @@ class DraftGelombangMikroController extends Controller
                 ->get();
 
             $regulasiList = is_array($request->regulasi) ? $request->regulasi : [];
-            $getSatuan    = new HelperSatuan;
 
             // kalau cuma dikirim string, fallback ke array 1 elemen
             if (! is_array($request->regulasi) && ! empty($request->regulasi)) {
@@ -225,8 +224,6 @@ class DraftGelombangMikroController extends Controller
                 $namaLabPowerDensity  = Parameter::whereIn('id', [236, 316])->value('nama_lab') ?? 'Power Density';
                 $namaLabMedanListrik  = Parameter::where('id', 277)->value('nama_lab') ?? 'Kekuatan Medan Listrik';
                 $namaLabMedanMagnet   = Parameter::where('id', 563)->value('nama_lab') ?? 'Kekuatan Medan Magnet';
-                $namaLabMedanStatis   = Parameter::where('id', 2411)->value('nama_lab') ?? 'Medan Magnet Statis';
-
                 if (! $id_regulasi) {
                     continue;
                 }
@@ -255,10 +252,6 @@ class DraftGelombangMikroController extends Controller
                     return in_array((int) $id, [563, 2411], true)
                         || in_array($name, ['Medan Magnet', 'Kekuatan Medan Magnet', 'Medan Magnet Statis', 'Medan Magnit Statis'], true);
                 };
-                $isStatisParam = function ($id, $name) {
-                    return (int) $id === 2411
-                        || in_array($name, ['Medan Magnet Statis', 'Medan Magnit Statis'], true);
-                };
 
                 // mapping setiap swabData terhadap regulasi ini
                 $tmpData = $dataHeader->map(function ($val) use (
@@ -274,6 +267,10 @@ class DraftGelombangMikroController extends Controller
                     $parameterLhp      = $parameterRow->nama_lhp ?? null;
                     $parameterMethod   = $parameterRow->method ?? null;
                     $ws                = $val->ws_udara;
+                    $hasil24           = $ws->hasil24;
+                    $hasil25           = $ws->hasil25;
+                    $hasil26           = $ws->hasil26;
+                    $frekuensi         = $ws->frekuensi;
                     $hasil             = $ws ? $ws->toArray() : [];
                     $dataLapangan      = DataLapanganMedanLM::where('no_sampel', $val->no_sampel)->where('is_approve', true)->first();
                     $orderRow          = OrderDetail::where('no_sampel', $val->no_sampel)
@@ -286,9 +283,10 @@ class DraftGelombangMikroController extends Controller
                         ->where('parameter', $val->parameter)
                         ->first();
 
-                    $hasil24     = $decodeHasil($hasil['hasil24'] ?? null);
                     $hasil1      = $decodeHasil($hasil['hasil1'] ?? null);
-                    $nilaiDecode = array_merge($hasil1, $hasil24);
+                    $nilaiDecode = $hasil1;
+
+                    $satuanRegulasi = $bakumutu->satuan ?? null;
 
                     $hasil_uji            = '-';
                     $nab                  = '-';
@@ -317,10 +315,11 @@ class DraftGelombangMikroController extends Controller
                         $rata_frekuensi = $nilaiDecode['rata_frekuensi'] ?? null;
                         $nab          = $ws->nab_medan_listrik ?? null;
                     } else if ($isMagnetParam($val->id_parameter, $paramName)) {
-                        $hasil_uji    = $nilaiDecode['medan_magnet'] ?? $nilaiDecode['rata_magnet'] ?? $nilaiDecode['medan_magnet_am'] ?? null;
-                        $medan_magnet = $nilaiDecode['medan_magnet_am'] ?? $nilaiDecode['rata_magnet'] ?? $nilaiDecode['medan_magnet'] ?? null;
+                        $hasilMagnetWs = $this->resolveWsHasilBySatuan($ws, $satuanRegulasi);
+                        $hasil_uji    = $hasilMagnetWs ?? $nilaiDecode['medan_magnet_am'] ?? null;
+                        $medan_magnet = $nilaiDecode['medan_magnet_am'] ?? $hasilMagnetWs ?? null;
                         $rata_listrik = $nilaiDecode['rata_listrik'] ?? $nilaiDecode['medan_listrik'] ?? null;
-                        $rata_frekuensi = $nilaiDecode['rata_frekuensi'] ?? null;
+                        $rata_frekuensi = $frekuensi ?? $nilaiDecode['rata_frekuensi'] ?? null;
                         $nab          = $ws->nab_medan_magnet ?? null;
                     }
 
@@ -356,17 +355,13 @@ class DraftGelombangMikroController extends Controller
                     $namaLabPowerDensity,
                     $namaLabMedanListrik,
                     $namaLabMedanMagnet,
-                    $namaLabMedanStatis,
                     $isPowerParam,
                     $isListrikParam,
-                    $isMagnetParam,
-                    $isStatisParam
+                    $isMagnetParam
                 ) {
                     $power   = $items->first(fn($i) => $isPowerParam($i['id_parameter'] ?? null, $i['nama_lab'] ?? $i['parameter'] ?? ''));
                     $listrik = $items->first(fn($i) => $isListrikParam($i['id_parameter'] ?? null, $i['nama_lab'] ?? $i['parameter'] ?? ''));
                     $magnet  = $items->first(fn($i) => $isMagnetParam($i['id_parameter'] ?? null, $i['nama_lab'] ?? $i['parameter'] ?? ''));
-                    $isStatis = $magnet && $isStatisParam($magnet['id_parameter'] ?? null, $magnet['nama_lab'] ?? $magnet['parameter'] ?? '');
-
                     $pickMethode = function ($row, $fallback) {
                         $method = is_array($row) ? ($row['methode'] ?? null) : null;
                         if (! empty($method) && $method !== '-') {
@@ -397,13 +392,13 @@ class DraftGelombangMikroController extends Controller
                         ],
                         [
                             'no_sampel' => $no_sampel,
-                            'parameter' => $isStatis ? ($magnet['parameter'] ?? 'Medan Magnet Statis') : 'Kekuatan Medan Magnet',
+                            'parameter' => $magnet['parameter'] ?? 'Kekuatan Medan Magnet',
                             'hasil_uji' => $magnet['hasil_uji'] ?? '-',
-                            'nama_lab'  => $isStatis ? ($magnet['nama_lab'] ?? $namaLabMedanStatis) : $namaLabMedanMagnet,
-                            'satuan'    => $isStatis
-                                ? ((! empty($magnet['satuan']) && $magnet['satuan'] !== '-') ? $magnet['satuan'] : 'T')
-                                : 'A/m',
-                            'methode'   => $pickMethode($magnet, $isStatis ? ($magnet['methode'] ?? '-') : 'IKM/ISL/7.2.62 (Elektrometri)'),
+                            'nama_lab'  => $magnet['nama_lab'] ?? $namaLabMedanMagnet,
+                            'satuan'    => (! empty($magnet['satuan']) && $magnet['satuan'] !== '-')
+                                ? $magnet['satuan']
+                                : '-',
+                            'methode'   => $pickMethode($magnet, 'IKM/ISL/7.2.62 (Elektrometri)'),
                             'nab'       => $magnet['nab'] ?? '-',
                         ],
                     ];
@@ -1097,6 +1092,58 @@ class DraftGelombangMikroController extends Controller
                 'message' => 'Terjadi kesalahan ' . $th->getMessage() . ' On line ' . $th->getLine() . ' On File ' . $th->getFile(),
             ], 401);
         }
+    }
+
+    /**
+     * Ambil kolom hasil{N} ws_value_udara sesuai satuan regulasi.
+     * Mapping medan magnet: hasil24 = µT, hasil25 = mT, hasil26 = T.
+     */
+    private function resolveWsHasilBySatuan($ws, ?string $satuan): ?string
+    {
+        if (!$ws) {
+            return null;
+        }
+
+        $index = $this->medanMagnetColumnIndexBySatuan($satuan);
+        if ($index !== null) {
+            $key = 'hasil' . $index;
+            $value = $ws->{$key} ?? null;
+            if ($value !== null && $value !== '') {
+                return (string) $value;
+            }
+        }
+
+        foreach (['hasil25', 'hasil24', 'hasil26'] as $key) {
+            $value = $ws->{$key} ?? null;
+            if ($value !== null && $value !== '') {
+                return (string) $value;
+            }
+        }
+
+        return null;
+    }
+
+    private function medanMagnetColumnIndexBySatuan(?string $satuan): ?int
+    {
+        if ($satuan === null || $satuan === '') {
+            return null;
+        }
+
+        $fromTemplate = HelperSatuan::udara($satuan);
+        if ($fromTemplate !== null && $fromTemplate !== '') {
+            return (int) $fromTemplate;
+        }
+
+        $norm = mb_strtolower(str_replace(['μ', 'µ', ' '], ['u', 'u', ''], trim($satuan)));
+
+        $fallback = [
+            'ut' => 24,
+            'mt' => 25,
+            't' => 26,
+            'tesla' => 26,
+        ];
+
+        return $fallback[$norm] ?? null;
     }
 
 }

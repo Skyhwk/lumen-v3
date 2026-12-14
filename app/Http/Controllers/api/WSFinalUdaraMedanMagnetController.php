@@ -295,7 +295,10 @@ class WSFinalUdaraMedanMagnetController extends Controller
                     ->first();
 
                 $hasil1 = json_decode($wsUdara->hasil1 ?? '{}', true) ?: [];
-                $hasil24 = json_decode($wsUdara->hasil24 ?? '{}', true) ?: [];
+                $hasil24 = $wsUdara->hasil24;
+                $hasil25 = $wsUdara->hasil25;
+                $hasil26 = $wsUdara->hasil26;
+                $frekuensi = $wsUdara->frekuensi;
 
                 $item->waktu_pemaparan = $dataLapangan->waktu_pemaparan ?? null;
                 $item->sumber_radiasi = $dataLapangan->sumber_radiasi ?? null;
@@ -313,9 +316,9 @@ class WSFinalUdaraMedanMagnetController extends Controller
                 $item->medan_magnet_am = $hasil1['medan_magnet_am'] ?? null;
                 $item->hasil_watt = $hasil1['hasil_watt'] ?? null;
                 $item->hasil_mwatt = $hasil1['hasil_mwatt'] ?? null;
-                $item->rata_magnet = $hasil24['rata_magnet'] ?? $hasil24['medan_magnet'] ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet'] ?? null;
+                $item->rata_magnet = $hasil24 ?? $hasil25 ?? $hasil26 ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet'] ?? null;
                 $item->rata_listrik = $hasil1['rata_listrik'] ?? $hasil1['medan_listrik'] ?? null;
-                $item->rata_frekuensi = $hasil24['rata_frekuensi'] ?? $hasil1['rata_frekuensi'] ?? null;
+                $item->rata_frekuensi = $frekuensi ?? $hasil1['rata_frekuensi'] ?? null;
             }
 
             return Datatables::of($processedData)
