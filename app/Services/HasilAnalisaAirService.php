@@ -45,11 +45,18 @@ class HasilAnalisaAirService
         'is_total',
         'is_follow',
         'jenis_pengujian',
+        'jenis_pengujian_ui',
         'parameter',
         'no_sample',
         'no_sampel',
         'id_stp',
         'tgl',
+        'id_data_kode_analisa',
+        'kode_analisa',
+        'no_urut',
+        'kode_lengkap',
+        'category',
+        'template_key',
     ];
 
     private const JENIS_SAMPLE = 'sample';
@@ -60,6 +67,196 @@ class HasilAnalisaAirService
      * @param mixed|null $inputPayload Request API input analis (untuk kolom input_analis)
      * @param int|null   $isTotal      Override is_total; null = dari kolom header worksheet
      */
+    /**
+     * Input Hasil Analisa (menu baru): hanya tulis ke hasil_analisa_air, tanpa header / ws_value_air.
+     *
+     * @return array{message: string, percobaan_ke: int|null}
+     */
+    /**
+     * Nilai kolom hasil_analisa_air.kode_analisa = gabungan kode_analisa + no_urut (tanpa pemisah).
+     */
+    public static function kodeAnalisaStorageKey(DataKodeAnalisa $row): string
+    {
+        return trim((string) $row->kode_analisa) . trim((string) $row->no_urut);
+    }
+
+    /** Cocokkan baris hasil dengan baris grid data_kode_analisa (termasuk data legacy). */
+    public static function hasilMatchesKodeRow(HasilAnalisaAir $hasil, DataKodeAnalisa $kodeRow): bool
+    {
+        if ($hasil->no_sampel !== $kodeRow->no_sampel) {
+            return false;
+        }
+        if ($hasil->nama_parameter !== $kodeRow->nama_parameter) {
+            return false;
+        }
+
+        $expected = self::kodeAnalisaStorageKey($kodeRow);
+        $stored = trim((string) $hasil->kode_analisa);
+
+        if ($stored === '' || $stored === $expected) {
+            return true;
+        }
+
+        if ($stored === trim((string) $kodeRow->kode_analisa)) {
+            return true;
+        }
+
+        $lengkap = trim((string) ($kodeRow->kode_lengkap ?? ''));
+        if ($lengkap !== '') {
+            $compactLengkap = preg_replace('/[\s\-]+/', '', $lengkap);
+
+            return $stored === $compactLengkap;
+        }
+
+        return false;
+    }
+
+    public static function persistFromInputHasilAnalisa(\Illuminate\Http\Request $request, ?string $actor): array
+    {
+        $kodeRow = self::resolveDataKodeAnalisaFromRequest($request);
+        $kodeKey = self::kodeAnalisaStorageKey($kodeRow);
+
+        $jenisPengujian = strtolower(trim((string) $request->input('jenis_pengujian', 'sample')));
+        if ($jenisPengujian === '') {
+            $jenisPengujian = self::JENIS_SAMPLE;
+        }
+
+        $noSampel = trim((string) (
+            $request->input('no_sampel')
+            ?: $request->input('no_sample')
+            ?: $kodeRow->no_sampel
+        ));
+        if ($noSampel === '') {
+            throw new \InvalidArgumentException('Nomor sampel wajib diisi');
+        }
+
+        $parameterName = trim((string) ($request->input('parameter') ?: $kodeRow->nama_parameter));
+        if ($parameterName === '') {
+            throw new \InvalidArgumentException('Parameter wajib diisi');
+        }
+
+        $idParameter = $kodeRow->id_parameter;
+        if (empty($idParameter)) {
+            $idParameter = Parameter::query()
+                ->where('nama_lab', $parameterName)
+                ->where('is_active', true)
+                ->value('id');
+        }
+
+        $isSampleBranch = $jenisPengujian === self::JENIS_SAMPLE;
+        $percobaanKe = self::resolvePercobaanKeForKode($jenisPengujian, $kodeKey);
+
+        $now = Carbon::now()->format('Y-m-d H:i:s');
+        $hasil = $request->input('hp');
+        if ($hasil === null || $hasil === '') {
+            $hasil = $request->input('hasil');
+        }
+
+        $row = [
+            'kode_analisa' => $kodeKey,
+            'no_sampel' => $noSampel,
+            'nama_parameter' => $parameterName,
+            'id_parameter' => $idParameter,
+            'id_stp' => $request->input('id_stp'),
+            'jenis_pengujian' => $jenisPengujian,
+            'percobaan_ke' => $isSampleBranch ? null : $percobaanKe,
+            'input_analis' => self::normalizeInputPayload($request),
+            'hasil_analisa' => $hasil !== null && $hasil !== '' ? (string) $hasil : null,
+            'is_active' => true,
+            'created_by' => $actor,
+            'created_at' => $now,
+            'updated_by' => $actor,
+            'updated_at' => $now,
+        ];
+
+        $audit = ['updated_by' => $actor, 'updated_at' => $now];
+        if ($isSampleBranch) {
+            self::deactivateActiveSampleRowsForKode($kodeKey, $audit);
+        } else {
+            self::deactivateActiveRetestRowsForKode($kodeKey, $audit);
+        }
+
+        HasilAnalisaAir::create($row);
+
+        return [
+            'message' => 'Hasil analisa berhasil disimpan',
+            'percobaan_ke' => $isSampleBranch ? null : $percobaanKe,
+        ];
+    }
+
+    private static function resolveDataKodeAnalisaFromRequest(\Illuminate\Http\Request $request): DataKodeAnalisa
+    {
+        $kodeAnalisa = trim((string) $request->input('kode_analisa', ''));
+        $noUrut = trim((string) $request->input('no_urut', ''));
+
+        if ($kodeAnalisa !== '' && $noUrut !== '') {
+            $row = DataKodeAnalisa::query()
+                ->where('kode_analisa', $kodeAnalisa)
+                ->where('no_urut', $noUrut)
+                ->first();
+            if ($row) {
+                return $row;
+            }
+        }
+
+        $idKode = (int) $request->input('id_data_kode_analisa');
+        if ($idKode > 0) {
+            $row = DataKodeAnalisa::query()->find($idKode);
+            if ($row) {
+                return $row;
+            }
+        }
+
+        throw new \InvalidArgumentException('Kode analisa tidak ditemukan (kode_analisa dan no_urut wajib valid)');
+    }
+
+    private static function resolvePercobaanKeForKode(string $jenisPengujian, string $kodeAnalisaKey): ?int
+    {
+        if ($jenisPengujian === self::JENIS_SAMPLE) {
+            return null;
+        }
+
+        $max = HasilAnalisaAir::query()
+            ->where('kode_analisa', $kodeAnalisaKey)
+            ->whereNotNull('percobaan_ke')
+            ->max('percobaan_ke');
+
+        return ((int) $max) + 1;
+    }
+
+    private static function deactivateActiveSampleRowsForKode(string $kodeAnalisaKey, array $audit): void
+    {
+        self::setInactive(
+            HasilAnalisaAir::query()
+                ->where('kode_analisa', $kodeAnalisaKey)
+                ->where('is_active', true)
+                ->whereNull('percobaan_ke'),
+            $audit
+        );
+
+        // Legacy: sample tersimpan dengan percobaan_ke = 1.
+        self::setInactive(
+            HasilAnalisaAir::query()
+                ->where('kode_analisa', $kodeAnalisaKey)
+                ->where('is_active', true)
+                ->where('jenis_pengujian', self::JENIS_SAMPLE)
+                ->where('percobaan_ke', 1),
+            $audit
+        );
+    }
+
+    private static function deactivateActiveRetestRowsForKode(string $kodeAnalisaKey, array $audit): void
+    {
+        self::setInactive(
+            HasilAnalisaAir::query()
+                ->where('kode_analisa', $kodeAnalisaKey)
+                ->where('is_active', true)
+                ->whereNotNull('percobaan_ke')
+                ->where('jenis_pengujian', '!=', self::JENIS_SAMPLE),
+            $audit
+        );
+    }
+
     public static function syncFromWsValueAir(WsValueAir $ws, $inputPayload = null, ?int $isTotal = null): void
     {
         try {
@@ -129,8 +326,7 @@ class HasilAnalisaAirService
                 'no_sampel' => $child->no_sampel,
                 'nama_parameter' => $parameterName,
                 'is_total' => $isTotalValue,
-                'id_data_kode_analisa' => $kodeRow->id ?? null,
-                'kode_analisa' => $kodeRow ? ($kodeRow->kode_analisa . $kodeRow->no_urut) : null,
+                'kode_analisa' => $kodeRow ? self::kodeAnalisaStorageKey($kodeRow) : null,
                 'id_parameter' => $idParameter,
                 'id_stp' => $child->template_stp ?? null,
                 'jenis_pengujian' => $child->jenis_pengujian ?? null,
