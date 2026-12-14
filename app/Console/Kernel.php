@@ -105,6 +105,7 @@ class Kernel extends ConsoleKernel
         Commands\GenerateAutoQtCommand::class,
         Commands\RenderAutoQtCommand::class,
         Commands\EmailAutoQtCommand::class,
+        Commands\RemailAutoQtCommand::class,
         Commands\NotifySamplingH14Command::class,
         Commands\UpdateQuotationStatusFromExcelCommand::class,
         Commands\GenerateMonthlyAbsensiCommand::class,

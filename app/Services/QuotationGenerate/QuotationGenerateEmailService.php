@@ -27,12 +27,40 @@ class QuotationGenerateEmailService
 
     public function sendNonKontrakPenawaran(QuotationNonKontrak $quotation, string $emailedBy): QuotationNonKontrak
     {
+        $this->deliverPenawaran($quotation, $emailedBy);
+
+        return $this->applyPostEmailFlags($quotation, $emailedBy);
+    }
+
+    /** Kirim ulang tanpa mengubah flag_status, termasuk QT yang sudah masuk SP. */
+    public function resendNonKontrakPenawaran(QuotationNonKontrak $quotation, string $emailedBy): void
+    {
+        $this->deliverPenawaran($quotation, $emailedBy, true);
+    }
+
+    public function sendTestNonKontrakPenawaran(QuotationNonKontrak $quotation, string $testEmail): void
+    {
+        if (!filter_var($testEmail, FILTER_VALIDATE_EMAIL)) {
+            throw new \InvalidArgumentException('Alamat email tes tidak valid.');
+        }
+        $this->deliverPenawaran($quotation, 'Test Auto QT Re-email', true, $testEmail);
+    }
+
+    private function deliverPenawaran(
+        QuotationNonKontrak $quotation,
+        string $emailedBy,
+        bool $resend = false,
+        ?string $testEmail = null
+    ): void {
         $quotation->loadMissing(['sales', 'sales.jabatan']);
         if (empty($quotation->sales_id)) {
             throw new \RuntimeException('sales_id kosong untuk ' . $quotation->no_document);
         }
 
-        $recipients = $this->resolveRecipients($quotation);
+        // Tes re-email tidak boleh mengambil penerima PIC atau BCC sales dari konfigurasi.
+        $recipients = $testEmail !== null
+            ? ['to' => $testEmail, 'bcc' => []]
+            : $this->resolveRecipients($quotation);
         $to = $recipients['to'];
         $bcc = $recipients['bcc'];
 
@@ -41,12 +69,14 @@ class QuotationGenerateEmailService
         $body = $this->buildBody($quotation, $portalLink);
         $attachments = $this->buildAttachments($quotation);
 
+        // SendEmail membaca 'attachment' untuk PDF. Pertahankan perilaku kirim awal pada alur lama.
+        $attachmentField = $resend ? 'attachment' : 'attachments';
         $sent = SendEmail::where('to', $to)
             ->where('subject', $subject)
             ->where('body', $body)
             ->where('cc', [])
             ->where('bcc', $bcc)
-            ->where('attachments', $attachments)
+            ->where($attachmentField, $attachments)
             ->where('karyawan', $emailedBy)
             ->fromAdmsales()
             ->send();
@@ -54,8 +84,11 @@ class QuotationGenerateEmailService
         if (!$sent) {
             throw new \RuntimeException('Gagal mengirim email penawaran untuk ' . $quotation->no_document);
         }
+    }
 
-        return $this->applyPostEmailFlags($quotation, $emailedBy);
+    public static function isValidPicEmail(?string $email): bool
+    {
+        return filter_var(trim((string) $email), FILTER_VALIDATE_EMAIL) !== false;
     }
 
     /**
@@ -90,7 +123,7 @@ class QuotationGenerateEmailService
         }
 
         $to = trim((string) $quotation->email_pic_order);
-        if ($to === '' || !filter_var($to, FILTER_VALIDATE_EMAIL)) {
+        if (!self::isValidPicEmail($to)) {
             throw new \RuntimeException('email_pic_order tidak valid untuk ' . $quotation->no_document);
         }
 
