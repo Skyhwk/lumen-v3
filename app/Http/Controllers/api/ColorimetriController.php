@@ -215,17 +215,16 @@ class ColorimetriController extends Controller
             ->where("$table.created_at", '>=', "$year-01-01")
             ->where("$table.created_at", '<', ($year + 1) . '-01-01');
 
-        $data = (clone $base)
-            ->worksheetApproved($approvedTab)
-            ->with(['order_detail', 'dataKodeAnalisa']);
+        $pendingCount = null;
+        if ($request->boolean('include_tab_counts')) {
+            $pendingCount = (clone $base)->worksheetApproved(false)->count();
+        }
+
+        $data = (clone $base)->worksheetApproved($approvedTab);
+        $this->applyWorksheetListEagerLoad($data, $table);
 
         if (!$request->input('order')) {
-            $receiptDateSub = DB::table('order_detail')
-                ->select('tanggal_terima')
-                ->whereColumn('order_detail.no_sampel', "$table.no_sampel")
-                ->orderByDesc('order_detail.id')
-                ->limit(1);
-            $data->orderByDesc($receiptDateSub);
+            $data->orderByDesc($this->orderDetailColumnSubquery('tanggal_terima', $table));
         }
 
         $filterDate = function ($query, $column, $keyword) {
@@ -252,7 +251,11 @@ class ColorimetriController extends Controller
         $kodeBindings = array_merge($kodeSub->getBindings(), [$missingKode]);
 
         $response = Datatables::of($data)
-            ->addColumn('kode_analisa', fn ($item) => $item->kodeAnalisaLabel())
+            ->addColumn('kode_analisa', function ($item) {
+                return $item->relationLoaded('dataKodeAnalisa') && $item->dataKodeAnalisa
+                    ? $item->dataKodeAnalisa->kode_lengkap
+                    : $item->kodeAnalisaLabel();
+            })
             ->addColumn('parameter', fn ($item) => $item->nama_parameter)
             ->addColumn('hp', fn ($item) => $item->inputAnalisValue('hp', '-'))
             ->addColumn('fp', fn ($item) => $item->inputAnalisValue('fp', '-'))
@@ -260,6 +263,13 @@ class ColorimetriController extends Controller
             ->addColumn('notes_reject', fn ($item) => $item->inputAnalisValue('notes_reject_retest', '-'))
             ->addColumn('approved_at', fn ($item) => $item->approved_atasan_at)
             ->addColumn('approved_by', fn ($item) => $item->approved_atasan_by)
+            ->addColumn('order_detail', function ($item) {
+                return [
+                    'tanggal_terima' => $item->worksheet_od_tanggal_terima,
+                    'kategori_3' => $item->worksheet_od_kategori_3,
+                    'tanggal_sampling' => $item->worksheet_od_tanggal_sampling,
+                ];
+            })
             ->addColumn('ws_value', function ($item) {
                 return [
                     'hasil' => $item->hasil_analisa,
@@ -270,15 +280,11 @@ class ColorimetriController extends Controller
                 $query->whereRaw($kodeSql . ' like ?', array_merge($kodeBindings, ["%{$keyword}%"]));
             })
             ->orderColumn('kode_analisa', $kodeSql . ' $1', $kodeBindings)
-            ->filterColumn('tanggal_terima', function ($query, $keyword) use ($filterDate) {
-                $query->whereHas('order_detail', function ($q) use ($keyword, $filterDate) {
-                    $filterDate($q, 'order_detail.tanggal_terima', $keyword);
-                });
+            ->filterColumn('tanggal_terima', function ($query, $keyword) use ($filterDate, $table) {
+                $this->filterLatestOrderDetail($query, $table, 'tanggal_terima', $keyword, $filterDate);
             })
-            ->filterColumn('tanggal_sampling', function ($query, $keyword) use ($filterDate) {
-                $query->whereHas('order_detail', function ($q) use ($keyword, $filterDate) {
-                    $filterDate($q, 'order_detail.tanggal_sampling', $keyword);
-                });
+            ->filterColumn('tanggal_sampling', function ($query, $keyword) use ($filterDate, $table) {
+                $this->filterLatestOrderDetail($query, $table, 'tanggal_sampling', $keyword, $filterDate);
             })
             ->filterColumn('created_at', function ($query, $keyword) use ($filterDate, $table) {
                 $filterDate($query, "$table.created_at", $keyword);
@@ -287,28 +293,13 @@ class ColorimetriController extends Controller
                 $filterDate($query, "$table.approved_atasan_at", $keyword);
             })
             ->orderColumn('tanggal_terima', function ($query, $direction) use ($table) {
-                $sub = DB::table('order_detail')
-                    ->select('tanggal_terima')
-                    ->whereColumn('order_detail.no_sampel', "$table.no_sampel")
-                    ->orderByDesc('order_detail.id')
-                    ->limit(1);
-                $query->orderBy($sub, $direction);
+                $query->orderBy($this->orderDetailColumnSubquery('tanggal_terima', $table), $direction);
             })
             ->orderColumn('tanggal_sampling', function ($query, $direction) use ($table) {
-                $sub = DB::table('order_detail')
-                    ->select('tanggal_sampling')
-                    ->whereColumn('order_detail.no_sampel', "$table.no_sampel")
-                    ->orderByDesc('order_detail.id')
-                    ->limit(1);
-                $query->orderBy($sub, $direction);
+                $query->orderBy($this->orderDetailColumnSubquery('tanggal_sampling', $table), $direction);
             })
             ->orderColumn('kategori_3', function ($query, $direction) use ($table) {
-                $sub = DB::table('order_detail')
-                    ->select('kategori_3')
-                    ->whereColumn('order_detail.no_sampel', "$table.no_sampel")
-                    ->orderByDesc('order_detail.id')
-                    ->limit(1);
-                $query->orderBy($sub, $direction);
+                $query->orderBy($this->orderDetailColumnSubquery('kategori_3', $table), $direction);
             })
             ->orderColumn('hasil', function ($query, $direction) use ($table) {
                 $query->orderBy("$table.hasil_analisa", $direction);
@@ -322,10 +313,12 @@ class ColorimetriController extends Controller
                     ["%{$keyword}%"]
                 );
             })
-            ->filterColumn('kategori_3', function ($query, $keyword) {
-                $query->whereHas('order_detail', function ($q) use ($keyword) {
-                    $q->where('kategori_3', 'like', "%{$keyword}%");
-                });
+            ->filterColumn('kategori_3', function ($query, $keyword) use ($table) {
+                $sub = $this->orderDetailColumnSubquery('kategori_3', $table);
+                $query->whereRaw(
+                    '(' . $sub->toSql() . ') like ?',
+                    array_merge($sub->getBindings(), ["%{$keyword}%"])
+                );
             })
             ->filterColumn('hasil', function ($query, $keyword) use ($table) {
                 $query->where("$table.hasil_analisa", 'like', "%{$keyword}%");
@@ -355,12 +348,85 @@ class ColorimetriController extends Controller
                 }
             });
 
-        if ($request->boolean('include_tab_counts')) {
-            $response->with('tab_counts', [
-                'pending' => (clone $base)->worksheetApproved(false)->count(),
-            ]);
+        foreach ([
+            'worksheet_od_tanggal_terima',
+            'worksheet_od_kategori_3',
+            'worksheet_od_tanggal_sampling',
+            'data_kode_analisa',
+        ] as $hide) {
+            $response->removeColumn($hide);
+        }
+
+        if ($pendingCount !== null) {
+            $response->with('tab_counts', ['pending' => $pendingCount]);
         }
 
         return $response->make(true);
+    }
+
+    /**
+     * Satu query utama + eager load dataKodeAnalisa (2 query total untuk kode).
+     * Order detail: subselect per kolom (hanya di SELECT halaman, bukan N+1 PHP).
+     */
+    private function applyWorksheetListEagerLoad($query, string $table): void
+    {
+        $kodeIdSub = DB::table('data_kode_analisa')
+            ->select('id')
+            ->whereColumn('data_kode_analisa.no_sampel', "$table.no_sampel")
+            ->whereColumn('data_kode_analisa.nama_parameter', "$table.nama_parameter")
+            ->orderBy('data_kode_analisa.id')
+            ->limit(1);
+
+        $query->select([
+            "$table.id",
+            "$table.no_sampel",
+            "$table.nama_parameter",
+            "$table.jenis_pengujian",
+            "$table.input_analis",
+            "$table.hasil_analisa",
+            "$table.created_by",
+            "$table.created_at",
+            "$table.approved_atasan_at",
+            "$table.approved_atasan_by",
+            "$table.kode_analisa",
+            "$table.id_stp",
+            "$table.is_active",
+        ]);
+
+        $query->addSelect(['id_data_kode_analisa' => $kodeIdSub]);
+
+        foreach (['tanggal_terima', 'kategori_3', 'tanggal_sampling'] as $column) {
+            $query->addSelect([
+                "worksheet_od_{$column}" => $this->orderDetailColumnSubquery($column, $table),
+            ]);
+        }
+
+        $query->with('dataKodeAnalisa:id,kode_analisa,no_urut');
+    }
+
+    private function orderDetailColumnSubquery(string $column, string $hasilTable)
+    {
+        return DB::table('order_detail')
+            ->select("order_detail.$column")
+            ->whereColumn('order_detail.no_sampel', "$hasilTable.no_sampel")
+            ->orderByDesc('order_detail.id')
+            ->limit(1);
+    }
+
+    private function filterLatestOrderDetail($query, string $table, string $column, string $keyword, \Closure $filterDate): void
+    {
+        $sub = $this->orderDetailColumnSubquery($column, $table);
+        $subSql = '(' . $sub->toSql() . ')';
+        $subBindings = $sub->getBindings();
+
+        if (preg_match('/^(\d{4})-(\d{2})(?:-(\d{2}))?$/D', $keyword, $parts)
+            && checkdate((int) $parts[2], (int) ($parts[3] ?? 1), (int) $parts[1])) {
+            $from = Carbon::createFromDate((int) $parts[1], (int) $parts[2], (int) ($parts[3] ?? 1))->startOfDay();
+            $to = isset($parts[3]) ? $from->copy()->addDay() : $from->copy()->addMonth();
+            $query->whereRaw($subSql . ' >= ?', array_merge($subBindings, [$from->toDateString()]))
+                ->whereRaw($subSql . ' < ?', array_merge($subBindings, [$to->toDateString()]));
+        } else {
+            $query->whereRaw($subSql . ' like ?', array_merge($subBindings, ["%{$keyword}%"]));
+        }
     }
 }
