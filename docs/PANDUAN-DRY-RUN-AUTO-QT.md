@@ -44,7 +44,7 @@ php artisan remailAutoQt --promo=74 --dry-run --detail
 | Perintah | Yang disimulasikan | Angka utama di terminal |
 |---|---|---|
 | `generateAutoQt` | Membentuk QT baru, membuat PDF, dan mengirim email pertama | `QT baru akan dibentuk`, `Skip karena QT atau order`, `Email ke PIC akan dikirim` |
-| `remailAutoQt` | Mengirim ulang QT November menggunakan nomor, PDF, dan link yang sudah ada | `Belum di-follow-up (NULL)`, `Siap dikirim ulang`, `Jumlah email yang direncanakan` |
+| `remailAutoQt` | Mengirim ulang link portal QT November tanpa lampiran PDF | `Belum di-follow-up (NULL)`, `Siap dikirim ulang`, `Jumlah email yang direncanakan` |
 
 `--all` hanya mencakup alur pembentukan QT, render PDF, dan pengiriman pertama untuk promo target. Jalankan `remailAutoQt` secara terpisah untuk memeriksa pengiriman ulang November. Kedua simulasi berjalan lewat PHP langsung, tanpa menjalankan pekerjaan Python.
 
@@ -75,6 +75,8 @@ Untuk mengecek total tanpa `--limit`, jumlahkan PT yang dilewati karena aktivita
 ## 4. Baca hasil re-email November
 
 Command memvalidasi kode `Auto_November_2026` pada ID promo dan QT. Gunakan **72 di dev** dan **74 di produksi**. Promo 71 dengan kode `Auto_November-2026` tidak termasuk.
+
+Email pelanggan dan email tes hanya menyertakan link portal. Sistem tetap memeriksa PDF di server agar dokumen bisa dibuka melalui link tersebut.
 
 - **Belum di-follow-up (NULL)** menghitung QT nonkontrak aktif dengan `status_quotation IS NULL`. Nilai string kosong tidak termasuk. Ketersediaan PDF atau link belum memengaruhi angka ini.
 - **Siap dikirim ulang** menghitung QT yang lolos seluruh pemeriksaan sebelum batas jumlah.
@@ -141,7 +143,7 @@ php artisan remailAutoQt --promo=72 --test --email=tester@example.com --limit=2 
 
 Periksa **Jumlah email yang direncanakan**. Jika hasilnya 0, lihat alasan per nomor QT. Tes memakai syarat yang sama dengan pengiriman ke pelanggan. Command tidak membuat PDF atau link yang belum tersedia dan tidak mengambil QT dari promo lain.
 
-Jika sudah siap menerima email tes sungguhan, hapus hanya `--dry-run` dari perintah tersebut. Untuk pengujian promo produksi, gunakan terminal produksi dan `--promo=74`. Gunakan alamat yang berhak menerima dokumen pelanggan karena tes menyertakan PDF dan link portal asli.
+Jika sudah siap menerima email tes sungguhan, hapus hanya `--dry-run` dari perintah tersebut. Untuk pengujian promo produksi, gunakan terminal produksi dan `--promo=74`. Gunakan alamat yang berhak mengakses dokumen pelanggan karena tes menyertakan link portal asli.
 
 - `--test` memerlukan satu alamat `--email` yang valid. Hanya alamat itu yang menerima email, tanpa CC maupun BCC.
 - Tanpa `--limit`, tes dibatasi dua QT. Gunakan `--customer=ID_PELANGGAN` untuk memeriksa pelanggan tertentu.

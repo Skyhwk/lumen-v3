@@ -17,7 +17,7 @@ class RemailAutoQtCommand extends Command
         {--email= : Satu alamat penerima, wajib untuk --test}
         {--execute : Kirim ulang email dan perpanjang masa berlaku 30 hari}';
 
-    protected $description = 'Kirim ulang Auto QT November 2026 yang belum di-follow-up menggunakan PDF dan link yang sudah ada.';
+    protected $description = 'Kirim ulang link portal Auto QT November 2026 yang belum di-follow-up tanpa lampiran PDF.';
 
     private const LABELS = [
         'followed' => 'Status follow-up sudah terisi',

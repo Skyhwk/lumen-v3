@@ -231,7 +231,7 @@ class QuotationAutoQtRemailTest extends TestCase
      * @runInSeparateProcess
      * @preserveGlobalState disabled
      */
-    public function testRemailUsesOriginalSubjectAndBodyWithExistingPdfAndTrackingUrl(): void
+    public function testInitialEmailRemailAndTestUseSameSubjectAndPortalLinkWithoutPdfAttachment(): void
     {
         $this->app->configure('view');
         config([
@@ -250,11 +250,10 @@ class QuotationAutoQtRemailTest extends TestCase
         $qt->setRelation('sales', (new MasterKaryawan())->setRelation('jabatan', null));
         $mail = \Mockery::mock('alias:App\Services\SendEmail');
         $mail->shouldReceive('where')->twice()->with('to', 'pic@example.test')->andReturnSelf();
-        $mail->shouldReceive('where')->once()->with('attachments', \Mockery::any())->andReturnSelf();
         $mail->shouldReceive('where')->once()->with('to', 'tester@example.test')->andReturnSelf();
-        $mail->shouldReceive('where')->twice()->with('attachment', [
-            ['path' => 'quotation/qt.pdf', 'name' => 'qt.pdf'],
-        ])->andReturnSelf();
+        foreach (['attachment', 'attachments'] as $field) {
+            $mail->shouldNotReceive('where')->with($field, \Mockery::any())->andReturnSelf();
+        }
         $mail->shouldReceive('where')->times(3)->with('subject', 'Surat Penawaran (ISL/QT/26-XI/000051) - PT Contoh')->andReturnSelf();
         $bodies = [];
         $mail->shouldReceive('where')->times(3)->with('body', \Mockery::any())

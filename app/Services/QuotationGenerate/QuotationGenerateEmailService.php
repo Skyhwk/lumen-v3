@@ -35,7 +35,7 @@ class QuotationGenerateEmailService
     /** Kirim ulang tanpa mengubah flag_status, termasuk QT yang sudah masuk SP. */
     public function resendNonKontrakPenawaran(QuotationNonKontrak $quotation, string $emailedBy): void
     {
-        $this->deliverPenawaran($quotation, $emailedBy, true);
+        $this->deliverPenawaran($quotation, $emailedBy);
     }
 
     public function sendTestNonKontrakPenawaran(QuotationNonKontrak $quotation, string $testEmail): void
@@ -43,13 +43,12 @@ class QuotationGenerateEmailService
         if (!filter_var($testEmail, FILTER_VALIDATE_EMAIL)) {
             throw new \InvalidArgumentException('Alamat email tes tidak valid.');
         }
-        $this->deliverPenawaran($quotation, 'Test Auto QT Re-email', true, $testEmail);
+        $this->deliverPenawaran($quotation, 'Test Auto QT Re-email', $testEmail);
     }
 
     private function deliverPenawaran(
         QuotationNonKontrak $quotation,
         string $emailedBy,
-        bool $resend = false,
         ?string $testEmail = null
     ): void {
         $quotation->loadMissing(['sales', 'sales.jabatan']);
@@ -67,16 +66,12 @@ class QuotationGenerateEmailService
         $portalLink = $this->linkService->portalTrackingLink($quotation);
         $subject = $this->buildSubject($quotation);
         $body = $this->buildBody($quotation, $portalLink);
-        $attachments = $this->buildAttachments($quotation);
 
-        // SendEmail membaca 'attachment' untuk PDF. Pertahankan perilaku kirim awal pada alur lama.
-        $attachmentField = $resend ? 'attachment' : 'attachments';
         $sent = SendEmail::where('to', $to)
             ->where('subject', $subject)
             ->where('body', $body)
             ->where('cc', [])
             ->where('bcc', $bcc)
-            ->where($attachmentField, $attachments)
             ->where('karyawan', $emailedBy)
             ->fromAdmsales()
             ->send();
@@ -286,21 +281,6 @@ class QuotationGenerateEmailService
         }
 
         return $valid;
-    }
-
-    /**
-     * @return array<int, array<string, string>>
-     */
-    private function buildAttachments(QuotationNonKontrak $quotation): array
-    {
-        if (empty($quotation->filename)) {
-            return [];
-        }
-
-        return [[
-            'path' => 'quotation/' . $quotation->filename,
-            'name' => $quotation->filename,
-        ]];
     }
 
     private function applyPostEmailFlags(QuotationNonKontrak $quotation, string $emailedBy): QuotationNonKontrak
