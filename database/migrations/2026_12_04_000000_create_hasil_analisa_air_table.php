@@ -10,7 +10,7 @@ class CreateHasilAnalisaAirTable extends Migration
     {
         Schema::create('hasil_analisa_air', function (Blueprint $table) {
             $table->id();
-            $table->unsignedBigInteger('id_data_kode_analisa')->nullable();
+            $table->string('kode_analisa', 32)->nullable();
             $table->string('no_sampel', 100);
             $table->unsignedBigInteger('id_parameter')->nullable();
             $table->string('nama_parameter');
@@ -30,7 +30,7 @@ class CreateHasilAnalisaAirTable extends Migration
             $table->dateTime('updated_at')->nullable();
 
             $table->unique(
-                ['id_data_kode_analisa', 'percobaan_ke'],
+                ['kode_analisa', 'percobaan_ke'],
                 'hasil_analisa_air_kode_percobaan_unique'
             );
             $table->index(
