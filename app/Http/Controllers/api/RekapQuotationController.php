@@ -63,8 +63,12 @@ class RekapQuotationController extends Controller
                     ->orderBy($tableName . '.tanggal_penawaran', 'desc');
             }
 
-            // SO/CRO sendiri; Manager/SPV = tree atasan_langsung (tim sendiri, tanpa SE luar).
-            app(SalesOwnershipScopeService::class)->applyToQuery($data, $tableName . '.sales_id');
+            // CRO(148): lihat semua (tanpa pembatasan sales_id).
+            // SO(24)/SE: milik sendiri; Manager/SPV/CRM Manager: tree atasan_langsung.
+            $viewerJabatan = (int) (optional(optional($request->attributes->get('user'))->karyawan)->id_jabatan ?? 0);
+            if ($viewerJabatan !== 148) {
+                app(SalesOwnershipScopeService::class)->applyToQuery($data, $tableName . '.sales_id');
+            }
 
             $data->select($tableName . '.*');
 
