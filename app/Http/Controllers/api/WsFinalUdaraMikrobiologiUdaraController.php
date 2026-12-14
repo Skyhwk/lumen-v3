@@ -101,6 +101,7 @@ class WsFinalUdaraMikrobiologiUdaraController extends Controller
             ->groupBy('cfr', 'kategori_2', 'kategori_3', 'nama_perusahaan', 'no_order')
             ->havingRaw('SUM(CASE WHEN status = 0 THEN 1 ELSE 0 END) > 0')
             ->orderBy('tanggal_sampling')
+            ->where('status', 0)
             ->get();
     }
 
@@ -157,6 +158,7 @@ class WsFinalUdaraMikrobiologiUdaraController extends Controller
         $data = OrderDetail::with(['detailMicrobiologi', 'udaraMicrobio', 'udaraSubKontrak'])
             ->where('cfr', $request->cfr)
             ->where('is_active', 1)
+            ->where('status', '0')
             ->orderByDesc('id')
             ->get()
             ->map(function ($item) {
@@ -168,6 +170,7 @@ class WsFinalUdaraMikrobiologiUdaraController extends Controller
                 $item->getAnyDataLapanganUdara();
                 return $item;
             });
+
         return response()->json(
             [
                 'data' => $data,
