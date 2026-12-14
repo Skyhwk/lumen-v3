@@ -34,6 +34,22 @@ class MasterKategoriSkK3Controller extends Controller
         }
     }
 
+    /**
+     * Daftar aktif untuk checklist form Ticket SK K3.
+     */
+    public function listActive()
+    {
+        $data = MasterKategoriSkK3::query()
+            ->where('is_active', true)
+            ->orderBy('nama_kategori')
+            ->get(['id', 'nama_kategori']);
+
+        return response()->json([
+            'success' => true,
+            'data' => $data,
+        ], 200);
+    }
+
     public function store(Request $request)
     {
         $nama = trim((string) $request->input('nama_kategori', ''));
