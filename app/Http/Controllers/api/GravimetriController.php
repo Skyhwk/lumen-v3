@@ -181,16 +181,26 @@ class GravimetriController extends Controller
                 ], 404);
             }
 
+            $now = Carbon::now()->format('Y-m-d H:i:s');
+            $note = $request->filled('note') ? $request->note : null;
+
             $input = is_array($data->input_analis) ? $data->input_analis : [];
-            if ($request->filled('note')) {
-                $input['notes_reject_retest'] = $request->note;
+            if ($note !== null) {
+                $input['notes_reject_retest'] = $note;
             }
             $input['is_retest'] = true;
 
             $data->is_active = false;
+            $data->is_retest = 1;
+            $data->notes_reject = $note;
+            $data->notes_reject_retest = $note;
+            $data->rejected_by = $this->karyawan;
+            $data->rejected_at = $now;
+            $data->deleted_by = $this->karyawan;
+            $data->deleted_at = $now;
             $data->input_analis = $input;
             $data->updated_by = $this->karyawan;
-            $data->updated_at = Carbon::now()->format('Y-m-d H:i:s');
+            $data->updated_at = $now;
             $data->save();
 
             DB::commit();
