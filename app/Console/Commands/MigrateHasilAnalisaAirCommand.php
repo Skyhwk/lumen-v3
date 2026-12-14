@@ -8,11 +8,14 @@ use App\Models\TemplateStp;
 use App\Models\WsValueAir;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\Process\Process;
 
 class MigrateHasilAnalisaAirCommand extends Command
 {
     protected $signature = 'ws:migrate-hasil-analisa-air
                             {type : colorimetri|gravimetri|titrimetri}
+                            {--python : Jalankan worker CLI python-service-isl}
+                            {--batch-size=1000 : Jumlah baris per transaksi Python (1-5000)}
                             {--dry-run : Simulasi tanpa insert}
                             {--limit= : Batas jumlah insert}';
 
@@ -23,6 +26,11 @@ class MigrateHasilAnalisaAirCommand extends Command
 
     /** @var array<string, int|null> */
     private array $parameterIdCache = [];
+
+    private const WORKSHEET_FIELDS = [
+        'is_approved', 'is_total', 'is_retest', 'notes_reject', 'rejected_by',
+        'rejected_at', 'notes_reject_retest', 'deleted_by', 'deleted_at',
+    ];
 
     /**
      * @return array<string, array{table: string, ws_fk: string, input_fields: list<string>}>
@@ -58,7 +66,12 @@ class MigrateHasilAnalisaAirCommand extends Command
         $type = strtolower(trim((string) $this->argument('type')));
         $dryRun = (bool) $this->option('dry-run');
         $limit = $this->option('limit');
-        $limit = $limit !== null && $limit !== '' ? max(1, (int) $limit) : null;
+        if (($this->input->hasParameterOption('--limit') || $limit !== null)
+            && !filter_var($limit, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+            $this->error('--limit harus berupa bilangan bulat positif.');
+            return 1;
+        }
+        $limit = $limit === null ? null : (int) $limit;
 
         $configs = $this->typeConfigs();
         if (!isset($configs[$type])) {
@@ -67,8 +80,66 @@ class MigrateHasilAnalisaAirCommand extends Command
             return 1;
         }
 
-        $config = $configs[$type];
+        if ($this->option('python')) {
+            return $this->runPython($type, $dryRun, $limit);
+        }
 
+        if ($dryRun) {
+            return $this->runPhp($type, $configs[$type], true, $limit);
+        }
+
+        $lock = DB::selectOne("SELECT SHA1(CONCAT(DATABASE(), ':hasil_analisa_air:', ?)) AS lock_name", [$type])->lock_name;
+        if ((int) DB::selectOne('SELECT GET_LOCK(?, 0) AS acquired', [$lock])->acquired !== 1) {
+            $this->error('Migrasi untuk metode ini sedang berjalan.');
+            return 1;
+        }
+        try {
+            return $this->runPhp($type, $configs[$type], false, $limit);
+        } finally {
+            DB::selectOne('SELECT RELEASE_LOCK(?)', [$lock]);
+        }
+    }
+
+    private function runPython(string $type, bool $dryRun, ?int $limit): int
+    {
+        $root = env('PYTHON_SERVICE_ISL_PATH', dirname(base_path()) . '/python-service-isl');
+        $bin = env('PYTHON_SERVICE_ISL_BIN', $root . (PHP_OS_FAMILY === 'Windows'
+            ? '/venv/Scripts/python.exe' : '/venv/bin/python'));
+        $worker = $root . '/services/migrate_hasil_analisa_air.py';
+        if (!is_file($worker) || !is_file($bin)) {
+            $this->error('Worker atau interpreter tidak ditemukan. Periksa PYTHON_SERVICE_ISL_PATH dan PYTHON_SERVICE_ISL_BIN.');
+            return 1;
+        }
+        $db = config('database.connections.' . config('database.default'));
+        if (($db['driver'] ?? null) !== 'mysql' || !empty($db['prefix'])) {
+            $this->error('Worker membutuhkan koneksi MySQL tanpa prefix.');
+            return 1;
+        }
+        $args = [$bin, $worker, $type, '--config-stdin', '--batch-size=' . $this->option('batch-size')];
+        if ($dryRun) {
+            $args[] = '--dry-run';
+        }
+        if ($limit !== null) {
+            $args[] = '--limit=' . $limit;
+        }
+        // Never put database credentials in process arguments or console output.
+        $input = json_encode([
+            'DB_HOST' => $db['host'],
+            'DB_PORT' => $db['port'],
+            'DB_DATABASE' => $db['database'],
+            'DB_USERNAME' => $db['username'],
+            'DB_PASSWORD' => $db['password'],
+            'DB_SOCKET' => $db['unix_socket'] ?? null,
+            'DB_TIMEZONE' => $db['timezone'] ?? null,
+        ], JSON_THROW_ON_ERROR);
+        $process = new Process($args, $root, null, $input, null);
+        return $process->run(function ($stream, $buffer) {
+            $this->output->write($buffer, false, \Symfony\Component\Console\Output\OutputInterface::OUTPUT_RAW);
+        });
+    }
+
+    private function runPhp(string $type, array $config, bool $dryRun, ?int $limit): int
+    {
         if (!DB::getSchemaBuilder()->hasTable('hasil_analisa_air')) {
             $this->error('Tabel hasil_analisa_air tidak ada.');
 
@@ -87,6 +158,7 @@ class MigrateHasilAnalisaAirCommand extends Command
         $planStartedAt = microtime(true);
         $existingSourceIds = $this->loadExistingSourceIds($type);
         $stats = [
+            'planned' => 0,
             'inserted' => 0,
             'skipped_exists' => 0,
             'skipped_no_ws' => 0,
@@ -113,10 +185,16 @@ class MigrateHasilAnalisaAirCommand extends Command
 
         $insertedCount = 0;
         $migrateStartedAt = microtime(true);
-        $headerColumns = $this->headerSelectColumns($config['input_fields']);
+        $worksheetFields = array_intersect(
+            self::WORKSHEET_FIELDS,
+            DB::getSchemaBuilder()->getColumnListing($config['table']),
+            DB::getSchemaBuilder()->getColumnListing('hasil_analisa_air')
+        );
+        $headerColumns = $this->headerSelectColumns(array_merge($config['input_fields'], $worksheetFields));
 
         DB::table($config['table'])
             ->select(['id', 'no_sampel', 'parameter', 'jenis_pengujian'])
+            ->whereIn('template_stp', DB::table('template_stp')->select('id')->where('category_id', 1))
             ->where('is_active', true)
             ->orderBy('id')
             ->chunk(200, function ($rows) use (
@@ -124,6 +202,7 @@ class MigrateHasilAnalisaAirCommand extends Command
                 $config,
                 $plan,
                 $headerColumns,
+                $worksheetFields,
                 $dryRun,
                 $limit,
                 &$existingSourceIds,
@@ -140,7 +219,7 @@ class MigrateHasilAnalisaAirCommand extends Command
                     $id = (int) $row->id;
                     $jenis = $this->normalizeJenis($row->jenis_pengujian);
                     $key = $this->sampleGroupKeyFromParts($row->no_sampel, $row->parameter);
-                    $percobaanKe = null;
+                    $percobaanKe = 1;
 
                     if ($jenis === 'sample') {
                         if (($plan['sample_best'][$key] ?? null) !== $id) {
@@ -196,6 +275,10 @@ class MigrateHasilAnalisaAirCommand extends Command
                     }
 
                     $payload = $this->buildRowPayload($type, $config['input_fields'], $header, $ws, $percobaanKe);
+                    foreach ($worksheetFields as $field) {
+                        $payload[$field] = in_array($field, ['is_approved', 'is_total', 'is_retest'], true)
+                            ? (int) ($header->{$field} ?? 0) : $header->{$field};
+                    }
 
                     if ($dryRun) {
                         $this->line(sprintf(
@@ -213,7 +296,10 @@ class MigrateHasilAnalisaAirCommand extends Command
                     }
 
                     $insertedCount++;
-                    $stats['inserted']++;
+                    $stats['planned']++;
+                    if (!$dryRun) {
+                        $stats['inserted']++;
+                    }
                 }
             });
 
@@ -296,6 +382,7 @@ class MigrateHasilAnalisaAirCommand extends Command
 
         DB::table($table)
             ->select(['id', 'no_sampel', 'parameter', 'jenis_pengujian', 'lhps', 'created_at'])
+            ->whereIn('template_stp', DB::table('template_stp')->select('id')->where('category_id', 1))
             ->where('is_active', true)
             ->orderBy('id')
             ->chunk(2000, function ($rows) use (
@@ -428,6 +515,7 @@ class MigrateHasilAnalisaAirCommand extends Command
      */
     private function buildInputAnalis(string $type, object $header, array $inputFields): array
     {
+        $input = ['source_table' => $type, 'source_id' => (int) $header->id];
         foreach ($inputFields as $field) {
             $value = $header->{$field} ?? null;
             if ($value === null) {
@@ -499,7 +587,7 @@ class MigrateHasilAnalisaAirCommand extends Command
             $query->where('id_kategori', $categoryId);
         }
 
-        $id = $query->value('id');
+        $id = $query->orderBy('id')->value('id');
         $this->parameterIdCache[$cacheKey] = $id !== null ? (int) $id : null;
 
         return $this->parameterIdCache[$cacheKey];
