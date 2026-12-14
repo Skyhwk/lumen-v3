@@ -2,7 +2,9 @@
 
 namespace App\Http\Controllers\api;
 
+use App\Helpers\HelperSatuan;
 use App\Models\HistoryAppReject;
+use App\Models\MasterBakumutu;
 use App\Models\LhpsMedanLMDetail;
 use App\Models\LhpsMedanLMHeader;
 use App\Models\OrderDetail;
@@ -253,6 +255,13 @@ class TqcMedanMagnetController extends Controller
 
         $data = [];
         foreach ($orderDetails as $orderDetail) {
+            $idRegulasi = null;
+            if (!empty($orderDetail->regulasi)) {
+                $regulasiList = json_decode($orderDetail->regulasi, true);
+                if (is_array($regulasiList) && !empty($regulasiList[0])) {
+                    $idRegulasi = explode('-', (string) $regulasiList[0], 2)[0] ?? null;
+                }
+            }
 
             $lhpsMedanLmHeader = LhpsMedanLMHeader::where('nama_pelanggan', $orderDetail->nama_perusahaan)->first();
             $lhpsMedanLmDetail = LhpsMedanLMDetail::where('lokasi_keterangan', $orderDetail->keterangan_1)
@@ -264,24 +273,38 @@ class TqcMedanMagnetController extends Controller
 
             foreach ($headerAll as $header) {
                 $ws = $wsAll->where('id_medan_lm_header', $header->id)->first();
-                $hasil1 = json_decode($ws->hasil1 ?? '{}', true) ?: [];
-                $hasil24 = $ws->hasil24;
-                $hasil25 = $ws->hasil25;
-                $hasil26 = $ws->hasil26;
-                $frekuensi = $ws->frekuensi;
+                $hasil1 = $ws ? (json_decode($ws->hasil1 ?? '{}', true) ?: []) : [];
+                $hasil24 = $ws->hasil24 ?? null;
+                $hasil25 = $ws->hasil25 ?? null;
+                $hasil26 = $ws->hasil26 ?? null;
+
+                $satuanRegulasi = null;
+                if ($idRegulasi && $header->parameter) {
+                    $bakumutu = MasterBakumutu::where('id_regulasi', $idRegulasi)
+                        ->where('parameter', $header->parameter)
+                        ->where('is_active', 1)
+                        ->first();
+                    $satuanRegulasi = $bakumutu->satuan ?? null;
+                }
 
                 $nilai = null;
                 $rata_listrik = null;
                 $rata_magnet = null;
 
                 if ($header->parameter === 'Power Density' || $header->parameter === 'Gelombang Elektro') {
-                    $nilai = $hasil24['hasil_mwatt'] ?? $hasil1['hasil_mwatt'] ?? null;
-                    $rata_listrik = $hasil24['rata_listrik'] ?? $hasil1['rata_listrik'] ?? null;
-                    $rata_magnet = $hasil24 ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet'] ?? null;
-                } elseif (in_array($header->parameter, ['Medan Magnet', 'Medan Magnet Statis', 'Medan Magnit Statis'], true)) {
-                    $nilai = $hasil24 ?? $hasil1['medan_magnet'] ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet_am'] ?? null;
+                    $hasil24Decoded = is_array($hasil24) ? $hasil24 : (is_string($hasil24) ? json_decode($hasil24, true) : null);
+                    $hasil24Decoded = is_array($hasil24Decoded) ? $hasil24Decoded : [];
+                    $nilai = $hasil24Decoded['hasil_mwatt'] ?? $hasil1['hasil_mwatt'] ?? null;
+                    $rata_listrik = $hasil24Decoded['rata_listrik'] ?? $hasil1['rata_listrik'] ?? null;
+                    $rata_magnet = HelperSatuan::resolveWsHasilBySatuan($ws, $satuanRegulasi)
+                        ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet'] ?? null;
+                } elseif (in_array($header->parameter, ['Medan Magnet', 'Medan Magnet Statis', 'Medan Magnit Statis', 'Kekuatan Medan Magnet'], true)) {
+                    $nilai = HelperSatuan::resolveWsHasilBySatuan($ws, $satuanRegulasi)
+                        ?? $hasil1['medan_magnet'] ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet_am'] ?? null;
                 } elseif ($header->parameter === 'Medan Listrik') {
-                    $nilai = $hasil24['rata_listrik'] ?? $hasil24['medan_listrik'] ?? $hasil1['rata_listrik'] ?? $hasil1['medan_listrik'] ?? null;
+                    $hasil24Decoded = is_array($hasil24) ? $hasil24 : (is_string($hasil24) ? json_decode($hasil24, true) : null);
+                    $hasil24Decoded = is_array($hasil24Decoded) ? $hasil24Decoded : [];
+                    $nilai = $hasil24Decoded['rata_listrik'] ?? $hasil24Decoded['medan_listrik'] ?? $hasil1['rata_listrik'] ?? $hasil1['medan_listrik'] ?? null;
                 }
 
                 $data[] = [
