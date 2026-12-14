@@ -61,6 +61,7 @@ class LhpUdaraGetaranController extends Controller
                 $header->save();
              OrderDetail::where('cfr', $request->no_lhp)
                     ->whereIn('no_sampel', explode(', ',$request->no_sampel))
+                    ->where('status', 3)
                     ->where('is_active', true)
                     ->update([
                     'status' => 2,
