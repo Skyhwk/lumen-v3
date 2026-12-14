@@ -186,4 +186,55 @@ class HelperSatuan
 
         return $selected;
     }
+
+    /**
+     * Mapping medan magnet: hasil24 = µT, hasil25 = mT, hasil26 = T.
+     */
+    public static function medanMagnetColumnIndexBySatuan(?string $satuan): ?int
+    {
+        if ($satuan === null || $satuan === '') {
+            return null;
+        }
+
+        $fromTemplate = self::udara($satuan);
+        if ($fromTemplate !== null && $fromTemplate !== '') {
+            return (int) $fromTemplate;
+        }
+
+        $norm = mb_strtolower(str_replace(['μ', 'µ', ' '], ['u', 'u', ''], trim($satuan)));
+
+        $fallback = [
+            'ut' => 24,
+            'mt' => 25,
+            't' => 26,
+            'tesla' => 26,
+        ];
+
+        return $fallback[$norm] ?? null;
+    }
+
+    public static function resolveWsHasilBySatuan($ws, ?string $satuan): ?string
+    {
+        if (!$ws) {
+            return null;
+        }
+
+        $index = self::medanMagnetColumnIndexBySatuan($satuan);
+        if ($index !== null) {
+            $key = 'hasil' . $index;
+            $value = $ws->{$key} ?? null;
+            if ($value !== null && $value !== '') {
+                return (string) $value;
+            }
+        }
+
+        foreach (['hasil25', 'hasil24', 'hasil26'] as $key) {
+            $value = $ws->{$key} ?? null;
+            if ($value !== null && $value !== '') {
+                return (string) $value;
+            }
+        }
+
+        return null;
+    }
 }

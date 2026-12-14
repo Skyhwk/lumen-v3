@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\api;
 
+use App\Helpers\HelperSatuan;
 use App\Http\Controllers\Controller;
 use App\Models\Parameter;
 use Illuminate\Http\Request;
@@ -294,29 +295,32 @@ class WSFinalUdaraMedanMagnetController extends Controller
                     ->select('baku_mutu', 'satuan', 'method')
                     ->first();
 
-                $hasil1 = json_decode($wsUdara->hasil1 ?? '{}', true) ?: [];
-                $hasil24 = $wsUdara->hasil24;
-                $hasil25 = $wsUdara->hasil25;
-                $hasil26 = $wsUdara->hasil26;
-                $frekuensi = $wsUdara->frekuensi;
+                $hasil1 = $wsUdara ? (json_decode($wsUdara->hasil1 ?? '{}', true) ?: []) : [];
+                $frekuensi = optional($wsUdara)->frekuensi;
+                $satuanRegulasi = optional($bakuMutu)->satuan;
 
                 $item->waktu_pemaparan = $dataLapangan->waktu_pemaparan ?? null;
                 $item->sumber_radiasi = $dataLapangan->sumber_radiasi ?? null;
                 $item->waktu_pengukuran = $dataLapangan->waktu_pengukuran ?? null;
                 $item->penamaan_titik = $dataLapangan->keterangan ?? null;
                 $item->lokasi = $dataLapangan->lokasi ?? null;
-                $item->satuan = $bakuMutu->satuan ?? null;
-                $item->baku_mutu = $bakuMutu->baku_mutu ?? null;
-                $item->method = $bakuMutu->method ?? null;
-                $item->nab = $wsUdara->nab ?? null;
-                $item->nab_power_density = $wsUdara->nab_power_density ?? null;
-                $item->nab_medan_listrik = $wsUdara->nab_medan_listrik ?? null;
-                $item->nab_medan_magnet = $wsUdara->nab_medan_magnet ?? null;
-                $item->tindakan = $wsUdara->tindakan ?? null;
+                $item->satuan = $satuanRegulasi;
+                $item->baku_mutu = optional($bakuMutu)->baku_mutu;
+                $item->method = optional($bakuMutu)->method;
+                $item->nab = optional($wsUdara)->nab;
+                $item->nab_power_density = optional($wsUdara)->nab_power_density;
+                $item->nab_medan_listrik = optional($wsUdara)->nab_medan_listrik;
+                $item->nab_medan_magnet = optional($wsUdara)->nab_medan_magnet;
+                $item->tindakan = optional($wsUdara)->tindakan;
                 $item->medan_magnet_am = $hasil1['medan_magnet_am'] ?? null;
                 $item->hasil_watt = $hasil1['hasil_watt'] ?? null;
                 $item->hasil_mwatt = $hasil1['hasil_mwatt'] ?? null;
-                $item->rata_magnet = $hasil24 ?? $hasil25 ?? $hasil26 ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet'] ?? null;
+                if ($this->isMedanMagnetWsSatuanParameter($item->parameter)) {
+                    $item->rata_magnet = HelperSatuan::resolveWsHasilBySatuan($wsUdara, $satuanRegulasi)
+                        ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet'] ?? null;
+                } else {
+                    $item->rata_magnet = $hasil1['rata_magnet'] ?? $hasil1['medan_magnet'] ?? $hasil1['medan_magnet_am'] ?? null;
+                }
                 $item->rata_listrik = $hasil1['rata_listrik'] ?? $hasil1['medan_listrik'] ?? null;
                 $item->rata_frekuensi = $frekuensi ?? $hasil1['rata_frekuensi'] ?? null;
             }
@@ -763,5 +767,15 @@ class WSFinalUdaraMedanMagnetController extends Controller
                 'status' => 500,
             ], 500);
         }
+    }
+
+    private function isMedanMagnetWsSatuanParameter(?string $parameter): bool
+    {
+        return in_array($parameter, [
+            'Medan Magnet',
+            'Kekuatan Medan Magnet',
+            'Medan Magnet Statis',
+            'Medan Magnit Statis',
+        ], true);
     }
 }
