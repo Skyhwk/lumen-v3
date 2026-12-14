@@ -196,7 +196,7 @@ class LhpULKController extends Controller
                 // $header->file_qr = null;
                 $header->save();
 
-                $data_order = OrderDetail::where('cfr', $request->no_lhp)->where('is_active', true)->update([
+                $data_order = OrderDetail::where('cfr', $request->no_lhp)->where('is_active', true)->where('status', 3)->update([
                     'status' => 2,
                     'is_approve' => 0,
                     'rejected_at' => Carbon::now()->format('Y-m-d H:i:s'),

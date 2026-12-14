@@ -937,6 +937,7 @@ class DraftGelombangMikroController extends Controller
             if ($data != null) {
                 OrderDetail::where('cfr', $request->cfr)
                     ->whereIn('no_sampel', $noSampel)
+                    ->where('status', 2)
                     ->where('is_active', true)
                     ->update([
                         'is_approve'  => 1,
@@ -964,7 +965,7 @@ class DraftGelombangMikroController extends Controller
 
                 if ($qr != null) {
                     $dataQr                     = json_decode($qr->data);
-                    $dataQr->Tanggal_Pengesahan = Carbon::now()->format('Y-m-d H:i:s');
+                    $dataQr->Tanggal_Pengesahan = Carbon::parse($data->tanggal_lhp)->locale('id')->isoFormat('DD MMMM YYYY');
                     $dataQr->Disahkan_Oleh      = $data->nama_karyawan;
                     $dataQr->Jabatan            = $data->jabatan_karyawan;
                     $qr->data                   = json_encode($dataQr);
@@ -973,6 +974,7 @@ class DraftGelombangMikroController extends Controller
 
                 $cekDetail = OrderDetail::where('cfr', $data->no_lhp)
                     ->where('is_active', true)
+                    ->where('status', 3)
                     ->first();
 
                 $cekLink = LinkLhp::where('no_order', $data->no_order);
@@ -1074,6 +1076,7 @@ class DraftGelombangMikroController extends Controller
             $noSampel = array_map('trim', explode(",", $request->no_sampel));
             OrderDetail::where('cfr', $request->no_lhp)
                 ->whereIn('no_sampel', $noSampel)
+                ->where('status', 2)
                 ->update([
                     'status' => 1,
                 ]);
