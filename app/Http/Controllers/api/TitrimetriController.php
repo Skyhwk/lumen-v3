@@ -188,8 +188,8 @@ class TitrimetriController extends Controller
 
             $data->is_active = false;
             $data->input_analis = $input;
-            $data->updated_by = $this->karyawan;
-            $data->updated_at = Carbon::now()->format('Y-m-d H:i:s');
+            $data->rejected_by = $this->karyawan;
+            $data->rejected_at = Carbon::now()->format('Y-m-d H:i:s');
             $data->save();
 
             DB::commit();
