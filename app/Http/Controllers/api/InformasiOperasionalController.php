@@ -110,20 +110,20 @@ class InformasiOperasionalController extends Controller
 
         $query->orderBy($jadwalTable . '.jam_mulai', 'ASC');
 
-        $timByBatch = IoPeralatanTimService::mapByBatchId($tanggal);
+        $timIndex = IoPeralatanTimService::indexByTanggal($tanggal);
 
         return Datatables::of($query)
             ->addColumn('lokasi_penempatan', function ($row) {
                 return $row->nama_cabang ?: 'HEAD OFFICE (Default)';
             })
-            ->addColumn('mobilisasi', function ($row) use ($timByBatch, $tanggal) {
+            ->addColumn('mobilisasi', function ($row) use ($timIndex, $tanggal) {
                 if (empty($row->batch_id)) {
                     return null;
                 }
 
                 $mob = JadwalMobilisasiService::findActiveByBatchIds($row->batch_id) ?: [];
                 $peralatan = $this->decodePeralatan($mob['peralatan_sampling'] ?? []);
-                $aktual = $this->peralatanAktualIndex($row->batch_id, $timByBatch, $mob);
+                $aktual = $this->peralatanAktualIndex($row, $timIndex, $mob);
                 $row->status_pengaturan = $aktual['status_pengaturan'];
 
                 $namaAlat = [];
@@ -1689,24 +1689,28 @@ class InformasiOperasionalController extends Controller
         return [];
     }
 
-    private function peralatanAktualIndex($batchIds, array $timByBatch, array $mob): array
+    private function peralatanAktualIndex($row, array $timIndex, array $mob): array
     {
-        $ids = JadwalMobilisasiService::flattenBatchIds($batchIds);
-        $tim = null;
+        $ids = JadwalMobilisasiService::flattenBatchIds($row->batch_id);
+        $items = [];
+        // Seperti IO satu tab, cari irisan batch dulu, lalu bawaan tim pada tanggal yang sama.
         foreach ($ids as $id) {
-            if (isset($timByBatch[$id])) {
-                $tim = $timByBatch[$id];
+            if (isset($timIndex['byBatch'][$id])) {
+                $items = JadwalMobilisasiService::normalizePeralatanList($timIndex['byBatch'][$id]->peralatan);
                 break;
             }
         }
 
-        // Data lama di mobilisasi hanya berlaku untuk batch yang tercantum di sana.
-        $savedIds = $tim ? $tim->batch_ids : ($mob['batch_id'] ?? $mob['batch_jadwal_ids'] ?? []);
-        $items = [];
-        if ($ids && !array_diff($ids, JadwalMobilisasiService::flattenBatchIds($savedIds))) {
-            $items = JadwalMobilisasiService::normalizePeralatanList(
-                $tim ? $tim->peralatan : ($mob['peralatan_aktual'] ?? [])
-            );
+        if ($items === []) {
+            $key = IoPeralatanTimService::normalizePetugasKey($row->sampler ?? '');
+            if ($key !== '' && isset($timIndex['byPetugas'][$key])) {
+                $items = JadwalMobilisasiService::normalizePeralatanList($timIndex['byPetugas'][$key]->peralatan);
+            } elseif (!empty($mob['peralatan_aktual'])) {
+                $legacyIds = JadwalMobilisasiService::flattenBatchIds($mob['batch_id'] ?? $mob['batch_jadwal_ids'] ?? []);
+                if (array_intersect($ids, $legacyIds)) {
+                    $items = JadwalMobilisasiService::normalizePeralatanList($mob['peralatan_aktual']);
+                }
+            }
         }
 
         $display = $this->buildAktualDisplayLists($items);
