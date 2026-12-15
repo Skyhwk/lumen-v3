@@ -71,7 +71,34 @@ class IoPeralatanTimService
     }
 
     /**
-     * Ambil peralatan aktual aktif yang memuat salah satu batch_id (paling akurat untuk index IO).
+     * Index IO memisahkan jadwal per batch, termasuk jadwal baru milik tim yang sama.
+     *
+     * @return array<int, IoPeralatanTim>
+     */
+    public static function mapByBatchId(string $tanggal): array
+    {
+        if (!Schema::hasTable('io_peralatan_tim')) {
+            return [];
+        }
+
+        $rows = IoPeralatanTim::query()
+            ->where('is_active', true)
+            ->whereDate('tanggal', $tanggal)
+            ->orderBy('id')
+            ->get(['id', 'batch_ids', 'peralatan']);
+
+        $map = [];
+        foreach ($rows as $row) {
+            foreach (JadwalMobilisasiService::flattenBatchIds($row->batch_ids) as $id) {
+                $map[$id] = $row;
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * Ambil peralatan aktual aktif yang memuat salah satu batch_id.
      * Lookup by petugas_key sering gagal karena sampler di jadwal = 1 orang, sementara IO = tim.
      *
      * @param  mixed  $batchIds
