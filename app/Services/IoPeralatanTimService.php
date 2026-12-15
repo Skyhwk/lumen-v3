@@ -70,31 +70,40 @@ class IoPeralatanTimService
         return $map;
     }
 
-    /**
-     * Index IO memisahkan jadwal per batch, termasuk jadwal baru milik tim yang sama.
-     *
-     * @return array<int, IoPeralatanTim>
-     */
+    /** @return array<int, IoPeralatanTim> */
     public static function mapByBatchId(string $tanggal): array
     {
+        return self::indexByTanggal($tanggal)['byBatch'];
+    }
+
+    /**
+     * Satu tim bisa berangkat ke beberapa perusahaan dengan batch jadwal berbeda.
+     *
+     * @return array{byBatch: array<int, IoPeralatanTim>, byPetugas: array<string, IoPeralatanTim>}
+     */
+    public static function indexByTanggal(string $tanggal): array
+    {
+        $index = ['byBatch' => [], 'byPetugas' => []];
         if (!Schema::hasTable('io_peralatan_tim')) {
-            return [];
+            return $index;
         }
 
         $rows = IoPeralatanTim::query()
             ->where('is_active', true)
             ->whereDate('tanggal', $tanggal)
             ->orderBy('id')
-            ->get(['id', 'batch_ids', 'peralatan']);
+            ->get(['id', 'petugas_key', 'batch_ids', 'peralatan']);
 
-        $map = [];
         foreach ($rows as $row) {
+            if ($row->petugas_key !== null && $row->petugas_key !== '') {
+                $index['byPetugas'][$row->petugas_key] = $row;
+            }
             foreach (JadwalMobilisasiService::flattenBatchIds($row->batch_ids) as $id) {
-                $map[$id] = $row;
+                $index['byBatch'][$id] = $row;
             }
         }
 
-        return $map;
+        return $index;
     }
 
     /**
