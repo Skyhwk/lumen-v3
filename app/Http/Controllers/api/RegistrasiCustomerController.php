@@ -46,7 +46,8 @@ class RegistrasiCustomerController extends Controller
 
         $regs = collect();
         if (!empty($emails) || !empty($userIds)) {
-            $regs = DB::table('self_registration_customer')
+            // Hanya undangan sales — exclude self-registration.
+            $regs = $this->salesInviteQuery()
                 ->where(function ($q) use ($emails, $userIds) {
                     if (!empty($emails)) {
                         $q->whereIn('email', $emails);
@@ -405,7 +406,7 @@ class RegistrasiCustomerController extends Controller
             }
             $ids = array_values(array_filter(array_map('strval', $ids)));
 
-            $reg = DB::table('self_registration_customer')
+            $reg = $this->salesInviteQuery()
                 ->where(function ($q) use ($user, $email) {
                     $q->where('user_id', $user->id)
                         ->orWhere('email', $email);
@@ -418,7 +419,7 @@ class RegistrasiCustomerController extends Controller
             $now = Carbon::now();
             if (!$reg) {
                 $regId = $this->upsertInviteRecord((int) $user->id, $email, $ids, $now);
-                $reg = DB::table('self_registration_customer')->where('id', $regId)->lockForUpdate()->first();
+                $reg = $this->salesInviteQuery()->where('id', $regId)->lockForUpdate()->first();
             }
 
             if (!$reg) {
@@ -453,7 +454,7 @@ class RegistrasiCustomerController extends Controller
                 ->values()
                 ->all();
 
-            DB::table('self_registration_customer')
+            $this->salesInviteQuery()
                 ->where('email', $email)
                 ->where('id', '!=', $reg->id)
                 ->whereIn('status', ['pending', 'expired'])
@@ -612,7 +613,7 @@ class RegistrasiCustomerController extends Controller
                 $user->is_active = false;
                 $user->save();
 
-                DB::table('self_registration_customer')
+                $this->salesInviteQuery()
                     ->where('user_id', $user->id)
                     ->whereIn('status', ['pending', 'expired'])
                     ->update([
@@ -721,7 +722,7 @@ class RegistrasiCustomerController extends Controller
                 return response()->json(['message' => 'Link registrasi tidak tersedia atau sudah kedaluwarsa'], 404);
             }
 
-            $reg = DB::table('self_registration_customer')
+            $reg = $this->salesInviteQuery()
                 ->where('user_id', $userId)
                 ->whereIn('status', ['pending', 'signed'])
                 ->orderByDesc('id')
@@ -839,7 +840,7 @@ class RegistrasiCustomerController extends Controller
 
     private function upsertInviteRecord($userId, $email, array $ids, Carbon $now)
     {
-        $existing = DB::table('self_registration_customer')
+        $existing = $this->salesInviteQuery()
             ->where(function ($q) use ($userId, $email) {
                 $q->where('user_id', $userId)->orWhere('email', $email);
             })
@@ -880,6 +881,18 @@ class RegistrasiCustomerController extends Controller
             'created_at' => $now,
             'updated_at' => $now,
         ]);
+    }
+
+    /**
+     * Query undangan sales saja (exclude self-registration).
+     */
+    private function salesInviteQuery()
+    {
+        return DB::table('self_registration_customer')
+            ->where(function ($q) {
+                $q->where('is_self_registration', 0)
+                    ->orWhere('is_self_registration', false);
+            });
     }
 
     private function buildInviteLink($rawToken)
