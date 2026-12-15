@@ -40,10 +40,10 @@ class SwabTest
 				$hasil3 = ((($n * $f) / ($a / 25)) * $d) * $fp;
 	
 				$hasil4 = ((($n * $f) / ($a / 10000)) * $d) * $fp;
-				$rumus = number_format($rumus, 2, '.', '');
-				$hasil2 = number_format($hasil2, 2, '.', '');
-				$hasil3 = number_format($hasil3, 2, '.', '');
-				$hasil4 = number_format($hasil4, 2, '.', '');
+				$rumus = $this->formatHasilSwab($rumus, $mdl);
+				$hasil2 = $this->formatHasilSwab($hasil2, $mdl);
+				$hasil3 = $this->formatHasilSwab($hasil3, $mdl);
+				$hasil4 = $this->formatHasilSwab($hasil4, $mdl);
 
 				$satuan = 'CFU/cm2';
 				$processed = [
@@ -62,4 +62,45 @@ class SwabTest
 			], 401);
 		}
     }
+
+	/**
+	 * Di bawah MDL → "<mdl>"; di atas/sama MDL → ceil, bilangan bulat tanpa koma/desimal.
+	 */
+	private function formatHasilSwab($value, $mdl)
+	{
+		$mdlNumeric = $this->normalizeNumber($mdl);
+
+		if ($mdl !== null && $mdl !== '' && is_numeric($value) && $mdlNumeric !== null) {
+			if ((float) $value < $mdlNumeric) {
+				return '<' . $this->formatMdlLabel($mdl);
+			}
+		}
+
+		return number_format((float) ceil((float) $value), 0, '.', '');
+	}
+
+	private function normalizeNumber($value): ?float
+	{
+		if ($value === null || $value === '') {
+			return null;
+		}
+
+		$normalized = str_replace(',', '.', trim((string) $value));
+
+		return is_numeric($normalized) ? (float) $normalized : null;
+	}
+
+	private function formatMdlLabel($mdl): string
+	{
+		$numeric = $this->normalizeNumber($mdl);
+		if ($numeric === null) {
+			return str_replace(',', '.', trim((string) $mdl));
+		}
+
+		if ($numeric == (int) $numeric) {
+			return (string) (int) $numeric;
+		}
+
+		return rtrim(rtrim(number_format($numeric, 10, '.', ''), '0'), '.');
+	}
 }
