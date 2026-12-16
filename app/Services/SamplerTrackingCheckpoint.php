@@ -136,7 +136,7 @@ class SamplerTrackingCheckpoint
             return [
                 'status' => $late ? 'late' : 'on_time',
                 'status_label' => $late ? 'Terlambat' : 'Tepat waktu',
-                'can_submit' => true,
+                'can_submit' => false,
                 'is_open' => $now->gte($open) && $now->lt($close),
             ];
         }
@@ -195,7 +195,7 @@ class SamplerTrackingCheckpoint
         $checkoutAt = self::firstCheckoutAt($events);
         $slots = self::slotsForDate($session->tanggal_sampling ?? null, $duration);
 
-        return array_map(function ($slot) use ($events, $now, $checkoutAt) {
+        $mapped = array_map(function ($slot) use ($events, $now, $checkoutAt) {
             $event = self::firstEventForSlot($events, $slot['checkpoint_key']);
             $status = self::statusForSlot($slot, $event, $now, $checkoutAt);
 
@@ -210,6 +210,8 @@ class SamplerTrackingCheckpoint
                     : null,
             ]);
         }, $slots);
+
+        return $mapped;
     }
 
     public static function forTrackingRow(array $row, $now = null): array

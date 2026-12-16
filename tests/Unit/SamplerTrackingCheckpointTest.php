@@ -39,6 +39,10 @@ class SamplerTrackingCheckpointTest extends TestCase
         $this->assertSame('late_open', $lateOpen['status']);
         $this->assertTrue($lateOpen['can_submit']);
 
+        $stillOpen = SamplerTrackingCheckpoint::statusForSlot($slot, null, '2026-12-17 00:59:00');
+        $this->assertSame('late_open', $stillOpen['status']);
+        $this->assertTrue($stillOpen['can_submit']);
+
         $missed = SamplerTrackingCheckpoint::statusForSlot($slot, null, '2026-12-17 01:15:00');
         $this->assertSame('missed', $missed['status']);
         $this->assertFalse($missed['can_submit']);
@@ -52,6 +56,23 @@ class SamplerTrackingCheckpointTest extends TestCase
 
         $this->assertSame('on_time', $onTime['status']);
         $this->assertSame('late', $late['status']);
+    }
+
+    public function testCheckpointCannotBeFilledBeforeSlotTime(): void
+    {
+        $slot = SamplerTrackingCheckpoint::slotsForDate('2026-12-16', 2)[0];
+        $before = SamplerTrackingCheckpoint::statusForSlot($slot, null, '2026-12-16 14:20:00');
+        $atOpen = SamplerTrackingCheckpoint::statusForSlot($slot, null, '2026-12-16 20:00:00');
+        $untilMidnight = SamplerTrackingCheckpoint::statusForSlot($slot, null, '2026-12-17 00:59:00');
+
+        $this->assertSame('pending', $before['status']);
+        $this->assertSame('Belum waktunya', $before['status_label']);
+        $this->assertFalse($before['can_submit']);
+        $this->assertFalse($before['is_open']);
+        $this->assertSame('due', $atOpen['status']);
+        $this->assertTrue($atOpen['can_submit']);
+        $this->assertTrue($untilMidnight['can_submit']);
+        $this->assertSame('2026-12-17 01:00:00', $slot['closes_at']);
     }
 
     public function testFirstEventWinsWhenMultipleCheckpointRowsExist(): void
