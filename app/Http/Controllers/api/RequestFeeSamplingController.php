@@ -18,13 +18,39 @@ class RequestFeeSamplingController extends Controller
             ->where('is_approve_finance', 0)
             ->whereIn('status_payment', ['Waiting', 'Rejected by expanse'])
             ->where('is_active', 1)
-            ->get()
-            ->map(function ($item) {
-                $item->can_approve = true;
-                return $item;
-            });
+            ->select('pengajuan_fee_sampling.*');
 
-        return Datatables::of($data)->make(true);
+        return Datatables::of($data)
+            ->addColumn('can_approve', function () {
+                return true;
+            })
+            ->filterColumn('tgl_pengajuan', function ($query, $keyword) {
+                $keyword = trim($keyword);
+                if ($keyword === '') {
+                    return;
+                }
+                $date = strlen($keyword) >= 10 ? substr($keyword, 0, 10) : $keyword;
+                $query->where(function ($q) use ($keyword, $date) {
+                    $q->whereDate('tgl_pengajuan', $date)
+                        ->orWhere('tgl_pengajuan', 'like', "%{$keyword}%");
+                });
+            })
+            ->filterColumn('batch_id', function ($query, $keyword) {
+                $query->where('batch_id', 'like', "%{$keyword}%");
+            })
+            ->filterColumn('created_by', function ($query, $keyword) {
+                $query->whereRaw('LOWER(created_by) LIKE ?', [strtolower("%{$keyword}%")]);
+            })
+            ->filterColumn('total_fee_request', function ($query, $keyword) {
+                $query->whereRaw('CAST(total_fee_request AS CHAR) LIKE ?', ["%{$keyword}%"]);
+            })
+            ->filterColumn('total_fee_approve', function ($query, $keyword) {
+                $query->whereRaw('CAST(total_fee_approve AS CHAR) LIKE ?', ["%{$keyword}%"]);
+            })
+            ->filterColumn('status_payment', function ($query, $keyword) {
+                $query->whereRaw('LOWER(status_payment) LIKE ?', [strtolower("%{$keyword}%")]);
+            })
+            ->make(true);
     }
 
     public function indexDetail(Request $request)
