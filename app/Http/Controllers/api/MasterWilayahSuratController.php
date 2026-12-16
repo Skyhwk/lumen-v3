@@ -60,8 +60,8 @@ class MasterWilayahSuratController extends Controller
         }
 
         $samplingIds = collect($request->id_master_wilayah_sampling ?? [])
-            ->filter(fn ($id) => $id !== null && $id !== '')
-            ->map(fn ($id) => (int) $id)
+            ->filter(fn($id) => $id !== null && $id !== '')
+            ->map(fn($id) => (int) $id)
             ->unique()
             ->values()
             ->all();
@@ -89,11 +89,14 @@ class MasterWilayahSuratController extends Controller
             ], 404);
         }
 
-        DB::transaction(function () use ($request, $wilayahPelanggan, $samplingIds, $timestamp) {
+        $cleanTujuanSurat = trim((string) $request->tujuan_surat);
+
+        DB::transaction(function () use ($request, $wilayahPelanggan, $samplingIds, $timestamp, $cleanTujuanSurat) {
             if ($request->id) {
                 $record = MasterWilayahSurat::find($request->id);
 
                 $record->wilayah_pelanggan = $wilayahPelanggan;
+                $record->tujuan_surat = $cleanTujuanSurat;
                 $record->id_cabang = $request->id_cabang ?: null;
                 $record->updated_by = $this->karyawan;
                 $record->updated_at = $timestamp;
@@ -103,6 +106,7 @@ class MasterWilayahSuratController extends Controller
             } else {
                 $record = MasterWilayahSurat::create([
                     'wilayah_pelanggan' => $wilayahPelanggan,
+                    'tujuan_surat' => $cleanTujuanSurat,
                     'id_cabang' => $request->id_cabang ?: null,
                     'is_active' => true,
                     'created_by' => $this->karyawan,
