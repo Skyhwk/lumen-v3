@@ -92,11 +92,18 @@ class InvoiceController extends Controller
                 );
             })
             ->filterColumn('no_invoice', function ($query, $keyword) {
-                // Cari di nomor INV atau PRO (satu kolom tampilan, sama seperti Generate Invoice).
+                // Cari nomor yang sedang tampil: PRO hanya jika is_proforma_invoice = 1.
                 $likeValue = '%' . strtolower($keyword) . '%';
                 $query->where(function ($inner) use ($likeValue) {
-                    $inner->whereRaw('LOWER(summary_invoice.no_invoice) LIKE ?', [$likeValue])
-                        ->orWhereRaw('LOWER(summary_invoice.no_proforma_invoice) LIKE ?', [$likeValue]);
+                    $inner->where(function ($final) use ($likeValue) {
+                        $final->where(function ($flag) {
+                            $flag->whereNull('summary_invoice.is_proforma_invoice')
+                                ->orWhere('summary_invoice.is_proforma_invoice', '!=', 1);
+                        })->whereRaw('LOWER(summary_invoice.no_invoice) LIKE ?', [$likeValue]);
+                    })->orWhere(function ($proforma) use ($likeValue) {
+                        $proforma->where('summary_invoice.is_proforma_invoice', 1)
+                            ->whereRaw('LOWER(summary_invoice.no_proforma_invoice) LIKE ?', [$likeValue]);
+                    });
                 });
             })
             ->filterColumn(
