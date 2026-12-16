@@ -811,7 +811,11 @@ class SamplerTrackingService
                         $sessionDate
                     );
                 });
-            })->sortBy('id')->sortBy('event_at')->unique('event_type');
+            })->sortBy('id')->sortBy('event_at')->unique(function ($event) {
+                return $event->event_type === SamplerTrackingCheckpoint::EVENT_TYPE
+                    ? 'checkpoint:' . (string) ($event->checkpoint_key ?: $event->event_at)
+                    : $event->event_type;
+            });
 
             foreach ($events as $event) {
                 $existing = $member->events()->where('event_type', $event->event_type)->first();
@@ -1828,20 +1832,22 @@ class SamplerTrackingService
         }
 
         // Consolidate first so shorter orders at the same stop are not dropped during multi-day work.
-        return $this->attachSessionActivityOpenFlags(
-            $this->attachSessionStartSampling($this->attachSessionPicContacts(
-                $this->consolidateActivities($this->applyRouteOverrides($sessions, $date, $samplerId, $samplerName))
-                    ->filter(function ($session) use ($date, $samplerId, $samplerName) {
-                        if ($session->tanggal_sampling === $date) return true;
-                        return $session->activeMembers->contains(function ($member) use ($session, $date, $samplerId, $samplerName) {
-                            $own = $samplerId ? (string) $member->sampler_id === (string) $samplerId : $member->sampler_name === $samplerName;
-                            return $own && !SamplerTrackingActivity::hasEvent($member, 'return')
-                                && Carbon::parse($session->tanggal_sampling)->addDays(max(0, SamplerTrackingActivity::duration($member) - 1))->toDateString() >= $date;
-                        });
-                    })->values()
-            )),
-            $samplerId,
-            $samplerName
+        return SamplerTrackingCheckpoint::attachToSessions(
+            $this->attachSessionActivityOpenFlags(
+                $this->attachSessionStartSampling($this->attachSessionPicContacts(
+                    $this->consolidateActivities($this->applyRouteOverrides($sessions, $date, $samplerId, $samplerName))
+                        ->filter(function ($session) use ($date, $samplerId, $samplerName) {
+                            if ($session->tanggal_sampling === $date) return true;
+                            return $session->activeMembers->contains(function ($member) use ($session, $date, $samplerId, $samplerName) {
+                                $own = $samplerId ? (string) $member->sampler_id === (string) $samplerId : $member->sampler_name === $samplerName;
+                                return $own && !SamplerTrackingActivity::hasEvent($member, 'return')
+                                    && Carbon::parse($session->tanggal_sampling)->addDays(max(0, SamplerTrackingActivity::duration($member) - 1))->toDateString() >= $date;
+                            });
+                        })->values()
+                )),
+                $samplerId,
+                $samplerName
+            )
         );
     }
 
@@ -2196,6 +2202,12 @@ public function buildTrackingRows($sessions)
                 $row['jam_selesai'],
                 $row['duration_values']->max()
             ),
+            'checkpoints' => SamplerTrackingCheckpoint::forTrackingRow([
+                'tanggal_sampling' => $row['date'],
+                'members' => $row['members']->unique('id')->values(),
+                'events' => $row['events']->values(),
+                'durasi' => $row['duration_values']->max(),
+            ]),
         ];
     })->filter(function ($row) {
         if (strtolower(trim($row['nama_perusahaan'] ?? '')) === 'cuti') {
@@ -3353,6 +3365,9 @@ public function buildTrackingRows($sessions)
             }
 
             $eventType = $payload['event_type'];
+            if ($eventType === SamplerTrackingCheckpoint::EVENT_TYPE) {
+                return $this->storeCheckpointEvent($member, $session, $payload);
+            }
             if ($eventType === 'meet_pic') {
                 return collect([$this->storeMeetPicEvent($member, $session, $payload)]);
             }
@@ -3498,6 +3513,135 @@ public function buildTrackingRows($sessions)
         $this->notifyTeamLockAfterFanout($source, $lockedTeammates);
 
         return $events;
+    }
+
+    protected function storeCheckpointEvent(SamplerTrackingMember $member, SamplerTrackingSession $session, array $payload)
+    {
+        $member->setRelation('events', SamplerTrackingEvent::where('sampler_tracking_member_id', $member->id)->get());
+        $duration = SamplerTrackingActivity::duration($member);
+        if (!SamplerTrackingCheckpoint::requiresCheckpoint($duration)) {
+            throw ValidationException::withMessages([
+                'event_type' => ['Checkpoint hanya untuk pekerjaan 24 jam atau lebih.'],
+            ]);
+        }
+        if (!SamplerTrackingActivity::hasEvent($member, 'checkin')) {
+            throw ValidationException::withMessages([
+                'event_type' => ['Check in dulu sebelum isi checkpoint.'],
+            ]);
+        }
+        if (SamplerTrackingActivity::hasEvent($member, 'checkout')) {
+            throw ValidationException::withMessages([
+                'event_type' => ['Checkpoint tidak bisa diisi setelah check out.'],
+            ]);
+        }
+
+        $checkpointKey = trim((string) ($payload['checkpoint_key'] ?? ''));
+        $slot = SamplerTrackingCheckpoint::slotByKey($session->tanggal_sampling, $duration, $checkpointKey);
+        if (!$slot) {
+            throw ValidationException::withMessages([
+                'checkpoint_key' => ['Slot checkpoint tidak valid untuk pekerjaan ini.'],
+            ]);
+        }
+
+        $photos = $this->storePhotos($payload['photos'] ?? null);
+        if (count($photos) === 0 && !empty($payload['photo'])) {
+            $singlePhoto = $this->storePhoto($payload['photo']);
+            if ($singlePhoto) {
+                $photos[] = $singlePhoto;
+            }
+        }
+        if (count($photos) === 0) {
+            throw ValidationException::withMessages([
+                'photo' => ['Selfie checkpoint wajib diambil.'],
+            ]);
+        }
+
+        $eventAt = $payload['event_at'] ?? $this->now();
+        $status = SamplerTrackingCheckpoint::statusForSlot($slot, null, $eventAt);
+        if (empty($status['can_submit']) || empty($status['is_open'])) {
+            throw ValidationException::withMessages([
+                'event_type' => ['Checkpoint ini sudah lewat waktunya. Slot dibiarkan kosong.'],
+            ]);
+        }
+
+        $existing = SamplerTrackingCheckpoint::firstEventForSlot($member->events, $checkpointKey);
+        if ($existing) {
+            return collect([$existing]);
+        }
+
+        $activities = $this->eventActivities($member);
+        $activity = $activities->first(function ($item) use ($member) {
+            return in_array((int) $member->sampler_tracking_session_id, array_map('intval', $item->activity_session_ids ?? [$item->id]), true);
+        });
+        $members = SamplerTrackingMember::whereIn('sampler_tracking_session_id', $activity->activity_session_ids ?? [$member->sampler_tracking_session_id])
+            ->where('is_active', true)
+            ->get()
+            ->filter(function ($target) use ($checkpointKey) {
+                $logicalDuration = SamplerTrackingActivity::duration($target);
+                if (!SamplerTrackingCheckpoint::requiresCheckpoint($logicalDuration)) {
+                    return false;
+                }
+                $events = SamplerTrackingEvent::where('sampler_tracking_member_id', $target->id)->get();
+                if ($events->contains('event_type', 'checkout')) {
+                    return false;
+                }
+                return !SamplerTrackingCheckpoint::firstEventForSlot($events, $checkpointKey);
+            })
+            ->values();
+
+        $photo = $photos[0] ?? null;
+        $latitude = $this->normalizeCoordinate($payload['latitude'] ?? $payload['lat'] ?? null);
+        $longitude = $this->normalizeCoordinate($payload['longitude'] ?? $payload['longi'] ?? $payload['long'] ?? null);
+        $movementGroup = $member->current_movement_group ?: $this->makeMovementGroupCode($member->session);
+        $eventModel = new SamplerTrackingEvent();
+        $events = [];
+
+        foreach ($members as $targetMember) {
+            $events[] = SamplerTrackingEvent::create($this->onlyExistingColumns($eventModel->getTable(), [
+                'sampler_tracking_session_id' => $targetMember->sampler_tracking_session_id,
+                'sampler_tracking_member_id' => $targetMember->id,
+                'triggered_by_member_id' => $member->id,
+                'event_type' => SamplerTrackingCheckpoint::EVENT_TYPE,
+                'checkpoint_key' => $checkpointKey,
+                'checkpoint_scheduled_at' => $slot['scheduled_at'],
+                'movement_group' => $movementGroup,
+                'latitude' => $latitude,
+                'longitude' => $longitude,
+                'photo' => $photo,
+                'photos' => count($photos) > 0 ? json_encode($photos) : null,
+                'note' => $payload['note'] ?? $slot['label'],
+                'is_auto' => $targetMember->id !== $member->id,
+                'sequence_no' => $this->nextSequence($targetMember->id),
+                'event_at' => $eventAt,
+            ]));
+        }
+
+        foreach (collect($events)->groupBy('sampler_tracking_session_id') as $sessionId => $sessionEvents) {
+            SamplerTrackingHistory::append((int) $sessionId, 'activity_recorded', [
+                'event_type' => SamplerTrackingCheckpoint::EVENT_TYPE,
+                'checkpoint_key' => $checkpointKey,
+                'event_at' => (string) ($sessionEvents->first()->event_at ?? $this->now()),
+                'triggered_by' => [
+                    'member_id' => (int) $member->id,
+                    'sampler_id' => $member->sampler_id,
+                    'name' => $member->sampler_name,
+                    'effective_duration' => $member->effective_duration,
+                ],
+                'state' => SamplerTrackingHistory::snapshot(SamplerTrackingSession::findOrFail($sessionId)),
+                'affected' => $sessionEvents->map(function ($event) {
+                    $target = SamplerTrackingMember::find($event->sampler_tracking_member_id);
+                    return [
+                        'event_id' => (int) $event->id,
+                        'member_id' => (int) $event->sampler_tracking_member_id,
+                        'sampler_id' => $target ? $target->sampler_id : null,
+                        'name' => $target ? $target->sampler_name : null,
+                        'automatic' => (bool) $event->is_auto,
+                    ];
+                })->values()->all(),
+            ]);
+        }
+
+        return collect($events);
     }
 
     protected function storeMeetPicEvent(SamplerTrackingMember $member, SamplerTrackingSession $session, array $payload)
@@ -4313,8 +4457,12 @@ public function buildTrackingRows($sessions)
         $eventAt = null,
         $sessionDate = null
     ): bool {
-        if (!$this->eventMatchesSessionDate($eventAt, $sessionDate)) {
+        if ($eventType !== SamplerTrackingCheckpoint::EVENT_TYPE && !$this->eventMatchesSessionDate($eventAt, $sessionDate)) {
             return false;
+        }
+
+        if ($eventType === SamplerTrackingCheckpoint::EVENT_TYPE) {
+            return true;
         }
 
         if (in_array($eventType, ['departure', 'checkin'], true)) {
