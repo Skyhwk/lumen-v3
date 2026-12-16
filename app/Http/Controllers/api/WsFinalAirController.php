@@ -9,6 +9,7 @@ use App\Models\Gravimetri;
 use App\Models\Colorimetri;
 use App\Models\MasterRegulasi;
 use App\Models\WsValueAir;
+use App\Models\HasilAnalisaAir;
 use App\Models\Subkontrak;
 use App\Models\HistoryWsValueAir;
 use App\Models\HistoryAppReject;
@@ -19,9 +20,13 @@ use App\Http\Controllers\Controller;
 use App\Services\WsFinalAirParameterService;
 use App\Services\WsFinalResultEditLogService;
 use App\Models\DataLimbah;
+use App\Models\DataLapanganAir;
+use App\Models\MasterBakumutu;
+use App\Models\MasterKaryawan;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
@@ -83,10 +88,7 @@ class WsFinalAirController extends Controller
 	 */
 	private function collectAirRows(Request $request)
 	{
-		$data = OrderDetail::with(
-			'wsValueAir',
-			'dataLapanganAir'
-		)
+		$data = OrderDetail::with('dataLapanganAir')
 		->where('is_active', $request->is_active)
 		->where('kategori_2', '1-Air')
 		->where('status', 0)
@@ -117,31 +119,13 @@ class WsFinalAirController extends Controller
 			});
 		}
 
-		$noSampel = $data->pluck('no_sampel')->toArray();
-		$models = [
-			Colorimetri::class,
-			Gravimetri::class,
-			Titrimetri::class,
-			Subkontrak::class,
-		];
-
-		$subQuery = collect($models)
-			->flatMap(function ($model) use ($noSampel) {
-				$instance = new $model;
-				if (\Illuminate\Support\Facades\Schema::hasColumn($instance->getTable(), 'is_approved')) {
-					return $model::where('is_active', true)->where('is_approved', true)->whereIn('no_sampel', $noSampel)->get(['no_sampel', 'parameter']);
-				} elseif (\Illuminate\Support\Facades\Schema::hasColumn($instance->getTable(), 'is_approve')) {
-					return $model::where('is_active', true)->where('is_approve', true)->whereIn('no_sampel', $noSampel)->get(['no_sampel', 'parameter']);
-				}
-				return $model::where('is_active', true)->whereIn('no_sampel', $noSampel)->get(['no_sampel', 'parameter']);
-			})
-			->groupBy('no_sampel')
-			->map(fn ($items) => $items->pluck('parameter')->filter()->values()->all());
+		$noSampel = $data->pluck('no_sampel')->unique()->values()->all();
+		$labParamsBySampel = $this->mapApprovedLabParametersBySample($noSampel);
 
 		$lengkap = [];
-		$data->each(function ($item) use ($subQuery, &$lengkap) {
+		$data->each(function ($item) use ($labParamsBySampel, &$lengkap) {
 			$paramAll = WsFinalAirParameterService::parseOrderParameters($item->parameter);
-			$labParams = $subQuery->get($item->no_sampel, []);
+			$labParams = $labParamsBySampel->get($item->no_sampel, []);
 			$parametersDiUji = WsFinalAirParameterService::buildParametersDiUji($labParams, $item);
 			$summary = WsFinalAirParameterService::summarize($paramAll, $parametersDiUji);
 
@@ -189,69 +173,45 @@ class WsFinalAirController extends Controller
 
 	public function detail(Request $request)
 	{
-		$data = WsValueAir::with([
-			'dataLapanganAir',
-			'subkontrak.createdByKaryawan',
-			'titrimetri.createdByKaryawan',
-			'gravimetri.createdByKaryawan',
-			'colorimetri.createdByKaryawan',
-			'colorimetri.baku_mutu' => function ($q) use ($request) {
-				$q->where('id_regulasi', $request->regulasi);
-			},
-			'gravimetri.baku_mutu' => function ($q) use ($request) {
-				$q->where('id_regulasi', $request->regulasi);
-			},
-			'titrimetri.baku_mutu' => function ($q) use ($request) {
-				$q->where('id_regulasi', $request->regulasi);
-			},
-			'subkontrak.baku_mutu' => function ($q) use ($request) {
-				$q->where('id_regulasi', $request->regulasi);
-			}
-		])
-			->where('no_sampel', $request->no_sampel)
-			->where('status', 0)
-			->where(function ($query) {
-				$query->whereHas('colorimetri', function ($q) {
-					$q->where('is_approved', 1)->where('colorimetri.is_total', 0);
-				})
-					->orWhereHas('gravimetri', function ($q) {
-						$q->where('is_approved', 1)->where('gravimetri.is_total', 0);
-					})
-					->orWhereHas('titrimetri', function ($q) {
-						$q->where('is_approved', 1)->where('titrimetri.is_total', 0);
-					})
-					->orWhereHas('subkontrak', function ($q) {
-						$q->where('is_approve', 1)->where('subkontrak.is_total', 0);
-					});
-			});
+		$noSampel = $request->no_sampel;
+		$regulasiId = $request->regulasi;
+
+		// Subkontrak sementara tidak ditampilkan — hanya hasil_analisa_air (lab).
+		$data = $this->buildWsFinalRowsFromHasilAnalisa($noSampel, $regulasiId);
 
 		return Datatables::of($data)
 			->editColumn('hasil_json', function ($item) {
-				$hasil = json_decode($item->hasil_json ?? '{}', true);
-				return $hasil ?? [];
-			})->addColumn('hasil_uji', function ($item) {
-				$hasilUji = $item->hasil;
+				if (isset($item->hasil_json)) {
+					$hasil = json_decode($item->hasil_json ?? '{}', true);
 
-				// ambil parameter dari relasi yang ada
-				$parameter = null;
-
-				if ($item->colorimetri) {
-					$parameter = $item->colorimetri->parameter;
-				} elseif ($item->gravimetri) {
-					$parameter = $item->gravimetri->parameter;
-				} elseif ($item->titrimetri) {
-					$parameter = $item->titrimetri->parameter;
-				} elseif ($item->subkontrak) {
-					$parameter = $item->subkontrak->parameter;
+					return $hasil ?? [];
 				}
 
-				// cek mdl berdasarkan parameter
+				$raw = $item->hasil_analisa ?? $item->hasil ?? '';
+				if (is_string($raw) && $raw !== '' && $raw[0] === '[') {
+					$decoded = json_decode($raw, true);
+
+					return is_array($decoded) ? $decoded : [];
+				}
+
+				return [];
+			})
+			->addColumn('hasil_uji', function ($item) {
+				$hasilUji = $item->faktor_koreksi ?: ($item->hasil_analisa ?? $item->hasil);
+
+				$parameter = null;
+				if (!empty($item->nama_parameter)) {
+					$parameter = $item->nama_parameter;
+				} elseif (!empty($item->parameter)) {
+					$parameter = $item->parameter;
+				}
+
 				$mdl = Mdl::where('parameter_nama', $parameter)->where('category_id', 1)->where('is_active', 1)->first();
 
 				if (
 					$mdl &&
 					is_numeric($hasilUji) &&
-					(float)$hasilUji < (float)$mdl->value
+					(float) $hasilUji < (float) $mdl->value
 				) {
 					return '<' . $mdl->value;
 				}
@@ -263,6 +223,40 @@ class WsFinalAirController extends Controller
 
 	public function rejectAnalys(Request $request)
 	{
+		if ($request->type === 'hasil_analisa_air') {
+			DB::beginTransaction();
+			try {
+				$data = HasilAnalisaAir::find($request->id);
+
+				if (!$data) {
+					return response()->json(['message' => 'Data tidak ditemukan', 'success' => false], 404);
+				}
+
+				$data->is_active = false;
+				if (Schema::hasColumn('hasil_analisa_air', 'notes_reject')) {
+					$data->notes_reject = $request->note;
+				}
+				if (Schema::hasColumn('hasil_analisa_air', 'rejected_by')) {
+					$data->rejected_by = $this->karyawan;
+				}
+				if (Schema::hasColumn('hasil_analisa_air', 'rejected_at')) {
+					$data->rejected_at = Carbon::now()->format('Y-m-d H:i:s');
+				}
+				$data->save();
+
+				DB::commit();
+
+				return response()->json([
+					'message' => 'Berhasil, Silahkan Cek di Analys!',
+					'success' => true,
+					'status' => 200,
+				], 200);
+			} catch (\Exception $ex) {
+				DB::rollBack();
+				throw $ex;
+			}
+		}
+
 		if ($request->type == 'titrimetri') {
 			try {
 				$data = Titrimetri::where('id', $request->id)->update([
@@ -315,24 +309,11 @@ class WsFinalAirController extends Controller
 				dd($ex);
 			}
 		} else if ($request->type == 'subkontrak') {
-			// dd('subkontrak');
-			try {
-				$data = Subkontrak::where('id', $request->id)->update([
-					'is_approve' => 0,
-					'notes_reject' => $request->note,
-					'is_active' => 0,
-					'deleted_by' => $this->karyawan,
-					'deleted_at' => Carbon::now()->format('Y-m-d H:i:s')
-				]);
-
-				if ($data) {
-					return response()->json(['message' => 'Berhasil, Silahkan Cek di Analys!', 'success' => true, 'status' => 200]);
-				} else {
-					return response()->json(['message' => 'Gagal']);
-				}
-			} catch (\Exception $ex) {
-				dd($ex);
-			}
+			return response()->json([
+				'message' => 'Subkontrak sementara tidak didukung di WS Final Air',
+				'success' => false,
+				'status' => 400,
+			], 400);
 		}
 	}
 
@@ -344,6 +325,42 @@ class WsFinalAirController extends Controller
 			: $request->header('token');
 		DB::beginTransaction();
 		try {
+			$hasilAnalisa = HasilAnalisaAir::find($request->id);
+
+			if ($hasilAnalisa) {
+				if ($hasilAnalisa->approved_tc_at) {
+					$hasilAnalisa->approved_tc_at = null;
+					$hasilAnalisa->approved_tc_by = null;
+					$hasilAnalisa->updated_by = $karyawan;
+					$hasilAnalisa->updated_at = Carbon::now()->format('Y-m-d H:i:s');
+					$hasilAnalisa->save();
+					DB::commit();
+
+					dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
+
+					return response()->json([
+						'message' => 'Data has ben Rejected',
+						'success' => true,
+						'status' => 201,
+					], 201);
+				}
+
+				$hasilAnalisa->approved_tc_at = Carbon::now()->format('Y-m-d H:i:s');
+				$hasilAnalisa->approved_tc_by = $karyawan;
+				$hasilAnalisa->updated_by = $karyawan;
+				$hasilAnalisa->updated_at = Carbon::now()->format('Y-m-d H:i:s');
+				$hasilAnalisa->save();
+				DB::commit();
+
+				dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
+
+				return response()->json([
+					'message' => 'Data has ben Approved',
+					'success' => true,
+					'status' => 200,
+				], 200);
+			}
+
 			if ($request->template_stp == 4) {
 				if ($request->id) {
 					$data = Titrimetri::where('parameter', $request->parameter)->where('lhps', 1)->where('no_sampel', $request->no_sampel)->where('is_active', 1)->first();
@@ -451,42 +468,14 @@ class WsFinalAirController extends Controller
 						'status' => 401
 					], 401);
 				}
-			} else {				
-				if ($request->id) {
-					$data = Subkontrak::where('parameter', $request->parameter)->where('lhps', 1)->where('is_active', 1)->where('no_sampel', $request->no_sampel)->first();
-					if ($data != null) {
-						$cek = Subkontrak::where('id', $data->id)->first();
-						$cek->lhps = 0;
-						$cek->save();
-						DB::commit();
+			} else {
+				DB::rollBack();
 
-						dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
-
-						return response()->json([
-							'message' => 'Data has ben Rejected',
-							'status' => 201,
-							'success' => true
-						], 201);
-					} else {
-						$dat = Subkontrak::where('id', $request->id)->where('is_active', 1)->first();
-						$dat->lhps = 1;
-						$dat->save();
-						DB::commit();
-
-						dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
-
-						return response()->json([
-							'message' => 'Data has ben Approved',
-							'status' => 200,
-							'success' => true
-						], 200);
-					}
-				} else {
-					return response()->json([
-						'message' => 'Gagal Approve',
-						'success' => false
-					], 401);
-				}
+				return response()->json([
+					'message' => 'Gagal Approve — pastikan id baris hasil_analisa_air valid',
+					'success' => false,
+					'status' => 401,
+				], 401);
 			}
 		} catch (\Throwable $th) {
 			DB::rollBack();
@@ -705,20 +694,19 @@ class WsFinalAirController extends Controller
 			switch ($type_koreksi) {
 				//AIR
 				case 'titrimetri':
-					$air = WsValueAir::where('no_sampel', $request->no_sampel)->where('id', $request->id)->where('is_active', 1)->first();
-					return $this->handleTitrimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $air);
+					$hasilRow = $this->findHasilAnalisaById($id);
+					return $this->handleTitrimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $hasilRow);
 				case 'gravimetri':
-					// Proses untuk gravimetri
-					$air = WsValueAir::where('no_sampel', $request->no_sampel)->where('id', $request->id)->where('is_active', 1)->first();
-					return $this->handleGravimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $air);
+					$hasilRow = $this->findHasilAnalisaById($id);
+					return $this->handleGravimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $hasilRow);
 				case 'colorimetri':
-					// Proses untuk colorimetri
-					$air = WsValueAir::where('no_sampel', $request->no_sampel)->where('id', $request->id)->where('is_active', 1)->first();
-					return $this->handleColorimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $air);
+					$hasilRow = $this->findHasilAnalisaById($id);
+					return $this->handleColorimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $hasilRow);
 				case 'subkontrak':
-					// Proses untuk subkontrak
-					$air = WsValueAir::where('no_sampel', $request->no_sampel)->where('id_subkontrak', $request->id)->where('is_active', 1)->first();
-					return $this->handleSubkontrak($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $air);
+					return response()->json([
+						'message' => 'Subkontrak sementara tidak didukung di WS Final Air',
+						'success' => false,
+					], 400);
 
 				default:
 					return response()->json(['message' => 'Type koreksi tidak valid.'], 400);
@@ -728,187 +716,52 @@ class WsFinalAirController extends Controller
 		}
 	}
 
-	private function handleTitrimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $air)
+	private function handleTitrimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $hasilRow)
 	{
+		return $this->applyKoreksiToHasilAnalisa($request, $faktor_koreksi, $no_sampel, $parameter, $hasilRow);
+	}
+
+	private function handleGravimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $hasilRow)
+	{
+		return $this->applyKoreksiToHasilAnalisa($request, $faktor_koreksi, $no_sampel, $parameter, $hasilRow);
+	}
+
+	private function handleColorimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $hasilRow)
+	{
+		return $this->applyKoreksiToHasilAnalisa($request, $faktor_koreksi, $no_sampel, $parameter, $hasilRow);
+	}
+
+	private function applyKoreksiToHasilAnalisa($request, $faktor_koreksi, $no_sampel, $parameter, $hasilRow)
+	{
+		DB::beginTransaction();
 		try {
-			DB::beginTransaction();
-			$po = OrderDetail::where('no_sampel', $no_sampel)
-				->where('is_active', 1)
-				->where('parameter', 'like', '%' . $parameter . '%')
-				->first();
-			if ($po) {
-				$titri = Titrimetri::where('no_sampel', $no_sampel)
-					->where('parameter', $parameter)
-					->where('is_active', 1)
-					->first();
-
-				if ($titri != null) {
-					$valuews = WsValueAir::where('no_sampel', $no_sampel)
-						->where('id_titrimetri', $titri->id)
-						->where('is_active', 1)
-						->first();
-
-					if ($titri->tipe_koreksi == null) {
-						$nomor = 1;
-					} else {
-						if ($titri->tipe_koreksi < 5) {
-							$nomor = $titri->tipe_koreksi + 1;
-						} else {
-							return response()->json(['message' => 'Koreksi tidak bisa dilakukan lagi.'], 400);
-						}
-					}
-					$titri->tipe_koreksi = $nomor;
-					$titri->save();
-
-					$hasil = $request->hasil_koreksi;
-					if (!str_contains((string) $hasil, '<')) {
-						$hasil = number_format((float) $hasil, 4, '.', '');
-					}
-					// dd($faktor_koreksi, $air);
-
-					if ($valuews) {
-						$valuews->faktor_koreksi = $hasil;
-						$valuews->input_koreksi = $faktor_koreksi;
-						$valuews->save();
-					} else {
-						return response()->json(['message' => 'Data Valuews tidak ditemukan.'], 404);
-					}
-
-					DB::commit();
-					return response()->json(['message' => 'Data berhasil diupdate.', 'status' => 200, "success" => true], 200);
-				}
-			} else {
-				return response()->json(['message' => 'Data tidak ditemukan di kategori AIR.'], 404);
+			if (!$hasilRow) {
+				$hasilRow = $this->findHasilAnalisaById($request->id);
 			}
-		} catch (\Exception $ex) {
+			if (!$hasilRow) {
+				$hasilRow = $this->findActiveHasilAnalisaByParameter($no_sampel, $parameter);
+			}
+			if (!$hasilRow) {
+				return response()->json(['message' => 'Data hasil analisa tidak ditemukan.'], 404);
+			}
+
+			if (!$this->canIncrementKoreksiKe($hasilRow)) {
+				return response()->json(['message' => 'Koreksi tidak bisa dilakukan lagi.'], 400);
+			}
+
+			$hasil = $request->hasil_koreksi;
+			if (!str_contains((string) $hasil, '<')) {
+				$hasil = number_format((float) $hasil, 4, '.', '');
+			}
+
+			$this->persistHasilAnalisaKoreksi($hasilRow, $hasil, $faktor_koreksi, true);
+
+			DB::commit();
+
+			return response()->json(['message' => 'Data berhasil diupdate.', 'status' => 200, 'success' => true], 200);
+		} catch (\Exception $e) {
 			DB::rollBack();
-			return response()->json(['message' => 'Terjadi kesalahan: ' . $ex->getMessage()], 500);
-		}
-	}
 
-	private function handleGravimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $air)
-	{
-		DB::beginTransaction();
-		try {
-			$po = OrderDetail::where('no_sampel', $no_sampel)
-				->where('is_active', 1)
-				->where('parameter', 'like', '%' . $parameter . '%')
-				->first();
-			if ($po) {
-				$gravi = Gravimetri::where('no_sampel', $request->no_sampel)
-					->where('parameter', $request->parameter)
-					->where('is_active', 1)
-					->first();
-
-				if ($gravi != null) {
-					$valuews = WsValueAir::where('no_sampel', $request->no_sampel)
-						->where('id_gravimetri', $gravi->id)
-						->where('is_active', 1)
-						->first();
-
-					if ($gravi->tipe_koreksi == null) {
-						$nomor = 1;
-					} else {
-						if ($gravi->tipe_koreksi < 5) {
-							$nomor = $gravi->tipe_koreksi + 1;
-						} else {
-							return response()->json(['message' => 'Koreksi tidak bisa dilakukan lagi.', 'status' => 400, "success" => false], 400);
-						}
-					}
-
-					$gravi->tipe_koreksi = $nomor;
-					$gravi->save();
-					$hasil = $request->hasil_koreksi;
-					if (!str_contains((string) $hasil, '<')) {
-						$hasil = number_format((float) $hasil, 4, '.', '');
-					}
-
-					if ($valuews) {
-						$valuews->faktor_koreksi = $hasil;
-						$valuews->input_koreksi = $faktor_koreksi;
-						$valuews->save();
-					} else {
-						return response()->json(['message' => 'Data Valuews tidak ditemukan.'], 404);
-					}
-
-					DB::commit();
-					return response()->json(['message' => 'Data berhasil diupdate.', 'status' => 200, "success" => true], 200);
-				} else {
-					return response()->json(['message' => 'Data Gravimetri tidak ditemukan.'], 404);
-				}
-			} else {
-				return response()->json(['message' => 'Data tidak ditemukan di kategori AIR.'], 404);
-			}
-		} catch (\Exception $e) {
-			DB::rollback(); // Rollback transaksi jika ada kesalahan
-			return response()->json(['message' => 'Terjadi kesalahan: ' . $e->getMessage()], 500);
-		}
-	}
-
-	private function handleColorimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $air)
-	{
-		DB::beginTransaction();
-		try {
-			// dd($faktor_koreksi, $air);
-
-
-			$po = OrderDetail::where('no_sampel', $no_sampel)
-				->where('is_active', 1)
-				->where('parameter', 'like', '%' . $parameter . '%')
-				->first();
-			if ($po) {
-
-				// Ambil seluruh data dari model Colorimetri
-				$colori = Colorimetri::where('no_sampel', $request->no_sampel)
-					->where('parameter', $request->parameter)
-					->where('is_active', 1)
-					->first();
-
-				if ($colori != null) {
-					$valuews = WsValueAir::where('no_sampel', $request->no_sampel)
-						->where('id_colorimetri', $colori->id)
-						->where('is_active', 1)
-						->first();
-
-					if ($colori->tipe_koreksi == null) {
-						$nomor = 1;
-					} else {
-						if ($colori->tipe_koreksi < 5) {
-							$nomor = $colori->tipe_koreksi + 1;
-						} else {
-							return response()->json(['message' => 'Koreksi tidak bisa dilakukan lagi.'], 400);
-						}
-					}
-
-					$colori->tipe_koreksi = $nomor;
-					// dd($colori->tipe_koreksi)
-					$colori->save();
-
-
-					$hasil = $request->hasil_koreksi;
-					// dd($hasil);
-					if (!str_contains((string) $hasil, '<')) {
-						$hasil = number_format((float) $hasil, 4, '.', '');
-					}
-
-					if ($valuews) {
-						$valuews->faktor_koreksi = $hasil;
-						$valuews->input_koreksi = $faktor_koreksi;
-						$valuews->save();
-					} else {
-						return response()->json(['message' => 'Data Valuews tidak ditemukan.'], 404);
-					}
-
-					DB::commit();
-					return response()->json(['message' => 'Data berhasil diupdate.', 'status' => 200, "success" => true], 200);
-				} else {
-					return response()->json(['message' => 'Data Colorimetri tidak ditemukan.'], 404);
-				}
-			} else {
-				return response()->json(['message' => 'Data tidak ditemukan di kategori AIR.'], 404);
-			}
-		} catch (\Exception $e) {
-			DB::rollback();
 			return response()->json(['message' => 'Terjadi kesalahan: ' . $e->getMessage()], 500);
 		}
 	}
@@ -1004,46 +857,11 @@ class WsFinalAirController extends Controller
 
 	public function AddSubKontrak(Request $request)
 	{
-		DB::beginTransaction();
-		try {
-			$data = new Subkontrak();
-			$data->no_sampel = $request->no_sampel;
-			$data->category_id = $request->category;
-			$data->parameter = $request->parameter;
-			$data->jenis_pengujian = $request->jenis_pengujian;
-			$data->note = $request->keterangan;
-			$data->is_active = true;
-			$data->is_approve = 1;
-			$data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
-			$data->approved_by = $this->karyawan;
-			$data->created_at = Carbon::now()->format('Y-m-d H:i:s');
-			$data->created_by = $this->karyawan;
-			$data->save();
-			// dd($data);
-			if ($request->category == 1) {
-				$ws = new WsValueAir();
-				$ws->no_sampel = $request->no_sampel;
-				$ws->id_subkontrak = $data->id;
-				$ws->hasil = $request->hasil;
-				$ws->is_active = true;
-				$ws->status = 0;
-				$ws->save();
-			}
-
-			DB::commit();
-			return response()->json([
-				'message' => 'Data Berhasil Disimpan',
-				'status' => 200,
-				'success' => true
-			], 200);
-		} catch (exception $e) {
-			DB::rollback();
-			return response()->json([
-				'message' => $e->getMessage(),
-				'status' => 500,
-				'line' => $e->getLine()
-			], 500);
-		}
+		return response()->json([
+			'message' => 'Subkontrak sementara tidak didukung di WS Final Air',
+			'status' => 400,
+			'success' => false,
+		], 400);
 	}
 
 	public function getRegulasi(Request $request)
@@ -1134,18 +952,16 @@ class WsFinalAirController extends Controller
 				], 422);
 			}
 
-			$valuews = WsValueAir::where('id', $request->id)
-				->where('no_sampel', $request->no_sampel)
-				->first();
+			$hasilRow = HasilAnalisaAir::find($request->id);
 
-			if (!$valuews) {
+			if (!$hasilRow) {
 				return response()->json([
 					'success' => false,
 					'message' => 'Data tidak ditemukan',
 				], 404);
 			}
 
-			$childParam = $valuews->resolveParameterFromChild();
+			$childParam = $hasilRow->nama_parameter;
 			if ($childParam && $request->parameter && $childParam !== $request->parameter) {
 				return response()->json([
 					'success' => false,
@@ -1155,12 +971,12 @@ class WsFinalAirController extends Controller
 
 			$hasilLama = $request->hasil_lama;
 			if ($hasilLama === null || $hasilLama === '') {
-				$hasilLama = $valuews->faktor_koreksi ?: $valuews->hasil;
+				$input = is_array($hasilRow->input_analis) ? $hasilRow->input_analis : [];
+				$hasilLama = $input['faktor_koreksi'] ?? $hasilRow->hasil_analisa;
 			}
 
 			$hasilBaru = trim($request->nilai_uji);
-			$valuews->faktor_koreksi = $hasilBaru;
-			$valuews->save();
+			$this->persistHasilAnalisaKoreksi($hasilRow, $hasilBaru, null);
 
 			WsFinalResultEditLogService::record($request, $this->karyawan, $hasilLama);
 
@@ -1178,6 +994,162 @@ class WsFinalAirController extends Controller
 				'message' => 'Terjadi kesalahan',
 			], 500);
 		}
+	}
+
+	/**
+	 * Parameter lab yang sudah punya hasil (hasil_analisa_air) per no_sampel.
+	 *
+	 * @param  string[]  $noSampel
+	 */
+	private function mapApprovedLabParametersBySample(array $noSampel)
+	{
+		if ($noSampel === []) {
+			return collect();
+		}
+
+		$hasilQuery = HasilAnalisaAir::query()
+			->whereIn('no_sampel', $noSampel)
+			->where('is_active', true)
+			->whereNotNull('approved_atasan_at');
+
+		if (Schema::hasColumn('hasil_analisa_air', 'is_total')) {
+			$hasilQuery->where(function ($q) {
+				$q->where('is_total', 0)->orWhereNull('is_total');
+			});
+		}
+
+		$hasilQuery->where(function ($q) {
+			$q->whereNull('percobaan_ke')
+				->orWhere('jenis_pengujian', 'sample')
+				->orWhere('jenis_pengujian', '');
+		});
+
+		$fromHasil = $hasilQuery
+			->get(['no_sampel', 'nama_parameter'])
+			->groupBy('no_sampel')
+			->map(fn ($items) => $items->pluck('nama_parameter')->filter()->unique()->values()->all());
+
+		return collect($noSampel)->mapWithKeys(function ($no) use ($fromHasil) {
+			return [$no => $fromHasil->get($no, [])];
+		});
+	}
+
+	private function buildWsFinalRowsFromHasilAnalisa(string $noSampel, $regulasiId)
+	{
+		$query = HasilAnalisaAir::query()
+			->where('no_sampel', $noSampel)
+			->where('is_active', true)
+			->whereNotNull('approved_atasan_at');
+
+		if (Schema::hasColumn('hasil_analisa_air', 'is_total')) {
+			$query->where(function ($q) {
+				$q->where('is_total', 0)->orWhereNull('is_total');
+			});
+		}
+
+		$query->where(function ($q) {
+			$q->whereNull('percobaan_ke')
+				->orWhere('jenis_pengujian', 'sample')
+				->orWhere('jenis_pengujian', '');
+		});
+
+		$lapangan = DataLapanganAir::where('no_sampel', $noSampel)->first();
+
+		return $query->get()->map(function (HasilAnalisaAir $hasil) use ($regulasiId, $lapangan) {
+			$input = is_array($hasil->input_analis) ? $hasil->input_analis : [];
+
+			$hasil->setAttribute('hasil', $hasil->hasil_analisa);
+			$hasil->setAttribute('status', 0);
+			$hasil->setAttribute('parameter', $hasil->nama_parameter);
+			$hasil->setAttribute('template_stp', $hasil->id_stp);
+			$hasil->setAttribute('lhps', $hasil->approved_tc_at ? 1 : 0);
+			$hasil->setAttribute('note', $input['note'] ?? $input['keterangan'] ?? null);
+
+			if (!empty($input['faktor_koreksi'])) {
+				$hasil->setAttribute('faktor_koreksi', $input['faktor_koreksi']);
+			}
+			if (!empty($input['input_koreksi'])) {
+				$hasil->setAttribute('input_koreksi', $input['input_koreksi']);
+			}
+
+			if ($regulasiId) {
+				$baku = MasterBakumutu::where('parameter', $hasil->nama_parameter)
+					->where('id_regulasi', $regulasiId)
+					->where('is_active', true)
+					->first();
+				if ($baku) {
+					$hasil->setAttribute('baku_mutu', ['baku_mutu' => $baku->baku_mutu]);
+				}
+			}
+
+			if ($hasil->created_by) {
+				$hasil->setAttribute(
+					'created_by_karyawan',
+					MasterKaryawan::where('nama_lengkap', $hasil->created_by)->first()
+				);
+			}
+
+			$hasil->setRelation('dataLapanganAir', $lapangan);
+
+			return $hasil;
+		})->values();
+	}
+
+	private function findHasilAnalisaById($id): ?HasilAnalisaAir
+	{
+		if (!$id) {
+			return null;
+		}
+
+		return HasilAnalisaAir::find($id);
+	}
+
+	private function findActiveHasilAnalisaByParameter(string $noSampel, string $parameter): ?HasilAnalisaAir
+	{
+		return HasilAnalisaAir::where('no_sampel', $noSampel)
+			->where('nama_parameter', $parameter)
+			->where('is_active', true)
+			->where(function ($q) {
+				$q->whereNull('percobaan_ke')
+					->orWhere('jenis_pengujian', 'sample')
+					->orWhere('jenis_pengujian', '');
+			})
+			->orderByDesc('id')
+			->first();
+	}
+
+	private const MAX_KOREKSI_KE = 5;
+
+	private function canIncrementKoreksiKe(HasilAnalisaAir $hasilRow): bool
+	{
+		if (!Schema::hasColumn('hasil_analisa_air', 'koreksi_ke')) {
+			return true;
+		}
+
+		return (int) ($hasilRow->koreksi_ke ?? 0) < self::MAX_KOREKSI_KE;
+	}
+
+	private function persistHasilAnalisaKoreksi(
+		HasilAnalisaAir $hasilRow,
+		string $hasilKoreksi,
+		$inputKoreksi = null,
+		bool $incrementKoreksiKe = false
+	): void {
+		$input = is_array($hasilRow->input_analis) ? $hasilRow->input_analis : [];
+		$input['faktor_koreksi'] = $hasilKoreksi;
+		if ($inputKoreksi !== null && $inputKoreksi !== '') {
+			$input['input_koreksi'] = $inputKoreksi;
+		}
+
+		$hasilRow->input_analis = $input;
+
+		if ($incrementKoreksiKe && Schema::hasColumn('hasil_analisa_air', 'koreksi_ke')) {
+			$hasilRow->koreksi_ke = (int) ($hasilRow->koreksi_ke ?? 0) + 1;
+		}
+
+		$hasilRow->updated_by = $this->karyawan;
+		$hasilRow->updated_at = Carbon::now()->format('Y-m-d H:i:s');
+		$hasilRow->save();
 	}
 
 
