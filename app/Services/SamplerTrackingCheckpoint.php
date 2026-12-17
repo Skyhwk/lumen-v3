@@ -6,7 +6,7 @@ use Carbon\Carbon;
 
 /**
  * Checkpoint malam untuk pekerjaan 1×24 jam ke atas.
- * Slot: 20:00, 01:00, 04:00 per malam. Pertim, first-win, late > 30 menit.
+ * Slot: 20:00, 23:00, 01:00, 04:00 per malam. Pertim, first-win, late > 30 menit.
  */
 class SamplerTrackingCheckpoint
 {
@@ -14,6 +14,7 @@ class SamplerTrackingCheckpoint
     public const GRACE_MINUTES = 30;
     public const SLOTS = [
         ['time' => '20:00:00', 'label' => '20.00', 'day_offset' => 0],
+        ['time' => '23:00:00', 'label' => '23.00', 'day_offset' => 0],
         ['time' => '01:00:00', 'label' => '01.00', 'day_offset' => 1],
         ['time' => '04:00:00', 'label' => '04.00', 'day_offset' => 1],
     ];
@@ -133,11 +134,12 @@ class SamplerTrackingCheckpoint
 
         if ($eventAt) {
             $late = $eventAt->gt($onTimeUntil);
+            $windowOpen = $now->gte($open) && $now->lt($close);
             return [
                 'status' => $late ? 'late' : 'on_time',
                 'status_label' => $late ? 'Terlambat' : 'Tepat waktu',
-                'can_submit' => false,
-                'is_open' => $now->gte($open) && $now->lt($close),
+                'can_submit' => $windowOpen,
+                'is_open' => $windowOpen,
             ];
         }
 
@@ -259,6 +261,12 @@ class SamplerTrackingCheckpoint
     {
         foreach ($checkpoints as $slot) {
             if (!empty($slot['is_open']) && empty($slot['event_at']) && !empty($slot['can_submit'])) {
+                return $slot;
+            }
+        }
+
+        foreach ($checkpoints as $slot) {
+            if (!empty($slot['is_open'])) {
                 return $slot;
             }
         }

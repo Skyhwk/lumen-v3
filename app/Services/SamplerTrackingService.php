@@ -1764,21 +1764,20 @@ class SamplerTrackingService
         };
 
         $dates = [$date];
-        if ($hasSamplerFilter) {
-            // Read only duration metadata for older work, not its full photo/event history.
-            $ongoing = SamplerTrackingMember::with('session')->where('is_active', true)->where($memberFilter)
-                ->whereHas('session', function ($query) use ($date) {
-                    $query->where('is_active', true)
-                        ->where(function ($q) {
-                            $q->whereNull('nama_perusahaan')
-                                ->orWhereRaw('LOWER(TRIM(nama_perusahaan)) != ?', ['cuti']);
-                        })
-                        ->whereDate('tanggal_sampling', '<', $date);
-                })->get();
-            foreach ($ongoing as $member) {
-                if (Carbon::parse($member->session->tanggal_sampling)->addDays(max(0, SamplerTrackingActivity::duration($member) - 1))->toDateString() >= $date) {
-                    $dates[] = $member->session->tanggal_sampling;
-                }
+        // Read only duration metadata for older work, not its full photo/event history.
+        $ongoing = SamplerTrackingMember::with('session')->where('is_active', true)
+            ->when($hasSamplerFilter, $memberFilter)
+            ->whereHas('session', function ($query) use ($date) {
+                $query->where('is_active', true)
+                    ->where(function ($q) {
+                        $q->whereNull('nama_perusahaan')
+                            ->orWhereRaw('LOWER(TRIM(nama_perusahaan)) != ?', ['cuti']);
+                    })
+                    ->whereDate('tanggal_sampling', '<', $date);
+            })->get();
+        foreach ($ongoing as $member) {
+            if (Carbon::parse($member->session->tanggal_sampling)->addDays(max(0, SamplerTrackingActivity::duration($member) - 1))->toDateString() >= $date) {
+                $dates[] = $member->session->tanggal_sampling;
             }
         }
 
@@ -1840,11 +1839,16 @@ class SamplerTrackingService
             $this->attachSessionActivityOpenFlags(
                 $this->attachSessionStartSampling($this->attachSessionPicContacts(
                     $this->consolidateActivities($this->applyRouteOverrides($sessions, $date, $samplerId, $samplerName))
-                        ->filter(function ($session) use ($date, $samplerId, $samplerName) {
+                        ->filter(function ($session) use ($date, $samplerId, $samplerName, $hasSamplerFilter) {
                             if ($session->tanggal_sampling === $date) return true;
-                            return $session->activeMembers->contains(function ($member) use ($session, $date, $samplerId, $samplerName) {
-                                $own = $samplerId ? (string) $member->sampler_id === (string) $samplerId : $member->sampler_name === $samplerName;
-                                return $own && !SamplerTrackingActivity::hasEvent($member, 'return')
+                            return $session->activeMembers->contains(function ($member) use ($session, $date, $samplerId, $samplerName, $hasSamplerFilter) {
+                                if ($hasSamplerFilter) {
+                                    $own = $samplerId ? (string) $member->sampler_id === (string) $samplerId : $member->sampler_name === $samplerName;
+                                    if (!$own) {
+                                        return false;
+                                    }
+                                }
+                                return !SamplerTrackingActivity::hasEvent($member, 'return')
                                     && Carbon::parse($session->tanggal_sampling)->addDays(max(0, SamplerTrackingActivity::duration($member) - 1))->toDateString() >= $date;
                             });
                         })->values()
@@ -3547,8 +3551,10 @@ public function buildTrackingRows($sessions)
             ]);
         }
 
+        $eventAt = $payload['event_at'] ?? $this->now();
+        $windowStatus = SamplerTrackingCheckpoint::statusForSlot($slot, null, $eventAt);
         $existing = SamplerTrackingCheckpoint::firstEventForSlot($member->events, $checkpointKey);
-        if ($existing) {
+        if ($existing && empty($windowStatus['can_submit'])) {
             return collect([$existing]);
         }
 
@@ -3561,7 +3567,7 @@ public function buildTrackingRows($sessions)
             ->get();
         $teamEvents = SamplerTrackingEvent::whereIn('sampler_tracking_member_id', $teamMembers->pluck('id')->all())->get();
         $teamFirst = SamplerTrackingCheckpoint::firstEventForSlot($teamEvents, $checkpointKey);
-        if ($teamFirst) {
+        if ($teamFirst && !$existing) {
             return $this->copyTeamCheckpointToMembers($member, $teamMembers, $teamFirst, $slot, $checkpointKey);
         }
 
@@ -3578,8 +3584,7 @@ public function buildTrackingRows($sessions)
             ]);
         }
 
-        $eventAt = $payload['event_at'] ?? $this->now();
-        $status = SamplerTrackingCheckpoint::statusForSlot($slot, null, $eventAt);
+        $status = $windowStatus;
         if (empty($status['can_submit'])) {
             $open = Carbon::parse($slot['scheduled_at'], 'Asia/Jakarta');
             $close = Carbon::parse($slot['closes_at'], 'Asia/Jakarta');
@@ -3596,7 +3601,7 @@ public function buildTrackingRows($sessions)
         }
 
         $members = $teamMembers
-            ->filter(function ($target) use ($checkpointKey) {
+            ->filter(function ($target) use ($checkpointKey, $member) {
                 $logicalDuration = SamplerTrackingActivity::duration($target);
                 if (!SamplerTrackingCheckpoint::requiresCheckpoint($logicalDuration)) {
                     return false;
@@ -3604,6 +3609,9 @@ public function buildTrackingRows($sessions)
                 $events = SamplerTrackingEvent::where('sampler_tracking_member_id', $target->id)->get();
                 if ($events->contains('event_type', 'checkout')) {
                     return false;
+                }
+                if ((int) $target->id === (int) $member->id) {
+                    return true;
                 }
                 return !SamplerTrackingCheckpoint::firstEventForSlot($events, $checkpointKey);
             })
