@@ -545,7 +545,7 @@ class DraftUdaraPencahayaanController extends Controller
                     'data' => $data_entry,
                     'next_page' => $data_custom,
                     'keterangan' => [
-                        '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
+                        '▲ Hasil Uji berada di bawah yang diperbolehkan.',
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
                         'ẍ Parameter belum terakreditasi.',
                     ],
@@ -591,7 +591,7 @@ class DraftUdaraPencahayaanController extends Controller
                 'data' => $mainData,
                 'next_page' => $otherRegulations,
                 'keterangan' => [
-                    '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
+                    '▲ Hasil Uji berada di bawah yang diperbolehkan.',
                     '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
                     'ẍ Parameter belum terakreditasi.',
                 ],

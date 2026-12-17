@@ -51,19 +51,25 @@
                         {!! $akr !!}&nbsp;{{ htmlspecialchars($yy['parameter'] ?? '') }}
                     </td>
 
-                    {{-- hasil ukur / terukur + attr --}}
+                    {{-- Attr ikut hasil uji bila baris ini tidak punya hasil terkoreksi --}}
                     @php
-                        $attr = $yy['attr'] ?? '';
-                        $hasilTerukur = $yy['hasil_uji'] ?? '';
-                        $hasilDisplay = trim($hasilTerukur . (!empty($attr) ? ' ' . $attr : ''));
+                        $attr = trim((string) ($yy['attr'] ?? ''));
+                        $hasilTerukur = (string) ($yy['hasil_uji'] ?? '');
+                        $hasilTerkoreksi = trim((string) ($yy['hasil_terkoreksi'] ?? ''));
+                        $rowHasTerkoreksi = $hasilTerkoreksi !== '' && $hasilTerkoreksi !== '-';
+                        $attrSuffix = $attr !== '' ? ' ' . $attr : '';
+                        $hasilDisplay = trim($hasilTerukur . ($rowHasTerkoreksi ? '' : $attrSuffix));
+                        $terkoreksiDisplay = $rowHasTerkoreksi
+                            ? trim($hasilTerkoreksi . $attrSuffix)
+                            : $hasilTerkoreksi;
                     @endphp
                     <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{!! $hasilDisplay !!}
                     </td>
 
-                    {{-- hasil terkoreksi (hanya jika ada koreksi) --}}
+                    {{-- hasil terkoreksi + attr hanya jika baris ini punya nilai terkoreksi --}}
                     @if ($hasTerkoreksi)
                         <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">
-                            {!! $yy['hasil_terkoreksi'] ?? '' !!}</td>
+                            {!! $terkoreksiDisplay !!}</td>
                     @endif
 
                     <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">
