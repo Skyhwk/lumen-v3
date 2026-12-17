@@ -2703,6 +2703,27 @@ public function buildTrackingRows($sessions)
         })->values();
     }
 
+    /**
+     * Aktivitas yang tampil di kolom, termasuk event referensi perjalanan.
+     */
+    protected function displayedLastEventType(array $row): string
+    {
+        $events = collect($row['events'] ?? []);
+        if ($events->isNotEmpty()) {
+            $latest = $events->sortBy(function ($event) {
+                $at = is_array($event) ? ($event['event_at'] ?? '') : ($event->event_at ?? '');
+                $id = is_array($event) ? ($event['id'] ?? 0) : ($event->id ?? 0);
+
+                return $at . '|' . str_pad((string) $id, 12, '0', STR_PAD_LEFT);
+            })->last();
+            $type = is_array($latest) ? ($latest['event_type'] ?? '') : ($latest->event_type ?? '');
+
+            return strtolower(trim((string) $type));
+        }
+
+        return strtolower(trim(explode(' - ', (string) ($row['last_event'] ?? ''))[0]));
+    }
+
     protected function eventIsJourneyReference($event): bool
     {
         if (is_object($event)) {
@@ -2824,8 +2845,7 @@ public function buildTrackingRows($sessions)
                 }
 
                 if ($data === 'last_event') {
-                    $eventType = strtolower(trim(explode(' - ', (string) ($row[$data] ?? ''))[0]));
-                    if ($eventType !== $columnSearch) {
+                    if ($this->displayedLastEventType($row) !== $columnSearch) {
                         return false;
                     }
                     continue;
