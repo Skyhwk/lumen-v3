@@ -5,44 +5,40 @@ class IklimDingin
 {
     public function index($data, $id_parameter, $mdl){
         $hasil = 0;
-        $hasil_suhu_terpapar = [];
-        $hasil_angin_terpapar = [];
-        $total_waktu_paparan = 0; // Menampung jumlah total waktu paparan
+        $rataSuhuPerShift = [];
+        $rataAnginPerShift = [];
+        $total_waktu_paparan = 0;
 
         foreach ($data as $indx => $val) {
             if ($val->pengukuran != null) {
-                // Decode JSON menjadi array asosiatif PHP
                 $dataa = json_decode($val->pengukuran, true);
                 $totData = count($dataa);
+                if ($totData === 0) {
+                    continue;
+                }
                 $totHasilSuhu = 0;
                 $totHasilAngin = 0;
-                $waktuPaparan = $val->akumulasi_waktu_paparan; // Ambil waktu paparan dari setiap data
                 foreach ($dataa as $idx => $vl) {
-                    // dd($dataa);
                     $totHasilSuhu += $vl['suhu_kering'];
                     $totHasilAngin += $vl['kecepatan_angin'];
                 }
-                // array_push($hasil_rata_suhu, $totHasilSuhu / $totData);
-                // array_push($hasil_rata_angin, $totHasilAngin / $totData);
 
-                // Menghitung rata-rata suhu dan angin untuk data ini
-                $rataSuhu = $totHasilSuhu / $totData;
-                $rataAngin = $totHasilAngin / $totData;
-
-                // Menampung hasil perhitungan rata-rata suhu dan angin dikali waktu paparan ke dalam array
-                $hasil_suhu_terpapar[] = $rataSuhu * $waktuPaparan;
-                $hasil_angin_terpapar[] = $rataAngin * $waktuPaparan;
-                $total_waktu_paparan += $waktuPaparan; // Menambahkan waktu paparan ke total waktu paparan  
+                $rataSuhuPerShift[] = $totHasilSuhu / $totData;
+                $rataAnginPerShift[] = $totHasilAngin / $totData;
+                $total_waktu_paparan += $val->akumulasi_waktu_paparan;
             }
         }
 
-        // Setelah loop selesai, menghitung total suhu dan angin terpapar
-        $total_suhu_terpapar = array_sum($hasil_suhu_terpapar);
-        $total_angin_terpapar = array_sum($hasil_angin_terpapar);
+        $jumlahShift = count($rataSuhuPerShift);
+        $rataSuhuRataRata = $jumlahShift > 0
+            ? array_sum($rataSuhuPerShift) / $jumlahShift
+            : 0;
+        $rataAnginRataRata = $jumlahShift > 0
+            ? array_sum($rataAnginPerShift) / $jumlahShift
+            : 0;
 
-        // Menghitung rata-rata suhu dan angin terpapar
-        $rataSuhu = $total_suhu_terpapar / $total_waktu_paparan;
-        $rataAngin = $total_angin_terpapar / $total_waktu_paparan;
+        $rataSuhu = $rataSuhuRataRata;
+        $rataAngin = $rataAnginRataRata;
         // dd($rataSuhu, $rataAngin, $total_waktu_paparan);
 
 
@@ -407,10 +403,19 @@ class IklimDingin
                 $hasil = 'Tidak ada data';
         }
 
+        $raw_data = [
+            'suhu' => round($rataSuhuRataRata, 2),
+            'angin' => round($rataAnginRataRata, 2),
+            'waktu' => $total_waktu_paparan,
+            'rata_suhu_ekv' => $rataSuhu,
+            'rata_kecepatan_angin_ekv' => $rataRataKecepatanAngin,
+        ];
+
         return [
             'hasil' => $hasil,
-            'rataSuhu' => $rataSuhu,
-            'rataAngin' => $rataRataKecepatanAngin
+            'rataSuhu' => $raw_data['suhu'],
+            'rataAngin' => $raw_data['angin'],
+            'raw_data' => $raw_data,
         ];
     }
 }
