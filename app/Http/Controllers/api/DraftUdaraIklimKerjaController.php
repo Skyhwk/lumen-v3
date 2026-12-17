@@ -575,9 +575,9 @@ class DraftUdaraIklimKerjaController extends Controller
                         $data1[$i]['no_sampel'] = $val->no_sampel;
                         $data1[$i]['hasil'] = round($val->ws_udara->hasil1, 1);
                         $data1[$i]['standar_min'] = $val->ws_udara->nab;
-                        $data1[$i]['indeks_suhu_basah'] = $val->ws_udara->hasil1;
+                        $data1[$i]['indeks_suhu_basah'] = $val->rata_suhu;
                         $data1[$i]['kecepatan_angin'] = $val->rata_kecepatan_angin;
-                        $data1[$i]['suhu_temperatur'] = $val->rata_suhu;
+                        $data1[$i]['suhu_temperatur'] = $val->ws_udara->hasil1;
 
                         if ($val->parameter == "IKD (CS)") {
                             $data1[$i]['keterangan'] = $keteranganOrder !== '' ? $keteranganOrder : $val->iklim_dingin->keterangan;
