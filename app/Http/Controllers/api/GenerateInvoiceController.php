@@ -313,11 +313,18 @@ class GenerateInvoiceController extends Controller
                     $query->whereRaw('LOWER(invoice.nama_perusahaan) LIKE ?', ['%' . strtolower($keyword) . '%']);
                 })
                 ->filterColumn('no_invoice', function ($query, $keyword) {
-                    // Cari di nomor INV atau PRO (satu kolom tampilan).
+                    // Cari nomor yang sedang tampil: PRO hanya jika is_proforma_invoice = 1.
                     $like = '%' . strtolower($keyword) . '%';
                     $query->where(function ($inner) use ($like) {
-                        $inner->whereRaw('LOWER(invoice.no_invoice) LIKE ?', [$like])
-                            ->orWhereRaw('LOWER(invoice.no_proforma_invoice) LIKE ?', [$like]);
+                        $inner->where(function ($final) use ($like) {
+                            $final->where(function ($flag) {
+                                $flag->whereNull('invoice.is_proforma_invoice')
+                                    ->orWhere('invoice.is_proforma_invoice', '!=', 1);
+                            })->whereRaw('LOWER(invoice.no_invoice) LIKE ?', [$like]);
+                        })->orWhere(function ($proforma) use ($like) {
+                            $proforma->where('invoice.is_proforma_invoice', 1)
+                                ->whereRaw('LOWER(invoice.no_proforma_invoice) LIKE ?', [$like]);
+                        });
                     });
                 })
                 ->filterColumn('consultant', function ($query, $keyword) {

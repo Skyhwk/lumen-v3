@@ -61,6 +61,7 @@ return [
             'recalculate_sampling_prices' => false,
         ],
         'auto_qt' => [
+            'inactivity_since' => '2026-08-01',
             'kode_promo_marker' => 'AUTO',
             'created_by' => 'Quotation Auto Generate',
             'generated_by' => 'Quotation Auto Generate',

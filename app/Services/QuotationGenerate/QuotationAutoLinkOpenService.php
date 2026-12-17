@@ -114,6 +114,8 @@ class QuotationAutoLinkOpenService
             return true;
         }
 
-        return strpos($kode, 'Auto_') === 0;
+        // Kode promo November bisa tersimpan dalam huruf kapital di data lama.
+        return strpos($kode, 'Auto_') === 0
+            || strcasecmp($kode, QuotationAutoQtRemailService::PROMO_CODE) === 0;
     }
 }

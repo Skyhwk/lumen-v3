@@ -70,8 +70,44 @@ class IoPeralatanTimService
         return $map;
     }
 
+    /** @return array<int, IoPeralatanTim> */
+    public static function mapByBatchId(string $tanggal): array
+    {
+        return self::indexByTanggal($tanggal)['byBatch'];
+    }
+
     /**
-     * Ambil peralatan aktual aktif yang memuat salah satu batch_id (paling akurat untuk index IO).
+     * Satu tim bisa berangkat ke beberapa perusahaan dengan batch jadwal berbeda.
+     *
+     * @return array{byBatch: array<int, IoPeralatanTim>, byPetugas: array<string, IoPeralatanTim>}
+     */
+    public static function indexByTanggal(string $tanggal): array
+    {
+        $index = ['byBatch' => [], 'byPetugas' => []];
+        if (!Schema::hasTable('io_peralatan_tim')) {
+            return $index;
+        }
+
+        $rows = IoPeralatanTim::query()
+            ->where('is_active', true)
+            ->whereDate('tanggal', $tanggal)
+            ->orderBy('id')
+            ->get(['id', 'petugas_key', 'batch_ids', 'peralatan']);
+
+        foreach ($rows as $row) {
+            if ($row->petugas_key !== null && $row->petugas_key !== '') {
+                $index['byPetugas'][$row->petugas_key] = $row;
+            }
+            foreach (JadwalMobilisasiService::flattenBatchIds($row->batch_ids) as $id) {
+                $index['byBatch'][$id] = $row;
+            }
+        }
+
+        return $index;
+    }
+
+    /**
+     * Ambil peralatan aktual aktif yang memuat salah satu batch_id.
      * Lookup by petugas_key sering gagal karena sampler di jadwal = 1 orang, sementara IO = tim.
      *
      * @param  mixed  $batchIds

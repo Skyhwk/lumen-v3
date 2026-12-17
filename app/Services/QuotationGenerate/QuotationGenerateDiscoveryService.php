@@ -85,49 +85,114 @@ SQL,
     }
 
     /**
-     * PT yang punya QT sumber dari Juni ke belakang + data pendukung sampling.
-     * Tidak peduli ada order atau tidak. QT terakhir di window itu kosong/{} dilewati.
+     * QT nonkontrak aktif (termasuk promo dan konsultan) atau order aktif
+     * menggugurkan PT selama periode pemeriksaan.
      *
      * @return Collection<int, object>
      */
-    public function fetchEligibleFromJuneBackwards(Carbon $sourceUntil, ?int $limit = null): Collection
+    public function fetchEligibleWithoutActivity(
+        Carbon $since,
+        Carbon $through,
+        ?int $limit = null,
+        ?string $customerId = null
+    ): Collection {
+        [$sql, $bindings] = $this->autoQtSelection($since, $through, $customerId);
+        $limitSql = $limit !== null && $limit > 0 ? ' LIMIT ' . (int) $limit : '';
+
+        return collect(DB::select(
+            "SELECT customer_id, customer_name, 'NO_ACTIVITY' AS customer_type,
+                    NULL AS reference_order_id, NULL AS reference_order_no, NULL AS order_created_at,
+                    reference_quotation_id, reference_quotation_no, quotation_created_at, status
+             FROM ({$sql}) candidates
+             WHERE status = 'ELIGIBLE'
+             ORDER BY quotation_created_at DESC, customer_id {$limitSql}",
+            $bindings
+        ));
+    }
+
+    public function previewAutoQt(Carbon $since, Carbon $through, ?string $customerId): iterable
     {
-        $ranked = $this->quotationJuneBackwardsSubquerySql();
-        $limitSql = $limit !== null && $limit > 0 ? ' LIMIT '.(int) $limit : '';
+        [$sql, $bindings] = $this->autoQtSelection($since, $through, $customerId);
 
-        $rows = DB::select(
-            <<<SQL
-SELECT
-    r.customer_id,
-    mp.nama_pelanggan AS customer_name,
-    'JUNE_BACK' AS customer_type,
-    NULL AS reference_order_id,
-    NULL AS reference_order_no,
-    NULL AS order_created_at,
-    r.quotation_id AS reference_quotation_id,
-    r.quotation_no AS reference_quotation_no,
-    r.quotation_created_at,
-    'ELIGIBLE' AS status
-FROM ({$ranked}) AS r
-INNER JOIN master_pelanggan mp
-    ON mp.id_pelanggan = r.customer_id
-    AND mp.is_active = 1
-WHERE r.rn = 1
-  AND (r.kode_promo IS NULL OR TRIM(r.kode_promo) = '')
-  {$this->sourceRequireDataPendukungSql('r')}
-{$this->newAutoDuplicateGuardSql()}
-ORDER BY r.quotation_created_at DESC, r.customer_id
-{$limitSql}
-SQL,
-            [
-                $sourceUntil->toDateString(),
-                (string) config('quotation_auto.generate.created_by', 'Quotation Auto Generate'),
-                (string) config('quotation_auto.generate.kode_promo_marker', 'AUTO'),
-                (string) config('quotation_auto.generate.created_by', 'Quotation Auto Generate'),
-            ]
+        return DB::cursor(
+            "SELECT status, CASE WHEN status = 'ELIGIBLE' THEN email_pic_order END AS email_pic_order
+             FROM ({$sql}) candidates
+             ORDER BY quotation_created_at DESC, customer_id",
+            $bindings
         );
+    }
 
-        return collect($rows);
+    public function autoQtOrderCustomers(Carbon $since, Carbon $through): \Illuminate\Database\Query\Builder
+    {
+        return DB::table('order_header as oh')
+            ->distinct()->select('oh.id_pelanggan')
+            ->where('oh.is_active', 1)
+            ->whereBetween(DB::raw($this->documentDateSql('oh', 'tanggal_order')), [
+                $since->toDateString(), $through->toDateString(),
+            ]);
+    }
+
+    /** Satu baris per ID pelanggan aktif. Urutan alasan skip mencegah hitung ganda. */
+    private function autoQtSelection(Carbon $since, Carbon $through, ?string $customerId): array
+    {
+        if ($through->lt($since)) {
+            throw new \InvalidArgumentException('Tanggal akhir pemeriksaan mendahului tanggal awal.');
+        }
+
+        $ranked = $this->quotationBeforePeriodSql($customerId !== null);
+        $from = $since->toDateString();
+        $to = $through->toDateString();
+        $createdBy = (string) config('quotation_auto.generate.created_by', 'Quotation Auto Generate');
+        $marker = (string) config('quotation_auto.generate.kode_promo_marker', 'AUTO');
+        $customer = $customerId === null ? [] : [$customerId];
+        $filterPt = $customerId === null ? '' : 'AND id_pelanggan = ?';
+        $filterQt = $customerId === null ? '' : 'AND pelanggan_ID = ?';
+        $orders = $this->autoQtOrderCustomers($since, $through);
+        if ($customerId !== null) {
+            $orders->where('oh.id_pelanggan', $customerId);
+        }
+
+        $sql = <<<SQL
+SELECT mp.id_pelanggan AS customer_id, mp.nama_pelanggan AS customer_name,
+       rq.id AS reference_quotation_id, rq.no_document AS reference_quotation_no,
+       rq.created_at AS quotation_created_at, rq.email_pic_order,
+       CASE
+           WHEN qt.customer_id IS NOT NULL AND ord.id_pelanggan IS NOT NULL THEN 'BOTH'
+           WHEN qt.customer_id IS NOT NULL THEN 'QUOTATION'
+           WHEN ord.id_pelanggan IS NOT NULL THEN 'ORDER'
+           WHEN rq.id IS NULL THEN 'NO_SOURCE'
+           WHEN TRIM(rq.kode_promo) <> '' OR rq.created_by = ? OR prev.last_auto >= rq.created_at THEN 'EXCLUDED_SOURCE'
+           WHEN {$this->sourceRequireDataPendukungSql('rq')} THEN 'ELIGIBLE'
+           ELSE 'INVALID_SAMPLING'
+       END AS status
+FROM (
+    SELECT id_pelanggan, MAX(nama_pelanggan) AS nama_pelanggan
+    FROM master_pelanggan
+    WHERE is_active = 1 AND id_pelanggan IS NOT NULL AND id_pelanggan <> '' {$filterPt}
+    GROUP BY id_pelanggan
+) mp
+LEFT JOIN ({$ranked}) r ON r.customer_id = mp.id_pelanggan AND r.rn = 1
+LEFT JOIN request_quotation rq ON rq.id = r.quotation_id
+LEFT JOIN (
+    SELECT DISTINCT pelanggan_ID AS customer_id FROM request_quotation q
+    WHERE is_active = 1 AND {$this->documentDateSql('q', 'tanggal_penawaran')} BETWEEN ? AND ? {$filterQt}
+) qt ON qt.customer_id = mp.id_pelanggan
+LEFT JOIN ({$orders->toSql()}) ord ON ord.id_pelanggan = mp.id_pelanggan
+LEFT JOIN (
+    SELECT pelanggan_ID AS customer_id, MAX(created_at) AS last_auto
+    FROM request_quotation
+    WHERE is_active = 1 AND kode_promo = ? AND created_by = ? {$filterQt}
+    GROUP BY pelanggan_ID
+) prev ON prev.customer_id = mp.id_pelanggan
+SQL;
+
+        return [$sql, array_merge(
+            [$createdBy], $customer,
+            [$from], $customer,
+            [$from, $to], $customer,
+            $orders->getBindings(),
+            [$marker, $createdBy], $customer
+        )];
     }
 
     public function fetchEligibleExisting(Carbon $since, ?int $limit = null): Collection
@@ -343,8 +408,8 @@ SQL;
             $skipParts[] = "{$alias}.kode_promo NOT IN ({$escaped})";
         }
         foreach ($prefixes as $prefix) {
-            $like = str_replace(['\\', '%', '_', "'"], ['\\\\', '\\%', '\\_', "''"], $prefix) . '%';
-            $skipParts[] = "{$alias}.kode_promo NOT LIKE '{$like}'";
+            $like = str_replace(['!', '%', '_', "'"], ['!!', '!%', '!_', "''"], $prefix) . '%';
+            $skipParts[] = "{$alias}.kode_promo NOT LIKE '{$like}' ESCAPE '!'";
         }
 
         $skipSql = implode(' AND ', $skipParts);
@@ -358,14 +423,14 @@ SQL;
     private function sourceRequireDataPendukungSql(string $alias): string
     {
         if (!config('quotation_auto.generate.require_source_data_pendukung')) {
-            return '';
+            return '1 = 1';
         }
 
         return <<<SQL
-AND {$alias}.data_pendukung_sampling IS NOT NULL
-AND TRIM({$alias}.data_pendukung_sampling) <> ''
-AND JSON_VALID({$alias}.data_pendukung_sampling)
-AND JSON_LENGTH({$alias}.data_pendukung_sampling) > 0
+CASE WHEN JSON_VALID({$alias}.data_pendukung_sampling)
+     THEN UPPER(JSON_TYPE({$alias}.data_pendukung_sampling)) IN ('ARRAY', 'OBJECT')
+          AND JSON_LENGTH({$alias}.data_pendukung_sampling) > 0
+     ELSE 0 END
 SQL;
     }
 
@@ -374,20 +439,17 @@ SQL;
         return $this->quotationLatestSubquerySql(true);
     }
 
-    private function quotationJuneBackwardsSubquerySql(): string
+    private function quotationBeforePeriodSql(bool $filterCustomer): string
     {
         $konsultan = self::KONSULTAN_EMPTY;
         $skipSql = $this->sourceSkipKodePromoSql('rq');
-        $sourceDateSql = $this->quotationSourceDateSql('rq');
+        $sourceDateSql = $this->documentDateSql('rq', 'tanggal_penawaran');
+        $customerSql = $filterCustomer ? 'AND rq.pelanggan_ID = ?' : '';
 
         return <<<SQL
 SELECT
     rq.pelanggan_ID AS customer_id,
     rq.id AS quotation_id,
-    rq.no_document AS quotation_no,
-    rq.created_at AS quotation_created_at,
-    rq.kode_promo AS kode_promo,
-    rq.data_pendukung_sampling AS data_pendukung_sampling,
     ROW_NUMBER() OVER (
         PARTITION BY rq.pelanggan_ID
         ORDER BY {$sourceDateSql} DESC, rq.id DESC
@@ -399,12 +461,15 @@ WHERE rq.is_active = 1
   AND {$konsultan}
   {$skipSql}
   AND {$sourceDateSql} < ?
+  {$customerSql}
 SQL;
     }
 
-    private function quotationSourceDateSql(string $alias): string
+    private function documentDateSql(string $alias, string $column): string
     {
-        return "COALESCE(IF({$alias}.tanggal_penawaran IS NULL OR {$alias}.tanggal_penawaran IN ('', '0000-00-00'), NULL, DATE({$alias}.tanggal_penawaran)), DATE({$alias}.created_at))";
+        // MySQL strict menolak perbandingan langsung kolom DATE dengan string kosong.
+        $date = "SUBSTR({$alias}.{$column}, 1, 10)";
+        return "DATE(COALESCE(NULLIF(NULLIF({$date}, ''), '0000-00-00'), {$alias}.created_at))";
     }
 
     private function quotationLatestSubquerySql(bool $requireSince = false): string

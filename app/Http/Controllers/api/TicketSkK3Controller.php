@@ -1654,6 +1654,8 @@ class TicketSkK3Controller extends Controller
             }
 
             $data = $this->findTicket($request->id);
+            $tujuanSurat = MasterWilayahSurat::where('wilayah_pelanggan', $data->wilayah_surat)->select('tujuan_surat')->first();
+
             if (!$data) {
                 return response()->json([
                     'success' => false,
@@ -1675,7 +1677,7 @@ class TicketSkK3Controller extends Controller
                 ], 422);
             }
 
-            $surat = (new TicketSkK3SuratService())->generate($data);
+            $surat = (new TicketSkK3SuratService())->generate($data, $tujuanSurat->tujuan_surat);
             $data->no_document_surat = $surat['no_document_surat'];
             $data->filename_surat = $surat['filename_surat'];
             $data->save();

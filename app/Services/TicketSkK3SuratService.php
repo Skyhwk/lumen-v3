@@ -77,8 +77,10 @@ class TicketSkK3SuratService
         }
     }
 
-    public function generate(TicketSkK3 $ticket): array
+    public function generate(TicketSkK3 $ticket, $tujuanSurat): array
     {
+        $tujuanSurat = trim((string) ($tujuanSurat ?: ''));
+
         $quotation = $this->resolveQuotation($ticket);
         $payload = $this->buildPayload($ticket, $quotation);
         $noDocument = trim((string) ($ticket->no_document_surat ?? ''));
@@ -121,6 +123,7 @@ class TicketSkK3SuratService
             'tanggalSurat' => $this->tanggalIndonesia($now->format('Y-m-d')),
             'namaPengesah' => trim((string) $pengesah->nama_karyawan),
             'jabatanPengesah' => trim((string) ($pengesah->jabatan_karyawan ?: '')),
+            'tujuanSurat' => $tujuanSurat,
         ])->render();
 
         $mpdf = new Mpdf([
@@ -378,8 +381,18 @@ class TicketSkK3SuratService
     private function tanggalIndonesia($date): string
     {
         $bulan = [
-            1 => 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-            'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+            1 => 'Januari',
+            'Februari',
+            'Maret',
+            'April',
+            'Mei',
+            'Juni',
+            'Juli',
+            'Agustus',
+            'September',
+            'Oktober',
+            'November',
+            'Desember',
         ];
         $parsed = Carbon::parse($date);
         return $parsed->format('j') . ' ' . $bulan[(int) $parsed->format('n')] . ' ' . $parsed->format('Y');

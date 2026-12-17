@@ -732,14 +732,14 @@ class DraftUdaraKebisinganController extends Controller
                 $orderHeader = OrderHeader::where('id', $cekDetail->id_order_header)
                 ->first();
 
-                EmailLhpRilisHelpers::run([
-                    'cfr'              => $request->cfr,
-                    'no_order'         => $data->no_order,
-                    'nama_pic_order'   => $orderHeader->nama_pic_order ?? '-',
-                    'nama_perusahaan'  => $data->nama_pelanggan,
-                    'periode'          => $cekDetail->periode,
-                    'karyawan'         => $this->karyawan
-                ]);
+                // EmailLhpRilisHelpers::run([
+                //     'cfr'              => $request->cfr,
+                //     'no_order'         => $data->no_order,
+                //     'nama_pic_order'   => $orderHeader->nama_pic_order ?? '-',
+                //     'nama_perusahaan'  => $data->nama_pelanggan,
+                //     'periode'          => $cekDetail->periode,
+                //     'karyawan'         => $this->karyawan
+                // ]);
 
             } else {
                 DB::rollBack();
