@@ -413,8 +413,8 @@ class IklimDingin
 
         return [
             'hasil' => $hasil,
-            'rataSuhu' => $rataSuhu,
-            'rataAngin' => $rataRataKecepatanAngin,
+            'rataSuhu' => $raw_data['suhu'],
+            'rataAngin' => $raw_data['angin'],
             'raw_data' => $raw_data,
         ];
     }
