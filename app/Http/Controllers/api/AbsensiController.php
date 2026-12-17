@@ -281,7 +281,7 @@ class AbsensiController extends Controller
         $night = MasterShiftKaryawan::isNightShift($shift, $checkin, $checkout);
         $rest = MonthlyAbsensiDataBuilder::isRestDayShift($shift);
         $label = $is24 || $night || $rest ? strtoupper(trim((string) $shift)) : $shift;
-        $row = $this->emptyDailyRow($employee, $date, $label);
+        $row = $this->emptyDailyRow($employee, $date, $punch ? $label : (string) $label);
         if (!$punch || $rest) {
             return $row;
         }

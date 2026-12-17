@@ -115,6 +115,11 @@ class AbsensiDailyTest extends TestCase
         $this->assertSame('end.jpg', $rows[0]['keluar_selfie']);
         $this->assertSame('08:07:00', $rows[1]['masuk']);
         $this->assertSame('08:00:00', $rows[1]['keluar']);
+        // Preserve the legacy Daily clock difference even when the exit punch is on H+1.
+        $this->assertSame('11h 55m', $rows[0]['jam_kerja']);
+        $this->assertSame('0h 7m', $rows[1]['jam_kerja']);
+        $this->assertSame('-5m', $rows[0]['selisih']);
+        $this->assertSame('-7m', $rows[1]['selisih']);
         foreach ([[1, 'SHSECURITY2', '20:00', 'A1', 'Ana'], [2, '24JAM', '08:00', 'B2', 'Budi']] as [$id, $shift, $in, $nik, $name]) {
             $actual = $this->controller->compareshift($id, '2026-12-17', $shift, $in, '08:00', $nik, $name);
             $this->assertSame(array_slice($rows[$id - 1], 0, 8), $actual);
@@ -173,7 +178,7 @@ class AbsensiDailyTest extends TestCase
         $this->assertLessThanOrEqual(24, count($this->db->getQueryLog()));
     }
 
-    public function testStandaloneShiftUsesMasterIdentityForPunchesAndRespectsCalendar(): void
+    public function testStandaloneShiftUsesMasterIdentityForPunches(): void
     {
         $args = [3, '2026-12-17', 'SHREGULAR', '08:00', '17:00', 'old', 'old'];
         $this->assertSame('C3 - Cici', $this->controller->compareshift(...$args)['nama']);
@@ -185,5 +190,13 @@ class AbsensiDailyTest extends TestCase
             'tahun' => 2026, 'is_active' => 1, 'tanggal' => '[["2026-12-16"]]',
         ]);
         $this->assertSame(['Libur', 'Libur', 'Libur', 'Libur'], array_column($this->daily(), 'shift'));
+    }
+
+    public function testEmptyScheduleWithoutPunchReturnsBlankShift(): void
+    {
+        $this->db->unprepared("INSERT INTO master_karyawan VALUES (6,'F6','Fani',1,1,1);
+            INSERT INTO shift_karyawan VALUES (6,'2026-12-17',NULL,NULL,NULL)");
+        $shift = $this->daily()[4]['shift'];
+        $this->assertSame('', $shift);
     }
 }
