@@ -991,8 +991,7 @@ class WsFinalAirController extends Controller
 
 	private function buildApproveWsJobPayloadFromHasilAnalisa(Request $request, HasilAnalisaAir $hasil): array
 	{
-		$input = is_array($hasil->input_analis) ? $hasil->input_analis : [];
-		$nilaiUji = $input['faktor_koreksi'] ?? $hasil->hasil_analisa;
+		$nilaiUji = $hasil->faktor_koreksi ?? $hasil->hasil_analisa;
 
 		return array_merge($request->all(), [
 			'data_type' => 'hasil_analisa_air',
