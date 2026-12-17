@@ -85,6 +85,46 @@ class AbsensiDailyTest extends TestCase
         }
     }
 
+    public function testMonthlyMatchesMobilePunchesIncludingNextMonthWithOneRead(): void
+    {
+        $this->db->unprepared("
+            ALTER TABLE master_karyawan ADD COLUMN grade TEXT;
+            ALTER TABLE absensi ADD COLUMN id INTEGER;
+            ALTER TABLE absensi ADD COLUMN kode_kartu TEXT;
+            ALTER TABLE absensi ADD COLUMN kode_mesin TEXT;
+            INSERT INTO shift_karyawan VALUES (1,'2026-12-31','SHSECURITY2','20:00','08:00');
+            INSERT INTO absensi(karyawan_id,tanggal,jam) VALUES
+                (1,'2026-12-31','20:05:44'),(1,'2027-01-01','08:10:20');
+            UPDATE absensi SET id = rowid;
+            INSERT INTO absensi_mobile VALUES
+                (2,'2026-12-17','17:05:00','-5','105','other.jpg'),
+                (1,'2026-12-31','20:05:00','-4','104','earlier.jpg'),
+                (1,'2026-12-31','20:05:44','-7','107','night.jpg'),
+                (1,'2027-01-01','08:10:20','-8','108','end.jpg');
+        ");
+        $rows = $this->controller->generateAbsen(new Request([
+            'mode' => 'monthly', 'bulan' => '2026-12', 'id' => 1,
+        ]))->getData(true)['data'];
+        $days = array_column($rows, null, 'tanggal');
+        $regular = $days['2026-12-17'];
+        $this->assertSame('07:55', $regular['masuk']);
+        $this->assertSame('-6', $regular['masuk_latitude']);
+        $this->assertSame('106', $regular['masuk_longitude']);
+        $this->assertSame('a.jpg', $regular['masuk_selfie']);
+        $this->assertNull($regular['keluar_latitude']);
+        $this->assertNull($days['2026-12-18']['masuk_latitude']);
+        $night = $days['2026-12-31'];
+        $this->assertSame('20:05', $night['masuk']);
+        $this->assertSame('night.jpg', $night['masuk_selfie']);
+        $this->assertSame('2027-01-01', $night['tgl_keluar']);
+        $this->assertSame('-8', $night['keluar_latitude']);
+        $this->assertSame('108', $night['keluar_longitude']);
+        $this->assertSame('end.jpg', $night['keluar_selfie']);
+        $queries = array_column($this->db->getQueryLog(), 'query');
+        $this->assertCount(1, array_filter($queries, fn ($sql) => strpos($sql, 'from "absensi_mobile"') !== false));
+        $this->assertBatchReads();
+    }
+
     public function testDailyBatchesPunchesAndShiftsWithoutChangingAttendance(): void
     {
         $rows = $this->daily();

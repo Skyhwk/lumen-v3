@@ -189,10 +189,17 @@ class AbsensiController extends Controller
             }
 
             $bulanYm = sprintf('%s-%s', $periode['year'], str_pad((string) $periode['month'], 2, '0', STR_PAD_LEFT));
+            $karyawanId = (int) $cekKaryawan->id;
+            $startDate = $bulanYm . '-01';
+            $nextDate = date('Y-m-d', strtotime($startDate . ' +1 month'));
+            $geoIndex = $this->fetchMonthlyGeoIndex([$karyawanId], $startDate, $nextDate);
             $data = (new MonthlyAbsensiDataBuilder())->buildForKaryawan(
-                (int) $cekKaryawan->id,
+                $karyawanId,
                 $bulanYm,
-                false
+                false,
+                fn (array $row) => $this->coordinateMonthlyRow(
+                    $row, $karyawanId, $row['tgl_masuk'], $row['tgl_keluar'], $geoIndex
+                )
             );
             return response()->json([
                 'data' => $data,
