@@ -2823,6 +2823,14 @@ public function buildTrackingRows($sessions)
                     continue;
                 }
 
+                if ($data === 'last_event') {
+                    $eventType = strtolower(trim(explode(' - ', (string) ($row[$data] ?? ''))[0]));
+                    if ($eventType !== $columnSearch) {
+                        return false;
+                    }
+                    continue;
+                }
+
                 $value = strtolower(is_array($row[$data]) ? implode(' ', $row[$data]) : (string) $row[$data]);
                 if (strpos($value, $columnSearch) === false) {
                     return false;
