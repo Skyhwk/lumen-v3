@@ -95,7 +95,8 @@ class WsFinalAirController extends Controller
 		->whereNotNull('tanggal_terima');
 
 		if ($request->filled('year')) {
-			$data->whereYear('tanggal_sampling', (int) $request->year);
+			$year = (int) $request->year;
+			$data->whereBetween('tanggal_sampling', [$year . '-01-01', $year . '-12-31']);
 		} elseif ($request->has(['from', 'to'])) {
 			$from = $request->from . '-01';
 			$to = date("Y-m-t", strtotime($request->to . '-01'));
@@ -105,28 +106,39 @@ class WsFinalAirController extends Controller
 
 		$data = $data->get();
 
-		$noOrders = $data->pluck('no_order')->unique()->toArray();
-
-		if (!empty($noOrders)) {
-			$data->each(function ($item) {
-				$header = WsFinalAirParameterService::findSampelDiantarHeaderForSample(
-					(string) $item->no_order,
-					(string) $item->no_sampel,
-					$item->periode ?? null
-				);
-
-				$item->setRelation('sampelDiantar', $header);
-			});
-		}
+		$sdOrders = $data
+			->where('kategori_1', 'SD')
+			->pluck('no_order')
+			->unique()
+			->filter()
+			->values()
+			->all();
+		$sdHeaders = WsFinalAirParameterService::headersGroupedByOrder($sdOrders);
 
 		$noSampel = $data->pluck('no_sampel')->unique()->values()->all();
 		$labParamsBySampel = $this->mapApprovedLabParametersBySample($noSampel);
 
 		$lengkap = [];
-		$data->each(function ($item) use ($labParamsBySampel, &$lengkap) {
+		$data->each(function ($item) use ($labParamsBySampel, $sdHeaders, &$lengkap) {
+			$sdParsed = null;
+			if ($item->kategori_1 === 'SD') {
+				$sdParsed = WsFinalAirParameterService::internalRowFromHeaders(
+					$sdHeaders->get($item->no_order, collect()),
+					(string) $item->no_sampel,
+					$item->periode ?? null
+				);
+				if ($sdParsed) {
+					$item->setAttribute('sampel_diantar', [
+						'detail' => [
+							['internal_data' => json_encode([$sdParsed])],
+						],
+					]);
+				}
+			}
+
 			$paramAll = WsFinalAirParameterService::parseOrderParameters($item->parameter);
 			$labParams = $labParamsBySampel->get($item->no_sampel, []);
-			$parametersDiUji = WsFinalAirParameterService::buildParametersDiUji($labParams, $item);
+			$parametersDiUji = WsFinalAirParameterService::buildParametersDiUji($labParams, $item, $sdParsed, false);
 			$summary = WsFinalAirParameterService::summarize($paramAll, $parametersDiUji);
 
 			$item->progress = $summary['tested'] . ' / ' . $summary['total'];
@@ -325,150 +337,9 @@ class WsFinalAirController extends Controller
 			: $request->header('token');
 		DB::beginTransaction();
 		try {
-			$hasilAnalisa = HasilAnalisaAir::find($request->id);
+			$hasilAnalisa = $this->findHasilAnalisaById($request->id);
 
-			if ($hasilAnalisa) {
-				if ($hasilAnalisa->approved_tc_at) {
-					$hasilAnalisa->approved_tc_at = null;
-					$hasilAnalisa->approved_tc_by = null;
-					$hasilAnalisa->updated_by = $karyawan;
-					$hasilAnalisa->updated_at = Carbon::now()->format('Y-m-d H:i:s');
-					$hasilAnalisa->save();
-					DB::commit();
-
-					dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
-
-					return response()->json([
-						'message' => 'Data has ben Rejected',
-						'success' => true,
-						'status' => 201,
-					], 201);
-				}
-
-				$hasilAnalisa->approved_tc_at = Carbon::now()->format('Y-m-d H:i:s');
-				$hasilAnalisa->approved_tc_by = $karyawan;
-				$hasilAnalisa->updated_by = $karyawan;
-				$hasilAnalisa->updated_at = Carbon::now()->format('Y-m-d H:i:s');
-				$hasilAnalisa->save();
-				DB::commit();
-
-				dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
-
-				return response()->json([
-					'message' => 'Data has ben Approved',
-					'success' => true,
-					'status' => 200,
-				], 200);
-			}
-
-			if ($request->template_stp == 4) {
-				if ($request->id) {
-					$data = Titrimetri::where('parameter', $request->parameter)->where('lhps', 1)->where('no_sampel', $request->no_sampel)->where('is_active', 1)->first();
-					if ($data) {
-						$cek = Titrimetri::where('id', $data->id)->first();
-						$cek->lhps = 0;
-						$cek->save();
-						DB::commit();
-
-						dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
-
-						return response()->json([
-							'message' => 'Data has ben Rejected',
-							'success' => true,
-	
-						], 201);
-					} else {
-						$dat = Titrimetri::where('id', $request->id)->first();
-						$dat->lhps = 1;
-						$dat->save();
-						DB::commit();
-
-						dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
-						
-						return response()->json([
-							'message' => 'Data has ben Approved',
-							'success' => true,
-							'id' => $dat->no_sampel,
-						], 200);
-					}
-				} else {
-					return response()->json([
-						'message' => 'Gagal Approve'
-					], 401);
-				}
-			} else if ($request->template_stp == 3) {
-				if ($request->id) {
-					$data = Gravimetri::where('parameter', $request->parameter)->where('lhps', 1)->where('no_sampel', $request->no_sampel)->where('is_active', 1)->first();
-					if ($data) {
-						$cek = Gravimetri::where('id', $data->id)->first();
-						$cek->lhps = 0;
-						$cek->save();
-						DB::commit();
-
-						dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
-
-						return response()->json([
-							'message' => 'Data has ben Rejected',
-							'success' => true,
-	
-						], 201);
-					} else {
-						$dat = Gravimetri::where('id', $request->id)->first();
-						$dat->lhps = 1;
-						$dat->save();
-						DB::commit();
-
-						dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
-
-						return response()->json([
-							'message' => 'Data has ben Approved',
-							'success' => true,
-							'id' => $dat->no_sampel,
-						], 200);
-					}
-				} else {
-					return response()->json([
-						'message' => 'Gagal Approve'
-					], 401);
-				}
-			} else if ($request->template_stp == 7 || $request->template_stp == 2 || $request->template_stp == 5 || $request->template_stp == 6 || $request->template_stp == 8 || $request->template_stp == 76 || $request->template_stp == 34) {
-				if ($request->id) {
-					$data = Colorimetri::where('parameter', $request->parameter)->where('lhps', 1)->where('template_stp', empty($request->template_stp) ? null : $request->template_stp)->where('is_active', 1)->where('no_sampel', $request->no_sampel)->first();
-					if ($data) {
-						$cek = Colorimetri::where('id', $data->id)->first();
-						$cek->lhps = 0;
-						$cek->save();
-						DB::commit();
-
-						dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
-
-						return response()->json([
-							'message' => 'Data has ben Rejected',
-							'success' => true,
-							'status' => 201
-						], 201);
-					} else {
-						$dat = Colorimetri::where('id', $request->id)->first();
-						$dat->lhps = 1;
-						$dat->save();
-						DB::commit();
-
-						dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
-
-						return response()->json([
-							'message' => 'Data has ben Approved',
-							'success' => true,
-							'status' => 200
-						], 200);
-					}
-				} else {
-					return response()->json([
-						'message' => 'Gagal Approve',
-						'success' => false,
-						'status' => 401
-					], 401);
-				}
-			} else {
+			if (!$hasilAnalisa) {
 				DB::rollBack();
 
 				return response()->json([
@@ -477,6 +348,62 @@ class WsFinalAirController extends Controller
 					'status' => 401,
 				], 401);
 			}
+
+			if ($request->filled('no_sampel') && $hasilAnalisa->no_sampel !== $request->no_sampel) {
+				DB::rollBack();
+
+				return response()->json([
+					'message' => 'Nomor sampel tidak sesuai dengan baris hasil analisa',
+					'success' => false,
+					'status' => 422,
+				], 422);
+			}
+
+			if ($request->filled('parameter') && $hasilAnalisa->nama_parameter
+				&& $hasilAnalisa->nama_parameter !== $request->parameter) {
+				DB::rollBack();
+
+				return response()->json([
+					'message' => 'Parameter tidak sesuai dengan baris hasil analisa',
+					'success' => false,
+					'status' => 422,
+				], 422);
+			}
+
+			$jobPayload = $this->buildApproveWsJobPayloadFromHasilAnalisa($request, $hasilAnalisa);
+			$now = Carbon::now()->format('Y-m-d H:i:s');
+
+			if ($hasilAnalisa->approved_tc_at) {
+				$hasilAnalisa->approved_tc_at = null;
+				$hasilAnalisa->approved_tc_by = null;
+				$hasilAnalisa->updated_by = $karyawan;
+				$hasilAnalisa->updated_at = $now;
+				$hasilAnalisa->save();
+				DB::commit();
+
+				dispatch(new ApproveWsParameterJob($jobPayload, $karyawan));
+
+				return response()->json([
+					'message' => 'Data has ben Rejected',
+					'success' => true,
+					'status' => 201,
+				], 201);
+			}
+
+			$hasilAnalisa->approved_tc_at = $now;
+			$hasilAnalisa->approved_tc_by = $karyawan;
+			$hasilAnalisa->updated_by = $karyawan;
+			$hasilAnalisa->updated_at = $now;
+			$hasilAnalisa->save();
+			DB::commit();
+
+			dispatch(new ApproveWsParameterJob($jobPayload, $karyawan));
+
+			return response()->json([
+				'message' => 'Data has ben Approved',
+				'success' => true,
+				'status' => 200,
+			], 200);
 		} catch (\Throwable $th) {
 			DB::rollBack();
 			return response()->json([
@@ -681,66 +608,26 @@ class WsFinalAirController extends Controller
 
 	public function saveData(Request $request)
 	{
-		$type_koreksi = $request->type;
-
-		$id = $request->id;
-		$no_sampel = $request->no_sampel;
-		$parameter = $request->parameter;
-
-		$faktor_koreksi = (float) $request->faktor_koreksi;
-		$hasilPengujian = $request->hasil_pengujian;
-
-		if ($type_koreksi) {
-			switch ($type_koreksi) {
-				//AIR
-				case 'titrimetri':
-					$hasilRow = $this->findHasilAnalisaById($id);
-					return $this->handleTitrimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $hasilRow);
-				case 'gravimetri':
-					$hasilRow = $this->findHasilAnalisaById($id);
-					return $this->handleGravimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $hasilRow);
-				case 'colorimetri':
-					$hasilRow = $this->findHasilAnalisaById($id);
-					return $this->handleColorimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $hasilRow);
-				case 'subkontrak':
-					return response()->json([
-						'message' => 'Subkontrak sementara tidak didukung di WS Final Air',
-						'success' => false,
-					], 400);
-
-				default:
-					return response()->json(['message' => 'Type koreksi tidak valid.'], 400);
-			}
-		} else {
-			return response()->json(['message' => 'Type koreksi harus diisi.'], 400);
+		if ($request->type === 'subkontrak') {
+			return response()->json([
+				'message' => 'Subkontrak sementara tidak didukung di WS Final Air',
+				'success' => false,
+			], 400);
 		}
+
+		$hasilRow = $this->findHasilAnalisaById($request->id);
+
+		return $this->applyKoreksiToHasilAnalisa(
+			$request,
+			(float) $request->faktor_koreksi,
+			$hasilRow
+		);
 	}
 
-	private function handleTitrimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $hasilRow)
-	{
-		return $this->applyKoreksiToHasilAnalisa($request, $faktor_koreksi, $no_sampel, $parameter, $hasilRow);
-	}
-
-	private function handleGravimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $hasilRow)
-	{
-		return $this->applyKoreksiToHasilAnalisa($request, $faktor_koreksi, $no_sampel, $parameter, $hasilRow);
-	}
-
-	private function handleColorimetri($request, $faktor_koreksi, $no_sampel, $parameter, $hasilPengujian, $hasilRow)
-	{
-		return $this->applyKoreksiToHasilAnalisa($request, $faktor_koreksi, $no_sampel, $parameter, $hasilRow);
-	}
-
-	private function applyKoreksiToHasilAnalisa($request, $faktor_koreksi, $no_sampel, $parameter, $hasilRow)
+	private function applyKoreksiToHasilAnalisa($request, $faktor_koreksi, $hasilRow)
 	{
 		DB::beginTransaction();
 		try {
-			if (!$hasilRow) {
-				$hasilRow = $this->findHasilAnalisaById($request->id);
-			}
-			if (!$hasilRow) {
-				$hasilRow = $this->findActiveHasilAnalisaByParameter($no_sampel, $parameter);
-			}
 			if (!$hasilRow) {
 				return response()->json(['message' => 'Data hasil analisa tidak ditemukan.'], 404);
 			}
@@ -1012,7 +899,12 @@ class WsFinalAirController extends Controller
 			->where('is_active', true)
 			->whereNotNull('approved_atasan_at');
 
-		if (Schema::hasColumn('hasil_analisa_air', 'is_total')) {
+		static $hasIsTotal = null;
+		if ($hasIsTotal === null) {
+			$hasIsTotal = Schema::hasColumn('hasil_analisa_air', 'is_total');
+		}
+
+		if ($hasIsTotal) {
 			$hasilQuery->where(function ($q) {
 				$q->where('is_total', 0)->orWhereNull('is_total');
 			});
@@ -1065,13 +957,6 @@ class WsFinalAirController extends Controller
 			$hasil->setAttribute('lhps', $hasil->approved_tc_at ? 1 : 0);
 			$hasil->setAttribute('note', $input['note'] ?? $input['keterangan'] ?? null);
 
-			if (!empty($input['faktor_koreksi'])) {
-				$hasil->setAttribute('faktor_koreksi', $input['faktor_koreksi']);
-			}
-			if (!empty($input['input_koreksi'])) {
-				$hasil->setAttribute('input_koreksi', $input['input_koreksi']);
-			}
-
 			if ($regulasiId) {
 				$baku = MasterBakumutu::where('parameter', $hasil->nama_parameter)
 					->where('id_regulasi', $regulasiId)
@@ -1104,18 +989,19 @@ class WsFinalAirController extends Controller
 		return HasilAnalisaAir::find($id);
 	}
 
-	private function findActiveHasilAnalisaByParameter(string $noSampel, string $parameter): ?HasilAnalisaAir
+	private function buildApproveWsJobPayloadFromHasilAnalisa(Request $request, HasilAnalisaAir $hasil): array
 	{
-		return HasilAnalisaAir::where('no_sampel', $noSampel)
-			->where('nama_parameter', $parameter)
-			->where('is_active', true)
-			->where(function ($q) {
-				$q->whereNull('percobaan_ke')
-					->orWhere('jenis_pengujian', 'sample')
-					->orWhere('jenis_pengujian', '');
-			})
-			->orderByDesc('id')
-			->first();
+		$input = is_array($hasil->input_analis) ? $hasil->input_analis : [];
+		$nilaiUji = $input['faktor_koreksi'] ?? $hasil->hasil_analisa;
+
+		return array_merge($request->all(), [
+			'data_type' => 'hasil_analisa_air',
+			'id' => $hasil->id,
+			'no_sampel' => $hasil->no_sampel,
+			'parameter' => $hasil->nama_parameter ?? $request->parameter,
+			'template_stp' => $hasil->id_stp ?? $request->template_stp,
+			'nilai_uji' => $nilaiUji,
+		]);
 	}
 
 	private const MAX_KOREKSI_KE = 5;
@@ -1135,13 +1021,7 @@ class WsFinalAirController extends Controller
 		$inputKoreksi = null,
 		bool $incrementKoreksiKe = false
 	): void {
-		$input = is_array($hasilRow->input_analis) ? $hasilRow->input_analis : [];
-		$input['faktor_koreksi'] = $hasilKoreksi;
-		if ($inputKoreksi !== null && $inputKoreksi !== '') {
-			$input['input_koreksi'] = $inputKoreksi;
-		}
-
-		$hasilRow->input_analis = $input;
+		$hasilRow->faktor_koreksi = $hasilKoreksi;
 
 		if ($incrementKoreksiKe && Schema::hasColumn('hasil_analisa_air', 'koreksi_ke')) {
 			$hasilRow->koreksi_ke = (int) ($hasilRow->koreksi_ke ?? 0) + 1;

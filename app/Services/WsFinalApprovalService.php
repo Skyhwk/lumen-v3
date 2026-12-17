@@ -6,6 +6,7 @@ use App\Helpers\HelperSatuan;
 use App\Models\Colorimetri;
 use App\Models\DataLapanganAir;
 use App\Models\Gravimetri;
+use App\Models\HasilAnalisaAir;
 use App\Models\MasterBakumutu;
 use App\Models\OrderDetail;
 use App\Models\Parameter;
@@ -2389,13 +2390,17 @@ class WsFinalApprovalService
             $templateStp  = is_object($data) ? ($data->template_stp ?? null) : ($data['template_stp'] ?? null);
             $idSource     = is_object($data) ? ($data->id ?? null) : ($data['id'] ?? null);
             $dataType     = is_object($data) ? ($data->data_type ?? $data->type ?? null) : ($data['data_type'] ?? $data['type'] ?? null);
+            $kategoriName = self::categoryName($orderDetail->kategori_2);
+            $isAir = mb_strtolower((string) $kategoriName) === 'air';
 
             if ($parameterLab) {
                 $itemSource = null;
                 $nilaiHasilUjiReq = is_object($data) ? ($data->nilai_uji ?? $data->hasil ?? null) : ($data['nilai_uji'] ?? $data['hasil'] ?? null);
 
                 if ($idSource) {
-                    if ($templateStp == 4) {
+                    if ($isAir || $dataType === 'hasil_analisa_air') {
+                        $itemSource = HasilAnalisaAir::find($idSource);
+                    } elseif ($templateStp == 4) {
                         $itemSource = Titrimetri::where('id', $idSource)->first();
                     } elseif ($templateStp == 3) {
                         $itemSource = Gravimetri::where('id', $idSource)->first();
@@ -2422,10 +2427,21 @@ class WsFinalApprovalService
                     }
                 }
 
-                $lhpsStatus = $itemSource ? (int)($itemSource->lhps ?? 1) : 1;
+                if ($itemSource instanceof HasilAnalisaAir) {
+                    $lhpsStatus = $itemSource->approved_tc_at ? 1 : 0;
+                    if (!$parameterLab && $itemSource->nama_parameter) {
+                        $parameterLab = $itemSource->nama_parameter;
+                    }
+                } else {
+                    $lhpsStatus = $itemSource ? (int) ($itemSource->lhps ?? 1) : 1;
+                }
 
                 if ($lhpsStatus === 1) {
                     $nilaiHasilUji = $nilaiHasilUjiReq;
+                    if ($nilaiHasilUji === null && $itemSource instanceof HasilAnalisaAir) {
+                        $input = is_array($itemSource->input_analis) ? $itemSource->input_analis : [];
+                        $nilaiHasilUji = $input['faktor_koreksi'] ?? $itemSource->hasil_analisa;
+                    }
                     if ($nilaiHasilUji === null && $itemSource instanceof Model) {
                         $nilaiHasilUji = self::extractResult($itemSource, $orderDetail);
                     }
