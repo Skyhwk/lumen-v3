@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\api;
 
+use App\Helpers\KoreksiO2Master;
 use App\Models\HistoryAppReject;
 use App\Models\OrderDetail;
 use App\Models\WsValueEmisiCerobong;
@@ -144,7 +145,20 @@ class WsFinalEmisiController extends Controller
 		$data3Arr = $data3->toArray();
 
 		$data = array_merge($data1Arr, $data2Arr, $data3Arr);
+		$orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+			->where('is_active', true)
+			->first();
+		$regulasi = KoreksiO2Master::resolveSampleRegulasi($orderDetail, $request->regulasi);
 
+		foreach ($data as &$item) {
+			$item['koreksi_o2'] = null;
+			$item['regulasi'] = $regulasi;
+			$bakuMutu = KoreksiO2Master::findBakumutu($regulasi, $item['parameter'] ?? null);
+			if ($bakuMutu) {
+				$item['koreksi_o2'] = KoreksiO2Master::availableValue($bakuMutu->koreksi_o2);
+			}
+		}
+		unset($item);
 
 		return Datatables::of($data)->make(true);
 	}
@@ -177,12 +191,12 @@ class WsFinalEmisiController extends Controller
 		DB::beginTransaction();
 		try {
 
-			$faktor_koreksi = (float) $request->faktor_koreksi;
 			$dataLapangan = DataLapanganEmisiCerobong::where('no_sampel', $request->no_sampel)->first();
 
 			$order_detail = OrderDetail::where('no_sampel', $request->no_sampel)->where('is_active', true)->first();
 
 			if ($order_detail != null) {
+				$faktor_koreksi = KoreksiO2Master::resolveFaktor($request, $order_detail, $request->parameter);
 
 				// Ambil seluruh data dari model EmisiC
 				$emisiCerobong = EmisiCerobongHeader::where('no_sampel', $request->no_sampel)
@@ -200,11 +214,11 @@ class WsFinalEmisiController extends Controller
 					$C1_value = $ws_value->f_koreksi_c1 !== null ? floatval($ws_value->f_koreksi_c1) : floatval($ws_value->C1);
 					$hasil = ((21 - $faktor_koreksi) / (21 - floatval($dataLapangan->O2))) * $C1_value;
 					if ($ws_value != null) {
-						$ws_value->input_koreksi = $request->faktor_koreksi;
+						$ws_value->input_koreksi = $faktor_koreksi;
 						$ws_value->nil_koreksi = number_format((float) $hasil, 4, '.', '');
 						// $ws_value->keterangan_koreksi = json_encode($request->jenis_koreksi);
 						$keterangan = $request->jenis_koreksi; // Jenis Koreksi
-						$keterangan[] = 'Angka koreksi ' . $request->faktor_koreksi . '%'; // Menambahkan keterangan angka koreksi
+						$keterangan[] = 'Angka koreksi ' . $faktor_koreksi . '%'; // Menambahkan keterangan angka koreksi
 						$ws_value->keterangan_koreksi = json_encode($keterangan);
 						$ws_value->C3_persen = $dataLapangan->O2;
 						$ws_value->is_active = true;
