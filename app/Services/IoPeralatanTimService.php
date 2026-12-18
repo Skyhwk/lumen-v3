@@ -70,8 +70,44 @@ class IoPeralatanTimService
         return $map;
     }
 
+    /** @return array<int, IoPeralatanTim> */
+    public static function mapByBatchId(string $tanggal): array
+    {
+        return self::indexByTanggal($tanggal)['byBatch'];
+    }
+
     /**
-     * Ambil peralatan aktual aktif yang memuat salah satu batch_id (paling akurat untuk index IO).
+     * Satu tim bisa berangkat ke beberapa perusahaan dengan batch jadwal berbeda.
+     *
+     * @return array{byBatch: array<int, IoPeralatanTim>, byPetugas: array<string, IoPeralatanTim>}
+     */
+    public static function indexByTanggal(string $tanggal): array
+    {
+        $index = ['byBatch' => [], 'byPetugas' => []];
+        if (!Schema::hasTable('io_peralatan_tim')) {
+            return $index;
+        }
+
+        $rows = IoPeralatanTim::query()
+            ->where('is_active', true)
+            ->whereDate('tanggal', $tanggal)
+            ->orderBy('id')
+            ->get(['id', 'petugas_key', 'batch_ids', 'peralatan']);
+
+        foreach ($rows as $row) {
+            if ($row->petugas_key !== null && $row->petugas_key !== '') {
+                $index['byPetugas'][$row->petugas_key] = $row;
+            }
+            foreach (JadwalMobilisasiService::flattenBatchIds($row->batch_ids) as $id) {
+                $index['byBatch'][$id] = $row;
+            }
+        }
+
+        return $index;
+    }
+
+    /**
+     * Ambil peralatan aktual aktif yang memuat salah satu batch_id.
      * Lookup by petugas_key sering gagal karena sampler di jadwal = 1 orang, sementara IO = tim.
      *
      * @param  mixed  $batchIds
@@ -123,6 +159,55 @@ class IoPeralatanTimService
             ->whereDate('tanggal', $tanggal)
             ->where('petugas_key', $petugasKey)
             ->first();
+    }
+
+    public static function resolveTransportDisplay(
+        string $tanggal,
+        $batchIds,
+        string $sampler,
+        ?string $kendaraanJadwal,
+        ?string $driverJadwal
+    ): array {
+        $saved = self::findActive($tanggal, self::normalizePetugasKey($sampler));
+        if (!$saved && Schema::hasTable('io_peralatan_tim')) {
+            // Fallback untuk keberangkatan dengan petugas_key yang berbeda dari data IO.
+            foreach (JadwalMobilisasiService::flattenBatchIds($batchIds) as $id) {
+                $saved = IoPeralatanTim::query()
+                    ->where('is_active', true)
+                    ->whereDate('tanggal', $tanggal)
+                    ->where(function ($query) use ($id) {
+                        $query->whereJsonContains('batch_ids', (int) $id)
+                            ->orWhereJsonContains('batch_ids', (string) $id);
+                    })
+                    ->orderByDesc('id')
+                    ->first();
+                if ($saved) {
+                    break;
+                }
+            }
+        }
+
+        return self::formatTransportDisplay($saved, $kendaraanJadwal, $driverJadwal);
+    }
+
+    public static function formatTransportDisplay(?IoPeralatanTim $saved, ?string $kendaraanJadwal, ?string $driverJadwal): array
+    {
+        $kendaraanJadwal = trim((string) $kendaraanJadwal) ?: null;
+        $driverJadwal = trim((string) $driverJadwal) ?: null;
+        $kendaraanAktual = trim((string) ($saved->kendaraan ?? ''));
+        $driverAktual = trim((string) ($saved->driver ?? ''));
+        $kendaraanAktual = $kendaraanAktual !== '' ? $kendaraanAktual : null;
+        $driverAktual = $driverAktual !== '' ? $driverAktual : null;
+
+        return [
+            'kendaraan_jadwal' => $kendaraanJadwal,
+            'driver_jadwal' => $driverJadwal,
+            'kendaraan_aktual' => $kendaraanAktual,
+            'driver_aktual' => $driverAktual,
+            'kendaraan_display' => $kendaraanAktual ?? $kendaraanJadwal,
+            'driver_display' => $driverAktual ?? $driverJadwal,
+            'source' => $kendaraanAktual !== null || $driverAktual !== null ? 'aktual' : 'jadwal',
+        ];
     }
 
     /**

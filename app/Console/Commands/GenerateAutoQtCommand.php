@@ -14,7 +14,7 @@ class GenerateAutoQtCommand extends Command
     use DispatchesAutoQtJob;
 
     protected $signature = 'generateAutoQt
-                            {--month= : november atau 11-2026}
+                            {--month= : Bulan promo, misalnya desember atau 12-2026}
                             {--januari}
                             {--februari}
                             {--maret}
@@ -32,14 +32,14 @@ class GenerateAutoQtCommand extends Command
                             {--batch= : Chunk size (default 100)}
                             {--item-pause= : Jeda antar email detik (default 1, hanya --all)}
                             {--chunk-pause= : Jeda antar chunk detik (default 0, hanya --all)}
-                            {--dry-run : Hanya simulasi, tanpa copy}
+                            {--dry-run : Hitung estimasi QT, email dan alasan skip tanpa membuat atau mengirim dokumen}
                             {--test : Mode tes: limit kecil}
                             {--email= : Email test (wajib kalau --all --test). Contoh: harold@intilab.com}
                             {--tanggal= : Tanggal penawaran Y-m-d. Kosong = hari ini}
                             {--direct : Langsung PHP, skip Python}
                             {--customer= : Proses satu id_pelanggan saja}';
 
-    protected $description = 'Auto QT: default copy data saja. --all = generate + render + email. Pisah: renderAutoQt / emailAutoQt --promo=ID';
+    protected $description = 'Salin QT nonkontrak terakhir untuk PT tanpa QT nonkontrak aktif maupun order aktif. Tambahkan --all untuk render PDF dan kirim email.';
 
     public function __construct()
     {
@@ -67,18 +67,21 @@ class GenerateAutoQtCommand extends Command
         $window = QuotationAutoQtMonth::parse($month);
         $all = $options['phase'] === QuotationAutoQtJobState::PHASE_ALL;
         $this->info('Preflight generateAutoQt (' . ($all ? 'BUILD + RENDER + EMAIL' : 'BUILD DATA') . ')');
-        $this->line('Bulan     : ' . $window->label() . ' (' . $window->token() . ')');
+        $this->line('Bulan promo: ' . $window->label() . ' (' . $window->token() . ')');
+        $this->line('Tanpa QT nonkontrak aktif maupun order aktif sejak ' . config('quotation_auto.campaigns.auto_qt.inactivity_since') . ' sampai hari ini');
         $this->line('Promo     : ' . $window->promoCode());
         $this->line('Mode      : ' . ($options['dry_run'] ? 'DRY RUN' : ($options['test'] ? 'TEST' : 'PRODUKSI')));
         $this->line('Limit     : ' . ($options['limit'] !== null ? $options['limit'] : ($options['test'] ? '2 (default tes)' : 'semua eligible')));
         $this->line('Tgl QT    : ' . ($options['tanggal_penawaran'] ?: ('hari ini (' . date('Y-m-d') . ')')));
-        if ($all && $options['test']) {
+        if ($options['dry_run']) {
+            $this->info('Simulasi tanpa membuat promo, QT, PDF atau mengirim email.');
+        } elseif ($all && $options['test']) {
             $this->line('Email     : ' . ($options['email'] ?: 'harold@intilab.com') . ' (bukan customer)');
         } elseif ($all) {
             $this->warn('Email     : produksi — ke PIC order + BCC sales/supervisor');
         }
         $this->line('Python    : ' . (!$this->option('direct') && empty($options['dry_run']) && empty($options['customer']) ? 'YA' : 'tidak'));
-        if (!$all) {
+        if (!$all && !$options['dry_run']) {
             $this->line('Berikutnya: renderAutoQt --promo=<id> lalu emailAutoQt --promo=<id>');
             $this->line('Sekaligus : php artisan generateAutoQt --' . $window->token() . ' --all');
         }

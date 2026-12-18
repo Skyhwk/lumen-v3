@@ -4,7 +4,6 @@ namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
 use App\Models\GaAsset;
-use App\Models\IoPeralatanTim;
 use App\Models\Jadwal;
 use App\Models\JadwalMobilisasi;
 use App\Models\JadwalMobilisasiAset;
@@ -80,6 +79,7 @@ class InformasiOperasionalController extends Controller
                 DB::raw('MAX(sp.google_maps_url) as google_maps_url')
             )
             ->where($jadwalTable . '.is_active', true)
+            ->where($jadwalTable . '.status', 1) // Fixed saja; Booking (0) tidak tampil di IO
             ->whereNotNull($jadwalTable . '.no_quotation')
             ->whereDate($jadwalTable . '.tanggal', $tanggal)
             ->groupBy(
@@ -110,41 +110,22 @@ class InformasiOperasionalController extends Controller
 
         $query->orderBy($jadwalTable . '.jam_mulai', 'ASC');
 
-        // Bawaan aktual = level TIM + TANGGAL (bukan per PT).
-        $timPeralatanMap = IoPeralatanTimService::mapByTanggal($tanggal);
+        $timIndex = IoPeralatanTimService::indexByTanggal($tanggal);
 
         return Datatables::of($query)
             ->addColumn('lokasi_penempatan', function ($row) {
                 return $row->nama_cabang ?: 'HEAD OFFICE (Default)';
             })
-            ->addColumn('mobilisasi', function ($row) use ($timPeralatanMap, $tanggal) {
+            ->addColumn('mobilisasi', function ($row) use ($timIndex, $tanggal) {
                 if (empty($row->batch_id)) {
                     $row->status_pengaturan = 'belum_diset';
                     return null;
                 }
 
-                $mobRecord = JadwalMobilisasiService::findActiveByBatchIds($row->batch_id);
-                $isDiset = $mobRecord !== null;
-                $row->status_pengaturan = $isDiset ? 'sudah_diset' : 'belum_diset';
-
-                // jadwal_mobilisasi bisa absen; bawaan aktual tetap dari io_peralatan_tim.
-                $mob = $mobRecord ?: [];
+                $mob = JadwalMobilisasiService::findActiveByBatchIds($row->batch_id) ?: [];
                 $peralatan = $this->decodePeralatan($mob['peralatan_sampling'] ?? []);
-
-                // Prioritas: irisan batch_id (akurat untuk tim multi-sampler),
-                // lalu petugas_key, lalu fallback kolom jadwal_mobilisasi.
-                $peralatanAktual = IoPeralatanTimService::resolvePeralatanForBatches(
-                    $tanggal,
-                    $row->batch_id
-                );
-                if ($peralatanAktual === []) {
-                    $petugasKey = IoPeralatanTimService::normalizePetugasKey($row->sampler ?? '');
-                    if ($petugasKey !== '' && isset($timPeralatanMap[$petugasKey])) {
-                        $peralatanAktual = $timPeralatanMap[$petugasKey];
-                    } elseif (!empty($mob['peralatan_aktual'])) {
-                        $peralatanAktual = $this->decodePeralatan($mob['peralatan_aktual']);
-                    }
-                }
+                $aktual = $this->peralatanAktualIndex($row, $timIndex, $mob);
+                $row->status_pengaturan = $aktual['status_pengaturan'];
 
                 $namaAlat = [];
                 $jumlahAlat = [];
@@ -157,11 +138,9 @@ class InformasiOperasionalController extends Controller
                     $jumlahAlat[] = (int) ($item['jumlah_alat'] ?? $item['jumlah'] ?? 0);
                 }
 
-                $aktualDisplay = $this->buildAktualDisplayLists($peralatanAktual);
-
                 $ketOps = trim(html_entity_decode(strip_tags((string) ($mob['keterangan_operasional'] ?? $mob['keterangan_operasional_sp'] ?? '')), ENT_QUOTES, 'UTF-8'));
 
-                $transport = $this->resolveTransportDisplay(
+                $transport = IoPeralatanTimService::resolveTransportDisplay(
                     $tanggal,
                     $row->batch_id,
                     $row->sampler ?? '',
@@ -169,7 +148,7 @@ class InformasiOperasionalController extends Controller
                     $row->driver ?? null
                 );
 
-                return [
+                return $aktual + [
                     'id' => $mob['id'] ?? null,
                     'tujuan_sampling' => $mob['tujuan_sampling'] ?? null,
                     'waktu_berangkat' => $mob['waktu_berangkat'] ?? null,
@@ -187,11 +166,6 @@ class InformasiOperasionalController extends Controller
                     'nama_alat' => $namaAlat,
                     'jumlah_alat_list' => $jumlahAlat,
                     'jumlah_alat' => $this->requestCount($peralatan),
-                    'peralatan_aktual' => $peralatanAktual,
-                    'nama_alat_aktual' => $aktualDisplay['nama'],
-                    'jumlah_alat_aktual' => $aktualDisplay['jumlah'],
-                    'kode_aset_aktual' => $aktualDisplay['kode'],
-                    'has_peralatan_aktual' => count($aktualDisplay['nama']) > 0,
                     'kendaraan_jadwal' => $transport['kendaraan_jadwal'],
                     'driver_jadwal' => $transport['driver_jadwal'],
                     'kendaraan_aktual' => $transport['kendaraan_aktual'],
@@ -201,19 +175,7 @@ class InformasiOperasionalController extends Controller
                     'transport_source' => $transport['source'],
                 ];
             })
-            ->addColumn('status_pengaturan', function ($row) {
-                // Sumber status: record aktif jadwal_mobilisasi yang terhubung batch_id.
-                // Independent dari isi tampilan fallback peralatan/tim.
-                if (empty($row->batch_id)) {
-                    return 'belum_diset';
-                }
-                if (isset($row->status_pengaturan) && in_array($row->status_pengaturan, ['belum_diset', 'sudah_diset'], true)) {
-                    return $row->status_pengaturan;
-                }
-                return JadwalMobilisasiService::findActiveRecordByBatchIds($row->batch_id)
-                    ? 'sudah_diset'
-                    : 'belum_diset';
-            })
+            ->addColumn('status_pengaturan', fn ($row) => $row->status_pengaturan ?? 'belum_diset')
             ->addColumn('keterangan_qs', function ($row) {
                 $items = array_merge(
                     $this->parseJsonList($row->qs_tambahan ?? null, true),
@@ -706,7 +668,7 @@ class InformasiOperasionalController extends Controller
         $tanggalEnd = $tanggal
             ? JadwalMobilisasiService::resolveEndDate($tanggal, $durasi)
             : null;
-        $transport = $this->formatTransportDisplay($transportSaved, $kendaraanFromJadwal, $driverFromJadwal);
+        $transport = IoPeralatanTimService::formatTransportDisplay($transportSaved, $kendaraanFromJadwal, $driverFromJadwal);
 
         return response()->json([
             'petugas_sampling' => $petugas,
@@ -923,6 +885,7 @@ class InformasiOperasionalController extends Controller
             $peralatan,
             $idCabang,
             $batchGroups,
+            $existingTim,
             $beforePeralatan,
             $hasDriverInput,
             $hasKendaraanInput,
@@ -930,6 +893,14 @@ class InformasiOperasionalController extends Controller
             $kendaraan,
             &$record
         ) {
+            // Modal hanya mengirim jadwal di tab aktif. Pertahankan jadwal tim di tab lain.
+            if ($existingTim) {
+                $current = $existingTim->newQuery()->whereKey($existingTim->id)->lockForUpdate()->first();
+                if ($current && $current->is_active) {
+                    $flatBatchIds = JadwalMobilisasiService::flattenBatchIds([$current->batch_ids, $flatBatchIds]);
+                }
+            }
+
             $record = IoPeralatanTimService::upsert(
                 $tanggal,
                 $petugas,
@@ -1721,75 +1692,42 @@ class InformasiOperasionalController extends Controller
         return [];
     }
 
-    /**
-     * Tentukan plat/driver tampilan: aktual IO jika sudah disimpan, else dari jadwal SP.
-     *
-     * @return array{
-     *   kendaraan_jadwal:?string,
-     *   driver_jadwal:?string,
-     *   kendaraan_aktual:?string,
-     *   driver_aktual:?string,
-     *   kendaraan_display:?string,
-     *   driver_display:?string,
-     *   source:string
-     * }
-     */
-    private function resolveTransportDisplay(
-        string $tanggal,
-        $batchId,
-        string $sampler,
-        $kendaraanJadwal,
-        $driverJadwal
-    ): array {
-        $saved = null;
-        if (Schema::hasTable('io_peralatan_tim')) {
-            $petugasKey = IoPeralatanTimService::normalizePetugasKey($sampler);
-            if ($petugasKey !== '') {
-                $saved = IoPeralatanTimService::findActive($tanggal, $petugasKey);
+    private function peralatanAktualIndex($row, array $timIndex, array $mob): array
+    {
+        $ids = JadwalMobilisasiService::flattenBatchIds($row->batch_id);
+        $items = [];
+        // Seperti IO satu tab, cari irisan batch dulu, lalu bawaan tim pada tanggal yang sama.
+        foreach ($ids as $id) {
+            if (isset($timIndex['byBatch'][$id])) {
+                $items = JadwalMobilisasiService::normalizePeralatanList($timIndex['byBatch'][$id]->peralatan);
+                break;
             }
-            if (!$saved) {
-                // Fallback: cari row yang memuat salah satu batch (tim multi-PT).
-                foreach (JadwalMobilisasiService::flattenBatchIds($batchId) as $bid) {
-                    $hit = IoPeralatanTim::query()
-                        ->where('is_active', true)
-                        ->whereDate('tanggal', $tanggal)
-                        ->where(function ($q) use ($bid) {
-                            $q->whereJsonContains('batch_ids', (int) $bid)
-                                ->orWhereJsonContains('batch_ids', (string) $bid);
-                        })
-                        ->orderByDesc('id')
-                        ->first();
-                    if ($hit) {
-                        $saved = $hit;
-                        break;
-                    }
+        }
+
+        if ($items === []) {
+            $key = IoPeralatanTimService::normalizePetugasKey($row->sampler ?? '');
+            if ($key !== '' && isset($timIndex['byPetugas'][$key])) {
+                $items = JadwalMobilisasiService::normalizePeralatanList($timIndex['byPetugas'][$key]->peralatan);
+            } elseif (!empty($mob['peralatan_aktual'])) {
+                $legacyIds = JadwalMobilisasiService::flattenBatchIds($mob['batch_id'] ?? $mob['batch_jadwal_ids'] ?? []);
+                if (array_intersect($ids, $legacyIds)) {
+                    $items = JadwalMobilisasiService::normalizePeralatanList($mob['peralatan_aktual']);
                 }
             }
         }
 
-        return $this->formatTransportDisplay($saved, $kendaraanJadwal, $driverJadwal);
-    }
-
-    private function formatTransportDisplay(?IoPeralatanTim $saved, ?string $kendaraanJadwal, ?string $driverJadwal): array
-    {
-        $kendaraanJadwal = trim((string) $kendaraanJadwal) ?: null;
-        $driverJadwal = trim((string) $driverJadwal) ?: null;
-        $kendaraanAktual = ($saved && $saved->kendaraan !== null && trim((string) $saved->kendaraan) !== '')
-            ? trim((string) $saved->kendaraan)
-            : null;
-        $driverAktual = ($saved && $saved->driver !== null && trim((string) $saved->driver) !== '')
-            ? trim((string) $saved->driver)
-            : null;
-        $hasAktual = $kendaraanAktual !== null || $driverAktual !== null;
+        $display = $this->buildAktualDisplayLists($items);
+        // Sama dengan validasi Simpan Bawaan Tim, minimal satu unit berkode aset.
+        $isDiset = !empty(array_filter($display['kode']));
 
         return [
-            'kendaraan_jadwal' => $kendaraanJadwal,
-            'driver_jadwal' => $driverJadwal,
-            'kendaraan_aktual' => $kendaraanAktual,
-            'driver_aktual' => $driverAktual,
-            'kendaraan_display' => $kendaraanAktual ?? $kendaraanJadwal,
-            'driver_display' => $driverAktual ?? $driverJadwal,
-            'source' => $hasAktual ? 'aktual' : 'jadwal',
+            'status_pengaturan' => $isDiset ? 'sudah_diset' : 'belum_diset',
+            'is_diset' => $isDiset,
+            'peralatan_aktual' => $items,
+            'nama_alat_aktual' => $display['nama'],
+            'jumlah_alat_aktual' => $display['jumlah'],
+            'kode_aset_aktual' => $display['kode'],
+            'has_peralatan_aktual' => $display['nama'] !== [],
         ];
     }
 
@@ -1803,7 +1741,7 @@ class InformasiOperasionalController extends Controller
     private function buildAktualDisplayLists(array $items): array
     {
         $byNama = [];
-        foreach (JadwalMobilisasiService::normalizePeralatanList($items) as $item) {
+        foreach ($items as $item) {
             $nama = trim((string) ($item['nama_alat'] ?? ''));
             if ($nama === '') {
                 continue;

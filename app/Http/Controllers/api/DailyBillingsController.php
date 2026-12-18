@@ -53,6 +53,7 @@ class DailyBillingsController extends Controller
         $invoices = Invoice::with('followup_billings') // Data followup diambil lewat sini saja
         ->select(
             'invoice.no_invoice',
+            DB::raw('MAX(invoice.no_proforma_invoice) AS no_proforma_invoice'),
             DB::raw('COALESCE(MAX(order_header.nama_perusahaan), MAX(order_header.konsultan)) AS nama_customer'),
             DB::raw('MAX(order_header.konsultan) AS consultant'),
             DB::raw('MAX(daily_qsd_sales.sales_nama) AS sales_nama'),

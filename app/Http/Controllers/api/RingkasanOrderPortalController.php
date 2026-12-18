@@ -268,7 +268,7 @@ class RingkasanOrderPortalController extends Controller
                 }
             }
              $searchInvoice = Invoice::where('no_quotation',$ambilDB->no_quotation)
-             ->select('no_invoice','filename','upload_file')
+             ->select('no_invoice', 'no_proforma_invoice', 'is_proforma_invoice', 'filename', 'upload_file')
              ->where('is_active',true)
              ->get();
              if($searchInvoice->isNotEmpty()){
@@ -278,6 +278,8 @@ class RingkasanOrderPortalController extends Controller
                     $encodedContent = $this->encode($realPath);
                     $data =[
                         "nomor_invoice" =>$inv->no_invoice,
+                         "no_proforma_invoice" => $inv->no_proforma_invoice,
+                         "is_proforma_invoice" => (int) ($inv->is_proforma_invoice ?? 0),
                         "filename" => $encodedContent
                     ];
                     array_push($noInvoice,$data);

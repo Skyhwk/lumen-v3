@@ -379,7 +379,12 @@ class DraftUdaraKebisinganPersonalController extends Controller
                 ->pluck('no_sampel');
 
             // Ambil data KebisinganHeader + relasinya
-            $kebisinganData = KebisinganHeader::with('ws_udara', 'data_lapangan', 'data_lapangan_personal')
+            $relations = ['ws_udara', 'data_lapangan', 'data_lapangan_personal'];
+            if (!$cekLhp) {
+                $relations['orderDetail'] = fn ($query) => $query->where('is_active', true);
+            }
+
+            $kebisinganData = KebisinganHeader::with($relations)
                 ->whereIn('no_sampel', $orders)
                 ->where('is_approved', 1)
                 ->where('is_active', 1)
@@ -388,9 +393,19 @@ class DraftUdaraKebisinganPersonalController extends Controller
 
             // Mapping data ke array associative
             $mappedData = $kebisinganData->map(function ($val) {
-                $tanggal_sampling = OrderDetail::where('no_sampel', $val->no_sampel)->where('is_active', 1)->first()->tanggal_sampling;
+                $keteranganOrder = '';
+                if ($val->relationLoaded('orderDetail')) {
+                    $orderDetail = $val->orderDetail;
+                    $keteranganOrder = trim((string) ($orderDetail->keterangan_1 ?? ''));
+                    $tanggal_sampling = $orderDetail->tanggal_sampling ?? null;
+                } else {
+                    $tanggal_sampling = OrderDetail::where('no_sampel', $val->no_sampel)->where('is_active', 1)->first()->tanggal_sampling;
+                }
+
                 return [
-                    'lokasi_keterangan' => $val->data_lapangan_personal->departemen ?? null,
+                    'lokasi_keterangan' => $keteranganOrder !== ''
+                        ? $keteranganOrder
+                        : ($val->data_lapangan_personal->departemen ?? null),
                     'paparan'          => $this->durasiPaparan($val->data_lapangan_personal->waktu_pengukuran) ?? null,
                     'nama_pekerja'     => $val->data_lapangan_personal->keterangan ?? null,
                     'id'              => $val->id,
@@ -544,6 +559,7 @@ class DraftUdaraKebisinganPersonalController extends Controller
                 OrderDetail::where('cfr', $request->cfr)
                     ->whereIn('no_sampel', $noSampel)
                     ->where('is_active', true)
+                    ->where('status', 2)
                     ->update([
                         'is_approve' => 1,
                         'status' => 3,
@@ -570,7 +586,7 @@ class DraftUdaraKebisinganPersonalController extends Controller
 
                 if ($qr != null) {
                     $dataQr = json_decode($qr->data);
-                    $dataQr->Tanggal_Pengesahan = Carbon::now()->format('Y-m-d H:i:s');
+                    $dataQr->Tanggal_Pengesahan = Carbon::parse($data->tanggal_lhp)->locale('id')->isoFormat('DD MMMM YYYY');
                     $dataQr->Disahkan_Oleh = $data->nama_karyawan;
                     $dataQr->Jabatan = $data->jabatan_karyawan;
                     $qr->data = json_encode($dataQr);
@@ -675,6 +691,7 @@ class DraftUdaraKebisinganPersonalController extends Controller
             $noSampel = array_map('trim', explode(",", $request->no_sampel));
             OrderDetail::where('cfr', $request->no_lhp)
                 ->whereIn('no_sampel', $noSampel)
+                ->where('status', 2)
                 ->update([
                     'status' => 1
                 ]);

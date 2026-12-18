@@ -79,6 +79,14 @@ class EmployeeAdjustmentWorkflowResolver
         return abs($gaji) > 0 || abs($tunj) > 0;
     }
 
+    public function shouldApplySalaryAdjustment(SalaryAdjustmentRequest $record): bool
+    {
+        return $this->recordHasSalaryAdjustment($record) && (
+            round((float) $record->requested_gaji_pokok, 2) !== round((float) $record->current_gaji_pokok, 2)
+            || round((float) $record->requested_tunjangan_kerja, 2) !== round((float) $record->current_tunjangan_kerja, 2)
+        );
+    }
+
     public function resolveScheduledApplyDate(array $payload, string $requestType): ?Carbon
     {
         $type = EmployeeAdjustmentTypeRegistry::normalizeType($requestType);

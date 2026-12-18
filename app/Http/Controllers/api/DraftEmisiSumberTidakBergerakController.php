@@ -755,23 +755,23 @@ class DraftEmisiSumberTidakBergerakController extends Controller
             return (string) $ws['nil_koreksi'];
         }
 
-        $index = $satuan ? $getSatuan->emisi($satuan) : null;
+        // $index = $satuan ? $getSatuan->emisi($satuan) : null;
 
-        if ($index === null) {
-            for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
-                $key = $i === 0 ? 'f_koreksi_c' : 'f_koreksi_c' . $i;
-                if (! empty($ws[$key])) {
-                    return (string) $ws[$key];
-                }
-            }
+        // if ($index === null) {
+        //     for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
+        //         $key = $i === 0 ? 'f_koreksi_c' : 'f_koreksi_c' . $i;
+        //         if (! empty($ws[$key])) {
+        //             return (string) $ws[$key];
+        //         }
+        //     }
 
-            return null;
-        }
+        //     return null;
+        // }
 
-        $fKoreksiKey = "f_koreksi_c$index";
-        if (isset($ws[$fKoreksiKey]) && $ws[$fKoreksiKey] !== null && $ws[$fKoreksiKey] !== '') {
-            return (string) $ws[$fKoreksiKey];
-        }
+        // $fKoreksiKey = "f_koreksi_c$index";
+        // if (isset($ws[$fKoreksiKey]) && $ws[$fKoreksiKey] !== null && $ws[$fKoreksiKey] !== '') {
+        //     return (string) $ws[$fKoreksiKey];
+        // }
 
         return null;
     }

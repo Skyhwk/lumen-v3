@@ -4,99 +4,22 @@ namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
-use Yajra\Datatables\Datatables;
+use App\Services\WorksheetAirIndex;
 use App\Models\Colorimetri;
 use App\Models\Titrimetri;
 use App\Models\Gravimetri;
 use App\Models\ParameterTotal;
 use App\Models\AnalisParameter;
 use App\Models\TemplateStp;
-use App\Models\OrderDetail;
 use App\Models\WsValueAir;
 use Carbon\Carbon;
 use DB;
 
 class TotalAirController extends Controller
 {
-    public function index(Request $request){
-        $data = Colorimetri::with('ws_value', 'order_detail')
-            ->where('colorimetri.is_approved', $request->approve)
-            ->where('colorimetri.is_active', true)
-            ->where('colorimetri.is_total', false)
-            ->where('colorimetri.template_stp', $request->template_stp)
-            ->select('colorimetri.*')
-            ->orderByRaw("
-                CASE 
-                    WHEN colorimetri.tanggal_terima IS NULL THEN 1
-                    ELSE 0
-                END,
-                colorimetri.tanggal_terima DESC
-            ");
-        return Datatables::of($data)
-            ->addColumn('tanggal_terima', function ($item) {
-                return $item->order_detail->tanggal_terima ?? '-';
-            })
-
-            ->addColumn('kategori_3', function ($item) {
-                return $item->order_detail->kategori_3 ?? '-';
-            })
-
-            ->filterColumn('tanggal_terima', function ($query, $keyword) {
-                $query->whereHas('order_detail', function ($query) use ($keyword) {
-                    $query->where('tanggal_terima', 'like', "%{$keyword}%");
-                });
-            })
-
-            ->filterColumn('kategori_3', function ($query, $keyword) {
-                $query->whereHas('order_detail', function ($query) use ($keyword) {
-                    $query->where('kategori_3', 'like', "%{$keyword}%");
-                });
-            })
-
-            ->filterColumn('hasil', function ($query, $keyword) {
-                $query->whereHas('ws_value', function ($query) use ($keyword) {
-                    $query->where('hasil', 'like', "%{$keyword}%");
-                });
-            })
-
-            ->filterColumn('ws_value.hasil', function ($query, $keyword) {
-                $query->whereHas('ws_value', function ($query) use ($keyword) {
-                    $query->where('hasil', 'like', "%{$keyword}%");
-                });
-            })
-
-            ->filter(function ($query) use ($request) {
-
-                if ($request->has('columns')) {
-                    $columns = $request->get('columns');
-
-                    foreach ($columns as $column) {
-
-                        if (!empty($column['search']['value'])) {
-
-                            $columnName = $column['name'] ?: $column['data'];
-                            $searchValue = $column['search']['value'];
-
-                            // HANYA BOLEH FILTER KOLOM colorimetri
-                            if (in_array($columnName, [
-                                'no_sampel',
-                                'parameter',
-                                'jenis_pengujian',
-                                'approved_by',
-                                'approved_at',
-                                'created_at',
-                                'created_by',
-                                'note',
-                                'notes_reject'
-                            ])) {
-                                $query->where("colorimetri.$columnName", 'like', "%{$searchValue}%");
-                            }
-
-                        }
-                    }
-                }
-            })
-        ->make(true);
+    public function index(Request $request)
+    {
+        return WorksheetAirIndex::make($request, new Colorimetri());
     }
 
     public function showDetail(Request $request){

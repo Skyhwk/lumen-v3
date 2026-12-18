@@ -548,12 +548,13 @@ class DraftEmisiSumberBergerakController extends Controller
             // CASE 2: Ambil dari lapangan (SELALU dijalankan)
             //         lalu GABUNG dengan $data_entry dari LHP
             // =============================================
-            $order_details = OrderDetail::where('cfr', $request->cfr)
+            $order_details = OrderDetail::where('cfr', $request->cfr)->where('status', '2')
                 ->where('is_active', true)->get();
             $no_sampel = $order_details->pluck('no_sampel')->toArray();
 
             // Hindari duplikat: kecualikan no_sampel yang sudah ada di $data_entry
             $existing_sampel = array_column($data_entry, 'no_sampel');
+            $isNewDraft = $cek_lhp->isEmpty();
 
             $lapangan = DataLapanganEmisiKendaraan::with('emisiOrder.kendaraan', 'detail')
                 ->whereIn('no_sampel', $no_sampel)
@@ -591,9 +592,15 @@ class DraftEmisiSumberBergerakController extends Controller
                     $tanggal_sampling = $order_details
                         ->where('no_sampel', $lap->no_sampel)->first()->tanggal_terima ?? null;
 
+                    $namaKendaraan = $lap->detail->keterangan_1 ?? null;
+                    if ($isNewDraft) {
+                        $namaKendaraan = trim((string) $namaKendaraan);
+                        $namaKendaraan = $namaKendaraan !== '' ? $namaKendaraan : null;
+                    }
+
                     $data_entry[] = [
                         'no_sampel'        => $lap->no_sampel,
-                        'nama_kendaraan'   => $lap->detail->keterangan_1 ?? $kendaraan->merk_kendaraan ?? '-',
+                        'nama_kendaraan'   => $namaKendaraan ?? $kendaraan->merk_kendaraan ?? '-',
                         'bobot'            => $kendaraan->bobot_kendaraan ?? '-',
                         'tahun'            => $kendaraan->tahun_pembuatan ?? '-',
                         'hasil_co'         => MdlEmisiKendaraanService::format($lap->co, 'CO', $mdlCtx, $bakuParam['CO']),
@@ -721,6 +728,7 @@ class DraftEmisiSumberBergerakController extends Controller
             }
 
             OrderDetail::where('cfr', $data->cfr)
+                ->where('status', 2)
                 ->update([
                     'status' => 1
                 ]);
@@ -876,6 +884,7 @@ class DraftEmisiSumberBergerakController extends Controller
                 OrderDetail::where('cfr', $request->no_lhp)
                     ->whereIn('no_sampel', $noSampel)
                     ->where('is_active', true)
+                    ->where('status', 2)
                     ->update([
                         'is_approve' => 1,
                         'status' => 3,
@@ -912,7 +921,7 @@ class DraftEmisiSumberBergerakController extends Controller
 
                 if ($qr != null) {
                     $dataQr = json_decode($qr->data);
-                    $dataQr->Tanggal_Pengesahan = Carbon::now()->format('Y-m-d H:i:s');
+                    $dataQr->Tanggal_Pengesahan = Carbon::parse($data->tanggal_lhp)->locale('id')->isoFormat('DD MMMM YYYY');
                     $dataQr->Disahkan_Oleh = $pengesahan->nama_karyawan ?? 'Abidah Walfathiyyah';
                     $dataQr->Jabatan = $pengesahan->jabatan_karyawan ?? 'Technical Control Supervisor';
                     $qr->data = json_encode($dataQr);
