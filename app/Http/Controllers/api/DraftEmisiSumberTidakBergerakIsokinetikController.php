@@ -194,6 +194,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                     $detail->spesifikasi_metode = $request->spesifikasi_metode[$key] ?? null;
                     $detail->satuan             = $request->satuan[$key] ?? null;
                     $detail->baku_mutu          = $request->baku_mutu[$key] ?? null;
+                    $detail->attr               = $request->attr[$key] ?? null;
 
                     $detail->save();
 
@@ -216,6 +217,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                             $custom->spesifikasi_metode = $request->custom_methode[$page][$param] ?? null;
                             $custom->satuan             = $request->custom_satuan[$page][$param] ?? null;
                             $custom->baku_mutu          = $request->custom_baku_mutu[$page][$param] ?? null;
+                            $custom->attr               = $request->custom_attr[$page][$param] ?? null;
                             $custom->save();
                         }
                     }
@@ -395,6 +397,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                         'methode'       => $val['spesifikasi_metode'],
                         'baku_mutu'     => $val['baku_mutu'],
                         'akr'           => $val['akr'],
+                        'attr'          => $val['attr'],
                     ];
 
                     $methodUsed[] = $val['spesifikasi_metode'];
@@ -451,21 +454,23 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
 
                         if (! empty($groupedCustom[$page])) {
                             foreach ($groupedCustom[$page] as $val) {
-                                if($page == count($regulasi_custom) - 1) {
+                                if ($page == count($regulasi_custom) - 1) {
                                     $additionPage1[] = [
                                         'parameter' => $val['parameter'],
                                         'hasil_uji' => $val['hasil_uji'],
                                         'baku_mutu' => $val['baku_mutu'],
                                         'satuan' => $val['satuan'],
                                         'spesifikasi_method' => $val['spesifikasi_metode'] ?? '-',
+                                        'attr' => $val['attr'],
                                     ];
-                                } elseif($page == count($regulasi_custom)){
+                                } elseif ($page == count($regulasi_custom)) {
                                     $additionPage2[] = [
                                         'parameter' => $val['parameter'],
                                         'hasil_uji' => $val['hasil_uji'],
                                         'baku_mutu' => $val['baku_mutu'],
                                         'satuan' => $val['satuan'],
                                         'spesifikasi_method' => $val['spesifikasi_metode'] ?? '-',
+                                        'attr' => $val['attr'],
                                     ];
                                 } else {
                                     $data_custom[$id_regulasi][] = [
@@ -479,6 +484,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                         'methode'       => $val['spesifikasi_metode'],
                                         'baku_mutu'     => $val['baku_mutu'],
                                         'akr'           => $val->akr,
+                                        'attr'          => $val['attr'],
                                     ];
                                 }
                             }
@@ -548,7 +554,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
 
                     $parameters = collect(json_decode($parameter))->map(fn($item) => ['id' => explode(";", $item)[0], 'parameter' => explode(";", $item)[1]]);
                     $mdlEmisi = MdlEmisi::whereIn('parameter_id', $parameters->pluck('id'))->get();
-                    
+
                     $getHasilUji = function ($index, $parameterId, $hasilUji) use ($mdlEmisi) {
                         if ($hasilUji && $hasilUji !== "-" && $hasilUji !== "##" && !str_contains($hasilUji, '<')) {
                             $colToSearch = "C$index";
@@ -562,7 +568,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                     };
 
                     foreach ($data as $val) {
-                        if($model === IsokinetikHeader::class){
+                        if ($model === IsokinetikHeader::class) {
                             $hasilIsokinetik = json_decode($val->ws_value_cerobong->hasil_isokinetik, true);
 
                             // berat_molekul_kering
@@ -573,6 +579,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                     'baku_mutu' => '-',
                                     'satuan' => 'g/gmol',
                                     'spesifikasi_method' => 'SNI 7117.15:2009',
+                                    'attr' => '',
                                 ];
                             }
                             // kadar_uap_air
@@ -583,6 +590,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                     'baku_mutu' => '-',
                                     'satuan' => '%',
                                     'spesifikasi_method' => 'SNI 7117.16:2009',
+                                    'attr' => '',
                                 ];
                             }
                             // kecepatan_volumetrik_aktual
@@ -593,6 +601,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                     'baku_mutu' => '-',
                                     'satuan' => 'm³/s',
                                     'spesifikasi_method' => 'SNI 7117.14:2009',
+                                    'attr' => '',
                                 ];
                             }
                             // traverse_poin_partikulat
@@ -603,6 +612,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                     'baku_mutu' => '-',
                                     'satuan' => '-',
                                     'spesifikasi_method' => 'SNI 7117.13:2009',
+                                    'attr' => '',
                                 ];
                             }
                             // persen_sampling_isokinetik
@@ -613,6 +623,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                     'baku_mutu' => '90-110',
                                     'satuan' => '%',
                                     'spesifikasi_method' => 'SNI 7117.17:2009',
+                                    'attr' => '',
                                 ];
                             }
 
@@ -620,7 +631,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                         } else {
                             $entry      = $this->formatEntry($val, $request->regulasi, $methodsUsed, $getHasilUji);
                             $mainData[] = $entry;
-    
+
                             if ($request->other_regulasi) {
                                 foreach ($request->other_regulasi as $id_regulasi) {
                                     $otherRegulations[$id_regulasi][] = $this->formatEntry($val, $id_regulasi, $methodsUsed, $getHasilUji);
@@ -646,16 +657,16 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                 $resultMethods = array_values(array_unique(array_merge($methodsUsed, $defaultMethods)));
 
                 $additionPage1 = collect($additionPage1)
-                    ->sortBy(fn ($item) => mb_strtolower($item['parameter']))
+                    ->sortBy(fn($item) => mb_strtolower($item['parameter']))
                     ->values()
                     ->toArray();
 
                 $additionPage2 = collect($additionPage2)
-                    ->sortBy(fn ($item) => mb_strtolower($item['parameter']))
+                    ->sortBy(fn($item) => mb_strtolower($item['parameter']))
                     ->values()
                     ->toArray();
 
-                return response()->json([ 
+                return response()->json([
                     'status'             => true,
                     'data'               => $mainData,
                     'next_page'          => $otherRegulations,
@@ -701,6 +712,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                 ? (str_contains($bakumutu->akreditasi, 'AKREDITASI') ? '' : 'ẍ')
                 : 'ẍ'
             ),
+            'attr'          => '',
         ];
 
         if ($bakumutu && $bakumutu->method) {
@@ -710,16 +722,18 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
             $methodsUsed[]      = $bakumutu->method;
         }
 
-        if($entry['C'] == '##'){
+        if ($entry['C'] == '##') {
             $entry['terkoreksi'] = '-';
             $entry['methode'] = '-';
             $entry['baku_mutu'] = ['-'];
+            $entry['attr'] = '';
         }
 
         return $entry;
     }
 
-    private function buildPage3($data){
+    private function buildPage3($data)
+    {
         // Mapping sesuai PDF
         $mapping = [
             'traverse_poin_partikulat' => ['Titik Lintas Partikulat', 'Titik', 'Perhitungan'],
@@ -743,7 +757,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
             'volume_uap_air' => ['Volume Uap Air Sampel Gas (Standar)', 'm³', 'Pengukuran'],
             'kecepatan_volumetrik_standar' => ['Kecepatan Volumetrik Standar', 'm³/s', 'Perhitungan'],
             'uap_air_dalam_aliran_gas' => ['Kadar Uap Air', '%', 'Perhitungan'],
-            'koefisien_dry_gas' => ['Koefisien Dry Gas Meter', '-', 'Kalibrasi'], 
+            'koefisien_dry_gas' => ['Koefisien Dry Gas Meter', '-', 'Kalibrasi'],
             'delta_h_calibrate' => ['Δh Calibrate', 'mm H₂O', 'Kalibrasi'],
             'volume_sampel_dari_dry_gas' => ['Volume Sampel dari Dry Gas Meter', 'm³', 'Pengukuran'],
             'volume_sampel_gas_standar' => ['Volume Sampel Gas (Standar)', 'm³', 'Perhitungan'],
@@ -808,6 +822,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                 'baku_mutu' => '-',
                 'satuan' => $satuan,
                 'spesifikasi_method' => $method,
+                'attr' => '',
             ];
         }
 
@@ -865,7 +880,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                     break;
                 }
             }
-            
+
             // Kalau belum ketemu, cari dari C...C10
             for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
                 $key = $i === 0 ? 'C' : "C$i";
@@ -880,7 +895,6 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                 if (! empty($nilai)) {
                     break;
                 }
-
             }
 
             $nilai = $nilai ?? '-';
@@ -892,9 +906,8 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
             $fkoreksiKey = "f_koreksi_c$index";
             $nilai = $ws[$fkoreksiKey] ?? $ws[$hasilKey] ?? '-';
         }
-        
-        return $getHasilUji($index, Parameter::where(['id_kategori' => 5, 'nama_lab' => $val->parameter, 'is_active' => true])->first()->id, $nilai);
 
+        return $getHasilUji($index, Parameter::where(['id_kategori' => 5, 'nama_lab' => $val->parameter, 'is_active' => true])->first()->id, $nilai);
     }
 
     private function getKoreksi($val, $satuan)
@@ -929,7 +942,6 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
         }
 
         return $nilai;
-
     }
 
     public function handleReject(Request $request)
@@ -1127,7 +1139,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                 }
 
                 $orderHeader = OrderHeader::where('id', $cekDetail->id_order_header)
-                ->first();
+                    ->first();
 
                 EmailLhpRilisHelpers::run([
                     'cfr'              => $request->cfr,

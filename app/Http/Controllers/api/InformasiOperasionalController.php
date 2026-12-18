@@ -118,6 +118,7 @@ class InformasiOperasionalController extends Controller
             })
             ->addColumn('mobilisasi', function ($row) use ($timIndex, $tanggal) {
                 if (empty($row->batch_id)) {
+                    $row->status_pengaturan = 'belum_diset';
                     return null;
                 }
 
@@ -157,6 +158,8 @@ class InformasiOperasionalController extends Controller
                     'rute_perjalanan' => $mob['rute_perjalanan'] ?? null,
                     'estimasi_perjalanan' => $mob['estimasi_perjalanan'] ?? null,
                     'status_rilis_io' => $mob['status_rilis_io'] ?? 'draft',
+                    'status_pengaturan' => $row->status_pengaturan,
+                    'is_diset' => $isDiset,
                     'has_keterangan' => $ketOps !== '',
                     'keterangan_operasional' => $ketOps,
                     'peralatan_summary' => $this->requestSummary($peralatan),

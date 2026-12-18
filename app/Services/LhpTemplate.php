@@ -213,17 +213,18 @@ class LhpTemplate
         $showKan = $this->showKan;
         $filename = $prefix . '-' . $namaFile . '.pdf';
         $filePath = $dir . '/' . $filename;
-        
+
         $htmlBody = null;
         $htmlHeader = view($this->directoryDefault . '.header', compact('header', 'detail',  'mode', 'view', 'showKan'))->render();
         $htmlFooter = view($this->directoryDefault . '.footer', ['header' => $header, 'detail' => $detail, 'mode' => $mode, 'last' => false])->render();
         $htmlLastFooter = view($this->directoryDefault . '.footer', compact('header', 'detail',  'mode', 'last'))->render();
         if ($header->getTable() === 'lhps_air_header') {
-            $isJustBiota = $detail->every(fn ($d) =>
+            $isJustBiota = $detail->every(
+                fn($d) =>
                 !empty($d->hasil_uji_json)
-                && !empty(json_decode($d->hasil_uji_json, true))
+                    && !empty(json_decode($d->hasil_uji_json, true))
             );
-            if(!$isJustBiota){
+            if (!$isJustBiota) {
                 $htmlBody = view($view . '.left', compact('header', 'detail',  'mode'))->render();
             }
 
@@ -234,7 +235,6 @@ class LhpTemplate
                 $isFirst = $key === 0 ? true : false;
                 $biotaBody[$key] = view($view . '.biota', compact('header', 'value', 'mode', 'isJustBiota', 'isFirst'))->render();
                 $biotaHeader[$key] = view($view . '.biotaHeader', compact('header', 'value', 'mode', 'view', 'showKan', 'is_custom', 'page'))->render();
-                
             }
         } else {
             $htmlBody = view($view . '.left', compact('header', 'detail',  'mode'))->render();
@@ -248,15 +248,17 @@ class LhpTemplate
                 $htmlCustomLastFooter[$page] = view($this->directoryDefault . '.footer', compact('header', 'detail', 'custom', 'mode', 'last'))->render();
                 if ($header->getTable() === 'lhps_air_header') {
                     // dd($custom);
-                    $isJustBiota = collect($custom)->every(fn ($d) =>
+                    $isJustBiota = collect($custom)->every(
+                        fn($d) =>
                         !empty($d['hasil_uji_json'])
-                        && !empty(json_decode($d['hasil_uji_json'], true))
+                            && !empty(json_decode($d['hasil_uji_json'], true))
                     );
                     // dd($isJustBiota);
-                    if(!$isJustBiota){
+                    if (!$isJustBiota) {
                         $htmlCustomBody[$page] = view($view . '.customLeft', compact('header', 'custom', 'page'))->render();
                     }
-                    $biota_custom = collect($custom)->filter(fn ($d) =>
+                    $biota_custom = collect($custom)->filter(
+                        fn($d) =>
                         !empty($d['hasil_uji_json']) && $d['hasil_uji_json'] !== '{}'
                     );
                     foreach ($biota_custom as $key => $value) {
@@ -345,12 +347,12 @@ class LhpTemplate
             $mpdf->showWatermarkImage = true;
         }
 
-        if($htmlBody) $mpdf->SetHTMLHeader($htmlHeader);
-        if($htmlBody) $mpdf->SetHTMLFooter($htmlFooter);
+        if ($htmlBody) $mpdf->SetHTMLHeader($htmlHeader);
+        if ($htmlBody) $mpdf->SetHTMLFooter($htmlFooter);
         $mpdf->WriteHTML($this->stylesheet, \Mpdf\HTMLParserMode::HEADER_CSS);
-        if($htmlBody) $mpdf->WriteHTML($htmlBody);
-        if($htmlBody) $mpdf->SetHTMLFooter($htmlLastFooter);
-        if(isset($biotaBody) && isset($biotaHeader)) {
+        if ($htmlBody) $mpdf->WriteHTML($htmlBody);
+        if ($htmlBody) $mpdf->SetHTMLFooter($htmlLastFooter);
+        if (isset($biotaBody) && isset($biotaHeader)) {
             foreach ($biotaBody as $page => $custom) {
                 $mpdf->SetHTMLHeader($biotaHeader[$page]);
                 $mpdf->WriteHTML($biotaBody[$page]);
@@ -365,7 +367,7 @@ class LhpTemplate
                 if ($htmlCustomBody[$page]) $mpdf->WriteHTML($htmlCustomBody[$page]);
                 if ($htmlCustomBody[$page]) $mpdf->SetHTMLFooter($htmlCustomLastFooter[$page]);
 
-                if(isset($biotaCustomBody[$page]) && isset($biotaCustomHeader[$page])) {
+                if (isset($biotaCustomBody[$page]) && isset($biotaCustomHeader[$page])) {
                     foreach ($biotaCustomBody[$page] as $biotaPage => $biotaCustom) {
                         $mpdf->SetHTMLHeader($biotaCustomHeader[$page][$biotaPage]);
                         $mpdf->WriteHTML($biotaCustomBody[$page][$biotaPage]);
@@ -427,6 +429,9 @@ class LhpTemplate
             $kategori = intval(strval($kategori));
             if ($kategori === 1) {
                 $header = LhpsAirHeader::where('no_lhp', $value->cfr)->where('is_active', true)->first();
+                if (!$header) {
+                    continue;
+                }
                 $detail = LhpsAirDetail::where('id_header', $header->id)->get();
                 foreach ($detail as $val) {
                     if ($val->akr != 'ẍ') {
@@ -437,6 +442,9 @@ class LhpTemplate
                 }
             } else if ($kategori === 6) {
                 $header = LhpsPadatanHeader::where('no_lhp', $value->cfr)->where('is_active', true)->first();
+                if (!$header) {
+                    continue;
+                }
                 $detail = LhpsPadatanDetail::where('id_header', $header->id)->get();
                 foreach ($detail as $val) {
                     if ($val->akr != 'ẍ') {
@@ -445,32 +453,32 @@ class LhpTemplate
                         $parameterNonAkreditasi++;
                     }
                 }
-            } else if ($kategori === 4 && ($sub_kategori === 27 || $sub_kategori === 11 ) && !collect($dataDecode)->contains(function ($item) {
+            } else if ($kategori === 4 && ($sub_kategori === 27 || $sub_kategori === 11) && !collect($dataDecode)->contains(function ($item) {
                 return in_array(
                     strtolower($item),
                     [
-                    '235;fungal counts', 
-                    '266;jumlah bakteri total', 
-                    '619;t. bakteri (kudr - 8 jam)', 
-                    '620;t. jamur (kudr - 8 jam)', 
-                    '309;pencahayaan', 
-                    '578;t.bakteri (8 jam)',
-                    '579;t. jamur (8 jam)',
-                    '1300;legionella',
-                    '563;medan magnet',
-                    '316;power density', 
-                    '277;medan listrik',
-                    '236;gelombang elektro',
-                    '2411;medan magnet statis'
+                        '235;fungal counts',
+                        '266;jumlah bakteri total',
+                        '619;t. bakteri (kudr - 8 jam)',
+                        '620;t. jamur (kudr - 8 jam)',
+                        '309;pencahayaan',
+                        '578;t.bakteri (8 jam)',
+                        '579;t. jamur (8 jam)',
+                        '1300;legionella',
+                        '563;medan magnet',
+                        '316;power density',
+                        '277;medan listrik',
+                        '236;gelombang elektro',
+                        '2411;medan magnet statis'
                     ]
                 );
             })) {
                 if (collect($dataDecode)->contains(fn($item) => in_array($item, ['324;Sinar UV']))) {
                     $header = LhpsSinarUVHeader::where('no_lhp', $value->cfr)->where('is_active', true)->first();
-                    $detail = LhpsSinarUVDetail::where('id_header', $header->id)->get();
+                    $detail = $header ? LhpsSinarUVDetail::where('id_header', $header->id)->get() : collect();
                 } else {
                     $header = LhpsLingHeader::where('no_lhp', $value->cfr)->where('is_active', true)->first();
-                    $detail = LhpsLingDetail::where('id_header', $header->id)->get();
+                    $detail = $header ? LhpsLingDetail::where('id_header', $header->id)->get() : collect();
                 }
 
                 foreach ($detail as $val) {
@@ -481,17 +489,21 @@ class LhpTemplate
                     }
                 }
             } else if ($kategori === 5 && !($sub_kategori === 32 || $sub_kategori === 31 || $sub_kategori === 116)) {
-                if (collect($dataDecode)->contains(function ($item) {
-                    return in_array(
-                        $item,
-                        ['395;Iso-Debu', '396;Iso-Traverse', '397;Iso-Velo', '398;Iso-DMW', '399;Iso-Moisture', '400;Iso-Percent']
-                    );
-                })) {
+                $parameters = collect(is_array($dataDecode) ? $dataDecode : []);
+                $isIsokinetik = $sub_kategori === 119 || $parameters->contains(function ($item) {
+                    return is_string($item) && stripos($item, 'iso-') !== false;
+                });
+
+                if ($isIsokinetik) {
                     $header = LhpsEmisiIsokinetikHeader::where('no_lhp', $value->cfr)->where('is_active', true)->first();
-                    $detail = LhpsEmisiIsokinetikDetail::where('id_header', $header->id)->get();
+                    $detail = $header
+                        ? LhpsEmisiIsokinetikDetail::where('id_header', $header->id)->get()
+                        : collect();
                 } else {
                     $header = LhpsEmisiCHeader::where('no_lhp', $value->cfr)->where('is_active', true)->first();
-                    $detail = LhpsEmisiCDetail::where('id_header', $header->id)->get();
+                    $detail = $header
+                        ? LhpsEmisiCDetail::where('id_header', $header->id)->get()
+                        : collect();
                 }
 
                 foreach ($detail as $val) {
@@ -503,7 +515,17 @@ class LhpTemplate
                 }
             } else {
                 foreach ($dataDecode as $val) {
-                    $bakumutu = MasterBakumutu::where('id_regulasi', explode("-", $dataRegulasi)[0])->where('parameter', explode(";", $val)[1])->first();
+                    $paramParts = explode(';', (string) $val);
+                    $paramName = $paramParts[1] ?? $paramParts[0] ?? null;
+                    if ($paramName === null || $paramName === '') {
+                        $parameterNonAkreditasi++;
+                        continue;
+                    }
+
+                    $regulasiId = explode('-', (string) $dataRegulasi)[0] ?? null;
+                    $bakumutu = MasterBakumutu::where('id_regulasi', $regulasiId)
+                        ->where('parameter', $paramName)
+                        ->first();
                     if ($bakumutu && str_contains($bakumutu->akreditasi, 'AKREDITASI')) {
                         $parameterAkreditasi++;
                     } else {

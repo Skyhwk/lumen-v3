@@ -58,7 +58,7 @@
                         <td class="custom5" width="12">:</td>
                         <td class="custom5">
                             <table width="100%" style="border-collapse: collapse; font-size: 10px; font-family: Arial, Helvetica, sans-serif;">
-                                @foreach($methode_sampling as $index => $item)
+                                @foreach ($methode_sampling as $index => $item)
                                     <tr>
                                         @if (count($methode_sampling) > 1)
                                             <td class="custom5" width="20">{{ $index + 1 }}.</td>
@@ -88,9 +88,10 @@
                     <tr>
                         <td class="custom5" width="120">Metode Sampling</td>
                         <td class="custom5" width="12">:</td>
-                        <td class="custom5"> 
-                            <table width="100%" style="border-collapse: collapse; font-size: 10px; font-family: Arial, Helvetica, sans-serif; padding: 10px 0px 0px 0px;">
-                                @foreach($methode_sampling as $index => $item)
+                        <td class="custom5">
+                            <table width="100%"
+                                style="border-collapse: collapse; font-size: 10px; font-family: Arial, Helvetica, sans-serif; padding: 10px 0px 0px 0px;">
+                                @foreach ($methode_sampling as $index => $item)
                                     <tr>
                                         @if (count($methode_sampling) > 1)
                                             <td class="custom5" width="20">{{ $index + 1 }}.</td>
@@ -102,7 +103,7 @@
                                 @endforeach
                             </table>
                         </td>
-                        
+
                     </tr>
                     <!-- <tr>
                         <td class="custom5">Periode Analisa</td>
@@ -114,7 +115,7 @@
                     @foreach (json_decode($header->regulasi_custom) as $key => $y)
                         @if ($key == $page)
                             @php
-                                $parts = explode('-', $y,2);
+                                $parts = explode('-', $y, 2);
                                 $regulasiId = $parts[0] ?? null;
                                 $regulasiName = $parts[1] ?? '';
                                 $regulasi = MasterRegulasi::find($regulasiId);
@@ -130,7 +131,7 @@
                                 </tr>
                             </table>
 
-                            @if($table)
+                            @if ($table)
                                 <table width="100%" style="padding-top: 5px;">
                                     <tr>
                                         <td class="custom5" colspan="3">
@@ -146,30 +147,59 @@
                 <!-- @if (!empty($header->regulasi))
                 
                         @foreach (json_decode($header->regulasi) as $y)
-                            <table style="padding-top: 10px;" width="100%">
+<table style="padding-top: 10px;" width="100%">
                                 <tr>
-                                    <td class="custom5" colspan="3"><strong>{{ explode('-',$y,2)[1] }}</strong></td>
+                                    <td class="custom5" colspan="3"><strong>{{ explode('-', $y, 2)[1] }}</strong></td>
                                 </tr>
                             </table>
-                        @endforeach
+@endforeach
                            @php
-                            // pastikan $header ada nilainya
-                            $regulasi = MasterRegulasi::where('id',  explode('-',$y,2)[0])->first();
-                            $table = TabelRegulasi::whereJsonContains('id_regulasi',explode('-',$y,2)[0])->first();
-                                if (!empty($table)) {
-                                $table = $table->konten;
-                            } else {
-                                $table = '';
-                            }
-                        @endphp
-                        @if($table)
-                        <table style="padding-top: 5px;" width="100%">
+                               // pastikan $header ada nilainya
+                               $regulasi = MasterRegulasi::where('id', explode('-', $y, 2)[0])->first();
+                               $table = TabelRegulasi::whereJsonContains(
+                                   'id_regulasi',
+                                   explode('-', $y, 2)[0],
+                               )->first();
+                               if (!empty($table)) {
+                                   $table = $table->konten;
+                               } else {
+                                   $table = '';
+                               }
+                           @endphp
+                        @if ($table)
+<table style="padding-top: 5px;" width="100%">
                                 <tr>
                                     <td class="custom5" colspan="3">Lampiran di halaman terakhir</td>
                                 </tr>
                         </table>
-                        @endif
+@endif
                 @endif -->
+
+                {{-- Keterangan --}}
+                @php
+                    $temptArrayPush = [];
+                    if (!empty($custom)) {
+                        foreach ($custom as $v) {
+                            if (!empty($v['attr']) && !in_array($v['attr'], $temptArrayPush)) {
+                                $temptArrayPush[] = $v['attr'];
+                            }
+                        }
+                    }
+                @endphp
+                @if (!empty($header->keterangan))
+                    <table style="padding: 5px 0px 0px 10px;" width="100%">
+                        @foreach (json_decode($header->keterangan) as $vx)
+                            @foreach ($temptArrayPush as $symbol)
+                                @if (\Illuminate\Support\Str::startsWith($vx, $symbol))
+                                    <tr>
+                                        <td class="custom5" colspan="3">{{ $vx }}</td>
+                                    </tr>
+                                    @break
+                                @endif
+                            @endforeach
+                        @endforeach
+                    </table>
+                @endif
             </td>
         </tr>
     </table>

@@ -416,6 +416,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
                         'methode'       => $val['spesifikasi_metode'],
                         'baku_mutu'     => $val['baku_mutu'],
                         'akr'           => $val['akr'],
+                        'attr'          => $val['attr'] ?? '',
                     ];
 
                     $methodUsed[] = $val['spesifikasi_metode'];
@@ -483,6 +484,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
                                     'methode'       => $val['spesifikasi_metode'],
                                     'baku_mutu'     => $val['baku_mutu'],
                                     'akr'           => $val->akr,
+                                    'attr'          => $val['attr'] ?? '',
                                 ];
                             }
                         }
@@ -646,6 +648,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
                 ? (str_contains($bakumutu->akreditasi, 'AKREDITASI') ? '' : 'ẍ')
                 : 'ẍ'
             ),
+            'attr'          => '',
         ];
 
         if ($bakumutu && $bakumutu->method) {
@@ -659,6 +662,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
             $entry['terkoreksi'] = '-';
             $entry['methode'] = '-';
             $entry['baku_mutu'] = ['-'];
+            $entry['attr'] = '';
         }
 
         return $entry;
