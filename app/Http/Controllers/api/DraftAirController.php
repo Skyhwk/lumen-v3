@@ -1,6 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Models\HistoryAppReject;
@@ -196,9 +197,9 @@ class DraftAirController extends Controller
             foreach (($request->nama_parameter ?? []) as $key => $val) {
                 $exeption = ['Plankton', 'Benthos', 'Necton'];
                 $akr = '';
-                if(in_array($key, $exeption)){
-                    $akreditasi = Parameter::where('nama_lab', $key)->where('id_kategori', 1)->where('is_active', true)->where('status', 'AKREDITASI')->first(); 
-                    if(!$akreditasi){
+                if (in_array($key, $exeption)) {
+                    $akreditasi = Parameter::where('nama_lab', $key)->where('id_kategori', 1)->where('is_active', true)->where('status', 'AKREDITASI')->first();
+                    if (!$akreditasi) {
                         $akr = 'ẍ';
                     }
                 }
@@ -270,7 +271,7 @@ class DraftAirController extends Controller
                     $qr->data = json_encode($dataQr);
                     $qr->save();
                 }
-            }   
+            }
             $groupedByPage = collect(LhpsAirCustom::where('id_header', $header->id)->get())
                 ->groupBy('page')
                 ->toArray();
@@ -282,7 +283,7 @@ class DraftAirController extends Controller
                 ->whereView('DraftAir')
                 ->render('downloadLHPFinal');
 
-                // dd($fileName);
+            // dd($fileName);
             $header->file_lhp = $fileName;
 
             // if ($header->is_revisi == 1) {
@@ -414,7 +415,26 @@ class DraftAirController extends Controller
     public function handleDatadetail(Request $request)
     {
         try {
-            $cek_lhp = LhpsAirHeader::with('lhpsAirDetail', 'lhpsAirCustom')->where('no_sampel', $request->no_sampel)->first();
+            $cek_lhp = LhpsAirHeader::with('lhpsAirDetail', 'lhpsAirCustom')
+                ->where('no_sampel', $request->no_sampel)
+                ->first();
+
+            $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+                ->where('is_active', true)
+                ->first();
+
+            $noLhp = ($cek_lhp && !empty($cek_lhp->no_lhp))
+                ? $cek_lhp->no_lhp
+                : ($orderDetail ? $orderDetail->cfr : null);
+
+            $tqcApproval = $noLhp
+                ? DB::table('tqc_approval')
+                ->where('no_lhp', $noLhp)
+                ->where('is_active', 1)
+                ->orderByDesc('id')
+                ->first()
+                : null;
+
             // dd($cek_lhp->lhpsAirCustom);
             if ($cek_lhp) {
                 $data_entry = array();
@@ -511,7 +531,7 @@ class DraftAirController extends Controller
                     ->unique()
                     ->values()
                     ->toArray();
-                
+
                 array_push($defaultMethods, '-');
 
                 return response()->json([
@@ -523,7 +543,8 @@ class DraftAirController extends Controller
                         '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
                         'ẍ Parameter belum terakreditasi.'
-                    ]
+                    ],
+                    'tqc_approval' => $tqcApproval
                 ], 201);
             } else {
 
@@ -562,11 +583,6 @@ class DraftAirController extends Controller
                 // Data lapangan (pH dan Suhu)
                 $lapanganAir = DataLapanganAir::with('detail')
                     ->where('no_sampel', $request->no_sampel)
-                    ->first();
-
-                // TAMBAHKAN: ambil order detail untuk cek kategori_1
-                $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
-                    ->where('is_active', true)
                     ->first();
 
                 if ($orderDetail && $orderDetail->kategori_1 === 'SD') {
@@ -623,7 +639,8 @@ class DraftAirController extends Controller
                         '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
                         'ẍ Parameter belum terakreditasi.'
-                    ]
+                    ],
+                    'tqc_approval' => $tqcApproval
                 ], 201);
             }
         } catch (\Throwable $e) {
@@ -665,7 +682,7 @@ class DraftAirController extends Controller
             $methodsUsed[] = $bakumutu->method;
         }
 
-        if($entry['hasil'] == '##'){
+        if ($entry['hasil'] == '##') {
             $entry['satuan'] = '-';
             $entry['methode'] = '-';
             $entry['baku_mutu'] = ['-'];
@@ -777,7 +794,7 @@ class DraftAirController extends Controller
             $masterParameterSuhu = Parameter::where('nama_lab', 'Suhu')->where('id_kategori', 1)->where('is_active', true)->first();
 
             $results[] = [
-               'id' => 2,
+                'id' => 2,
                 'name' => 'Suhu',
                 'no_sampel' => $lapanganAir->no_sampel,
                 'akr' => '',
@@ -904,7 +921,7 @@ class DraftAirController extends Controller
         $debitValue = $sampelDiantar['debit'] ?? null;
         if ($cekDebit && $debitValue !== null && trim((string) $debitValue) !== '') {
             $parameters    = json_decode($cekDebit->parameter, true);
-            $parameter = collect($parameters)->first(function($item) {
+            $parameter = collect($parameters)->first(function ($item) {
                 return str_contains($item, 'Debit Air');
             });
             $parameterName = explode(';', $parameter)[1] ?? 'Debit Air';
