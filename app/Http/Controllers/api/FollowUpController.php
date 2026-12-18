@@ -114,6 +114,10 @@ class FollowUpController extends Controller
             }
         }
 
+        if ($idPelanggan === null) {
+            return response()->json(['message' => 'Gagal menghasilkan id_pelanggan yang unik'], 500);
+        }
+
         $no_tlp_perusahaan = preg_replace("/[^0-9]/", "", $request->no_tlp_perusahaan); // bersihin non-angka
 
         if (substr($no_tlp_perusahaan, 0, 2) === "62") { // convert depannya jadi 0

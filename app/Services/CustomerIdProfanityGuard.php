@@ -85,12 +85,20 @@ class CustomerIdProfanityGuard
             return false;
         }
 
+        // Untuk kata pendek, buang digit sisipan tanpa mengubah digit menjadi huruf.
+        $letters = preg_replace('/[0-9]/', '', $code);
+        foreach (self::$severeShort as $word) {
+            if (self::haystackHasWord($letters, $word)) {
+                return true;
+            }
+        }
+
         // 1) Contiguous leet per-kata (bukan blanket skip)
         foreach (self::normalizedWords() as $word) {
             if (preg_match('/' . self::wordToLeetPattern($word) . '/', $code) !== 1) {
                 continue;
             }
-            if ($word === 'ASS' && self::hasAssSafeContext($code)) {
+            if ($word === 'ASS' && self::hasAssSafeContext($letters)) {
                 continue;
             }
             return true;

@@ -4,7 +4,7 @@ namespace App\Support;
 
 /**
  * Blocklist untuk id_pelanggan (max 6 karakter).
- * Format kode: 4 huruf + 2 digit yang bisa terselip di posisi mana saja.
+ * Format kode: 4 huruf + 2 digit atau 3 huruf + 3 digit dengan posisi acak.
  * Kata > 6 di-skip otomatis oleh guard.
  * Bentuk singkat chat (TLOL, GBLK, dll) sengaja dimasukkan.
  * Boleh ditambah manual kapan saja.
