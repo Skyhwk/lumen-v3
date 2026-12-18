@@ -2363,6 +2363,12 @@ class WsFinalApprovalService
 
         try {
             $noSampel = is_object($data) ? ($data->no_sampel ?? null) : ($data['no_sampel'] ?? null);
+            $idWs = is_object($data) ? ($data->id_ws ?? null) : ($data['id_ws'] ?? null);
+
+            if (!$noSampel && $idWs) {
+                $hasilRow = HasilAnalisaAir::find($idWs);
+                $noSampel = $hasilRow->no_sampel ?? null;
+            }
 
             $orderDetail = OrderDetail::where('no_sampel', $noSampel)->first();
             if (!$orderDetail) {
@@ -2387,18 +2393,18 @@ class WsFinalApprovalService
             ]);
 
             $parameterLab = is_object($data) ? ($data->parameter ?? null) : ($data['parameter'] ?? null);
-            $templateStp  = is_object($data) ? ($data->template_stp ?? null) : ($data['template_stp'] ?? null);
-            $idSource     = is_object($data) ? ($data->id ?? null) : ($data['id'] ?? null);
+            $templateStp  = is_object($data) ? ($data->id_stp ?? $data->template_stp ?? null) : ($data['id_stp'] ?? $data['template_stp'] ?? null);
+            $idSource     = is_object($data) ? ($data->id_ws ?? $data->id ?? null) : ($data['id_ws'] ?? $data['id'] ?? null);
             $dataType     = is_object($data) ? ($data->data_type ?? $data->type ?? null) : ($data['data_type'] ?? $data['type'] ?? null);
             $kategoriName = self::categoryName($orderDetail->kategori_2);
             $isAir = mb_strtolower((string) $kategoriName) === 'air';
 
             if ($parameterLab) {
                 $itemSource = null;
-                $nilaiHasilUjiReq = is_object($data) ? ($data->nilai_uji ?? $data->hasil ?? null) : ($data['nilai_uji'] ?? $data['hasil'] ?? null);
+                $nilaiHasilUjiReq = is_object($data) ? ($data->hasil ?? $data->nilai_uji ?? null) : ($data['hasil'] ?? $data['nilai_uji'] ?? null);
 
                 if ($idSource) {
-                    if ($isAir || $dataType === 'hasil_analisa_air') {
+                    if ($isAir || $dataType === 'hasil_analisa_air' || $idWs) {
                         $itemSource = HasilAnalisaAir::find($idSource);
                     } elseif ($templateStp == 4) {
                         $itemSource = Titrimetri::where('id', $idSource)->first();

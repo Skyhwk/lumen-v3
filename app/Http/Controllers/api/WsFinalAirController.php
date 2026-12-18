@@ -370,34 +370,34 @@ class WsFinalAirController extends Controller
 				], 422);
 			}
 
-			$jobPayload = $this->buildApproveWsJobPayloadFromHasilAnalisa($request, $hasilAnalisa);
 			$now = Carbon::now()->format('Y-m-d H:i:s');
+			$rejecting = (bool) $hasilAnalisa->approved_tc_at;
 
-			if ($hasilAnalisa->approved_tc_at) {
+			if ($rejecting) {
 				$hasilAnalisa->approved_tc_at = null;
 				$hasilAnalisa->approved_tc_by = null;
-				$hasilAnalisa->updated_by = $karyawan;
-				$hasilAnalisa->updated_at = $now;
-				$hasilAnalisa->save();
-				DB::commit();
+			} else {
+				$hasilAnalisa->approved_tc_at = $now;
+				$hasilAnalisa->approved_tc_by = $karyawan;
+			}
 
-				dispatch(new ApproveWsParameterJob($jobPayload, $karyawan));
+			$hasilAnalisa->updated_by = $karyawan;
+			$hasilAnalisa->updated_at = $now;
+			$hasilAnalisa->save();
+			DB::commit();
 
+			dispatch(new ApproveWsParameterJob(
+				$this->buildApproveWsJobPayloadFromHasilAnalisa($request, $hasilAnalisa),
+				$karyawan
+			));
+
+			if ($rejecting) {
 				return response()->json([
 					'message' => 'Data has ben Rejected',
 					'success' => true,
 					'status' => 201,
 				], 201);
 			}
-
-			$hasilAnalisa->approved_tc_at = $now;
-			$hasilAnalisa->approved_tc_by = $karyawan;
-			$hasilAnalisa->updated_by = $karyawan;
-			$hasilAnalisa->updated_at = $now;
-			$hasilAnalisa->save();
-			DB::commit();
-
-			dispatch(new ApproveWsParameterJob($jobPayload, $karyawan));
 
 			return response()->json([
 				'message' => 'Data has ben Approved',
@@ -991,16 +991,25 @@ class WsFinalAirController extends Controller
 
 	private function buildApproveWsJobPayloadFromHasilAnalisa(Request $request, HasilAnalisaAir $hasil): array
 	{
-		$nilaiUji = $hasil->faktor_koreksi ?? $hasil->hasil_analisa;
+		dd($request->all());
+		$bakuMutu = $request->input('baku_mutu');
+		if (is_array($bakuMutu)) {
+			$bakuMutu = $bakuMutu['baku_mutu'] ?? null;
+		}
 
-		return array_merge($request->all(), [
-			'data_type' => 'hasil_analisa_air',
-			'id' => $hasil->id,
-			'no_sampel' => $hasil->no_sampel,
-			'parameter' => $hasil->nama_parameter ?? $request->parameter,
-			'template_stp' => $hasil->id_stp ?? $request->template_stp,
-			'nilai_uji' => $nilaiUji,
-		]);
+		$input = is_array($hasil->input_analis) ? $hasil->input_analis : [];
+
+		return [
+			'id_ws' => $hasil->id,
+			'id_stp' => $hasil->id_stp,
+			'parameter' => $hasil->nama_parameter,
+			'pengujian' => $hasil->jenis_pengujian ?: 'sample',
+			'hasil' => $hasil->faktor_koreksi ?? $hasil->hasil_analisa,
+			'baku_mutu' => $bakuMutu,
+			'analyst' => $hasil->created_by,
+			'catatan' => $input['note'] ?? $input['keterangan'] ?? $request->input('note'),
+			'status' => $hasil->approved_tc_at ? 1 : 0,
+		];
 	}
 
 	private const MAX_KOREKSI_KE = 5;
