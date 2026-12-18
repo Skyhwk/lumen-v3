@@ -385,7 +385,7 @@ class WsFinalAirController extends Controller
 			$hasilAnalisa->updated_at = $now;
 			$hasilAnalisa->save();
 			DB::commit();
-
+			
 			dispatch(new ApproveWsParameterJob(
 				$this->buildApproveWsJobPayloadFromHasilAnalisa($request, $hasilAnalisa),
 				$karyawan
@@ -848,6 +848,15 @@ class WsFinalAirController extends Controller
 				], 404);
 			}
 
+			if ($hasilRow->approved_tc_at) {
+				DB::rollBack();
+
+				return response()->json([
+					'success' => false,
+					'message' => 'Nilai uji tidak bisa diubah karena data sudah diapprove',
+				], 400);
+			}
+
 			$childParam = $hasilRow->nama_parameter;
 			if ($childParam && $request->parameter && $childParam !== $request->parameter) {
 				return response()->json([
@@ -991,24 +1000,19 @@ class WsFinalAirController extends Controller
 
 	private function buildApproveWsJobPayloadFromHasilAnalisa(Request $request, HasilAnalisaAir $hasil): array
 	{
-		dd($request->all());
 		$bakuMutu = $request->input('baku_mutu');
-		if (is_array($bakuMutu)) {
-			$bakuMutu = $bakuMutu['baku_mutu'] ?? null;
-		}
-
-		$input = is_array($hasil->input_analis) ? $hasil->input_analis : [];
 
 		return [
-			'id_ws' => $hasil->id,
-			'id_stp' => $hasil->id_stp,
-			'parameter' => $hasil->nama_parameter,
-			'pengujian' => $hasil->jenis_pengujian ?: 'sample',
-			'hasil' => $hasil->faktor_koreksi ?? $hasil->hasil_analisa,
+			'id_ws' => $request->id,
+			'id_stp' => $request->template_stp,
+			'parameter' => $request->parameter,
+			'pengujian' => $request->pengujian,
+			'hasil' => $request->hasil,
 			'baku_mutu' => $bakuMutu,
-			'analyst' => $hasil->created_by,
-			'catatan' => $input['note'] ?? $input['keterangan'] ?? $request->input('note'),
-			'status' => $hasil->approved_tc_at ? 1 : 0,
+			'analyst' => $request->analyst,
+			'catatan' => $request->note,
+			'status' => $request->status,
+			'data_type' => 'hasil_analisa_air',
 		];
 	}
 

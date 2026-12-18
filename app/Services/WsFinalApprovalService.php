@@ -2442,6 +2442,7 @@ class WsFinalApprovalService
                     $lhpsStatus = $itemSource ? (int) ($itemSource->lhps ?? 1) : 1;
                 }
 
+                // baca apakah sudah di approve atau belum
                 if ($lhpsStatus === 1) {
                     $nilaiHasilUji = $nilaiHasilUjiReq;
                     if ($nilaiHasilUji === null && $itemSource instanceof HasilAnalisaAir) {
@@ -2473,8 +2474,11 @@ class WsFinalApprovalService
                     ], [
                         'parameter_regulasi'          => self::limit($parameterRegulasi, 100),
                         'hasil'                       => self::limit((string)$nilaiHasilUji, 50),
+                        'snapshot'                    => self::jsonValue($data),
+                        'approved_by'                 => self::limit($karyawan, 100),
+                        'approved_at'                 => Carbon::now(),
                     ]);
-                } else {
+                } elseif (!$itemSource instanceof HasilAnalisaAir) {
                     WsFinalApprovalDetail::where('ws_final_approval_header_id', $headerId)
                         ->where('no_sampel', $orderDetail->no_sampel)
                         ->where('parameter_lab', self::limit($parameterLab, 70))
