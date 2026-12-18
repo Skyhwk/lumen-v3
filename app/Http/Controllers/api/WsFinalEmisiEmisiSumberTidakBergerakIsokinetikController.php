@@ -1,5 +1,7 @@
 <?php
+
 namespace App\Http\Controllers\api;
+
 use App\Jobs\ApproveWsParameterJob;
 use App\Helpers\HelperSatuan;
 use App\Models\HistoryAppReject;
@@ -19,6 +21,7 @@ use App\Http\Controllers\Controller;
 use Illuminate\Support\Facades\DB;
 use Datatables;
 use Carbon\Carbon;
+
 class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controller
 {
 	public function index(Request $request)
@@ -148,9 +151,9 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 
 	public function detail(Request $request)
 	{
-        $parameter = OrderDetail::where('no_sampel', $request->no_sampel)
-            ->where('is_active', true)
-            ->first()->parameter;
+		$parameter = OrderDetail::where('no_sampel', $request->no_sampel)
+			->where('is_active', true)
+			->first()->parameter;
 		$data1 = IsokinetikHeader::with(['ws_value'])
 			->where('is_approved', 1)
 			->where('is_active', 1)
@@ -212,7 +215,7 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 		$data3Arr = $data3->toArray();
 		$data = array_merge($data1Arr, $data2Arr, $data3Arr);
 		$parameters = collect(json_decode($parameter))->map(fn($item) => [
-			'id' => explode(";", $item)[0], 
+			'id' => explode(";", $item)[0],
 			'parameter' => explode(";", $item)[1]
 		]);
 		foreach ($data as &$item) {
@@ -240,18 +243,18 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 			}
 		}
 
-        $parameters = collect(json_decode($parameter))->map(fn($item) => ['id' => explode(";", $item)[0], 'parameter' => explode(";", $item)[1]]);
-        $mdlEmisi = MdlEmisi::whereIn('parameter_id', $parameters->pluck('id'))->get();
-        $getHasilUji = function ($index, $parameterId, $hasilUji) use ($mdlEmisi) {
-            if ($hasilUji && $hasilUji !== "-" && !str_contains($hasilUji, '<')) {
-                $colToSearch = "C$index";
-                $mdlEmisi = $mdlEmisi->where('parameter_id', $parameterId)->whereNotNull($colToSearch)->first();
-                if ($mdlEmisi && (float) $mdlEmisi->$colToSearch > (float) $hasilUji) {
-                    $hasilUji = "<" . $mdlEmisi->$colToSearch;
-                }
-            }
-            return $hasilUji;
-        };
+		$parameters = collect(json_decode($parameter))->map(fn($item) => ['id' => explode(";", $item)[0], 'parameter' => explode(";", $item)[1]]);
+		$mdlEmisi = MdlEmisi::whereIn('parameter_id', $parameters->pluck('id'))->get();
+		$getHasilUji = function ($index, $parameterId, $hasilUji) use ($mdlEmisi) {
+			if ($hasilUji && $hasilUji !== "-" && !str_contains($hasilUji, '<')) {
+				$colToSearch = "C$index";
+				$mdlEmisi = $mdlEmisi->where('parameter_id', $parameterId)->whereNotNull($colToSearch)->first();
+				if ($mdlEmisi && (float) $mdlEmisi->$colToSearch > (float) $hasilUji) {
+					$hasilUji = "<" . $mdlEmisi->$colToSearch;
+				}
+			}
+			return $hasilUji;
+		};
 		// , %, -, m/s, mg/Mm³, mg/m³, mg/Nm3, mg/Nm³, ppm, °C
 		return Datatables::of($data)
 			->addColumn('nilai_uji', function ($item) use ($getHasilUji) {
@@ -260,17 +263,17 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 					"μg/Nm3" => "",
 					"mg/nm³" => 1,
 					"mg/nm3" => 1,
-					"mg/Mm³" =>1,
-					"mg/Nm3" =>1,
-					"mg/Nm³" =>1,
-					"mg/Nm³" =>1,
+					"mg/Mm³" => 1,
+					"mg/Nm3" => 1,
+					"mg/Nm³" => 1,
+					"mg/Nm³" => 1,
 					"ppm"    => 2,
 					"PPM" => 2,
-					"ug/m3"=> 3,
-					"ug/m³"=> 3,
-					"mg/m3"  =>4,
-					"mg/m³"  =>4,
-					"mg/m³"  =>4,
+					"ug/m3" => 3,
+					"ug/m³" => 3,
+					"mg/m3"  => 4,
+					"mg/m³"  => 4,
+					"mg/m³"  => 4,
 					"%"      => 5,
 					"°C"     => 6,
 					"g/gmol" => 7,
@@ -302,13 +305,12 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 							$nilai = $ws[$key];
 							break;
 						}
-
 					}
 
 					if ($nilai === null) {
 						for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
 							$key = $i === 0 ? 'C' : 'C' . $i;
-							if($i == 3) {
+							if ($i == 3) {
 								if (!empty($ws[$key])) {
 									$nilai = $ws[$key];
 									break;
@@ -316,17 +318,13 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 									$nilai = $ws['C3_persen'];
 									break;
 								}
-
 							} else {
 								if (!empty($ws[$key])) {
 									$nilai = $ws[$key];
 									break;
 								}
-
 							}
-
 						}
-
 					}
 
 					$nilai = $nilai ?? '-';
@@ -364,7 +362,10 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 	{
 		DB::beginTransaction();
 		try {
-			$faktor_koreksi = (float) $request->faktor_koreksi;
+			$masterKoreksi = $this->findMasterKoreksiO2($request);
+			$faktor_koreksi = $masterKoreksi !== null
+				? (float) $masterKoreksi
+				: (float) $request->faktor_koreksi;
 			$dataLapangan = DataLapanganEmisiCerobong::where('no_sampel', $request->no_sampel)->first();
 			$orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
 				->where('is_active', true)
@@ -418,63 +419,63 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 
 			$keterangan = $request->jenis_koreksi ?? [];
 			// logic koreksi o2
-            if($faktor_koreksi > 0) {
-                $satuan = $request->filled('satuan')
-                    ? $request->satuan
-                    : ($wsValue->satuan ?? null);
-                $rawHasil = $this->resolveHasilUjiKoreksiO2($wsValue, $satuan);
-                if ($rawHasil === null) {
-                    return response()->json([
-                        'message' => 'Data hasil uji untuk koreksi tidak ditemukan.',
-                        'success' => false,
-                    ], 404);
-                }
-                $keterangan[] = 'Angka koreksi ' . $faktor_koreksi . '%';
-                $wsValue->input_koreksi = $faktor_koreksi;
-                
-                // kalau hasil nya mdl maka gunakan hasil mdl pada nil_koreksi
-                if (strpos($rawHasil, '<') !== false) {
-                    $wsValue->nil_koreksi = $rawHasil;
-                } else {
-                    $nilaiUji = $this->parseNumericHasilUji($rawHasil);
-                    if ($nilaiUji === null) {
-                        return response()->json([
-                            'message' => 'Nilai uji tidak valid untuk koreksi O2.',
-                            'success' => false,
-                        ], 422);
-                    }
-                    $o2 = (float) $dataLapangan->O2;
-                    $pembagiO2 = 21 - $o2;
-                    if (abs($pembagiO2) < 1e-9) {
-                        return response()->json([
-                            'message' => 'Nilai O2 lapangan tidak valid untuk koreksi.',
-                            'success' => false,
-                        ], 422);
-                    }
-                    $hasil = ((21 - $faktor_koreksi) / $pembagiO2) * $nilaiUji;
-                    $getSatuan = new HelperSatuan;
-                    $index = $satuan ? $getSatuan->emisi($satuan) : null;
-                    $parameterId = $request->filled('id_parameter')
-                        ? (int) $request->id_parameter
-                        : Parameter::where('nama_lab', $request->parameter)
-                            ->where('id_kategori', 5)
-                            ->where('is_active', true)
-                            ->value('id');
-                    $wsValue->nil_koreksi = $this->formatHasilKoreksiO2WithMdl(
-                        $hasil,
-                        $index ?? '',
-                        $parameterId ? (int) $parameterId : null
-                    );
-                }
-                $wsValue->keterangan_koreksi = json_encode($keterangan);
-                $wsValue->C3_persen = $dataLapangan->O2;
-                if ($satuan) {
-                    $wsValue->satuan = $satuan;
-                }
-            }else{
-                $wsValue->keterangan_koreksi = json_encode($keterangan);
-            }
-            // logic koreksi o2 end
+			if ($faktor_koreksi > 0) {
+				$satuan = $request->filled('satuan')
+					? $request->satuan
+					: ($wsValue->satuan ?? null);
+				$rawHasil = $this->resolveHasilUjiKoreksiO2($wsValue, $satuan);
+				if ($rawHasil === null) {
+					return response()->json([
+						'message' => 'Data hasil uji untuk koreksi tidak ditemukan.',
+						'success' => false,
+					], 404);
+				}
+				$keterangan[] = 'Angka koreksi ' . $faktor_koreksi . '%';
+				$wsValue->input_koreksi = $faktor_koreksi;
+
+				// kalau hasil nya mdl maka gunakan hasil mdl pada nil_koreksi
+				if (strpos($rawHasil, '<') !== false) {
+					$wsValue->nil_koreksi = $rawHasil;
+				} else {
+					$nilaiUji = $this->parseNumericHasilUji($rawHasil);
+					if ($nilaiUji === null) {
+						return response()->json([
+							'message' => 'Nilai uji tidak valid untuk koreksi O2.',
+							'success' => false,
+						], 422);
+					}
+					$o2 = (float) $dataLapangan->O2;
+					$pembagiO2 = 21 - $o2;
+					if (abs($pembagiO2) < 1e-9) {
+						return response()->json([
+							'message' => 'Nilai O2 lapangan tidak valid untuk koreksi.',
+							'success' => false,
+						], 422);
+					}
+					$hasil = ((21 - $faktor_koreksi) / $pembagiO2) * $nilaiUji;
+					$getSatuan = new HelperSatuan;
+					$index = $satuan ? $getSatuan->emisi($satuan) : null;
+					$parameterId = $request->filled('id_parameter')
+						? (int) $request->id_parameter
+						: Parameter::where('nama_lab', $request->parameter)
+						->where('id_kategori', 5)
+						->where('is_active', true)
+						->value('id');
+					$wsValue->nil_koreksi = $this->formatHasilKoreksiO2WithMdl(
+						$hasil,
+						$index ?? '',
+						$parameterId ? (int) $parameterId : null
+					);
+				}
+				$wsValue->keterangan_koreksi = json_encode($keterangan);
+				$wsValue->C3_persen = $dataLapangan->O2;
+				if ($satuan) {
+					$wsValue->satuan = $satuan;
+				}
+			} else {
+				$wsValue->keterangan_koreksi = json_encode($keterangan);
+			}
+			// logic koreksi o2 end
 
 			$wsValue->is_active = true;
 			$wsValue->updated_at = Carbon::now();
@@ -510,7 +511,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 				'status' => 400
 			]);
 		}
-
 	}
 
 	public function rejectAnalys(Request $request)
@@ -529,7 +529,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 				} else {
 					return response()->json(['message' => 'Gagal']);
 				}
-
 			} else if ($request->type == 'subkontrak') {
 				$data = SubKontrak::where('id', $request->id)->update([
 					'is_approve' => 0,
@@ -543,8 +542,7 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 				} else {
 					return response()->json(['message' => 'Gagal']);
 				}
-
-			} else if($request->type == 'isokinetik_header'){
+			} else if ($request->type == 'isokinetik_header') {
 				$data = IsokinetikHeader::where('id', $request->id)->update([
 					'is_approved' => 0,
 					'is_active' => false,
@@ -557,17 +555,14 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 				} else {
 					return response()->json(['message' => 'Gagal']);
 				}
-
-			}else {
+			} else {
 				return response()->json([
 					'message' => 'Data Tidak Ditemukan'
 				], 401);
 			}
-
 		} catch (\Exception $ex) {
 			return response()->json(['message' => $ex->getMessage(), 'success' => false, 'status' => 400]);
 		}
-
 	}
 
 	public function approveWSApi(Request $request)
@@ -605,7 +600,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 					'status' => 200,
 				], 200);
 			}
-
 		} else if ($request->type == "subkontrak") {
 			$cek = Subkontrak::where('parameter', $request->parameter)->where('lhps', 1)->where('no_sampel', $request->no_sampel)->first();
 			if ($cek) {
@@ -646,8 +640,7 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 					'status' => 200,
 				], 200);
 			}
-
-		} else if($request->type == "isokinetik_header") {
+		} else if ($request->type == "isokinetik_header") {
 			$cek = IsokinetikHeader::where('parameter', $request->parameter)->where('lhps', 1)->where('no_sampel', $request->no_sampel)->first();
 			if ($cek) {
 				$cek = IsokinetikHeader::where([
@@ -678,7 +671,7 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 			])->update([
 				'lhps' => 1
 			]);
-			
+
 			if ($data) {
 				dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
 				return response()->json([
@@ -687,26 +680,24 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 					'status' => 200,
 				], 200);
 			}
-
-		}else {
+		} else {
 			return response()->json([
 				'message' => 'Gagal Approve',
 				'success' => false,
 				'status' => 401,
 			], 401);
 		}
-
 	}
 
 	public function validasiApproveWSApi(Request $request)
-    {
-        $result = \App\Services\WsFinalApprovalService::validateAndApprove($request->all(), $this->karyawan);
-        return response()->json([
-            'message' => $result['message'],
-            'status'  => $result['status'],
-            'success' => $result['success'] ?? false,
-        ], $result['status']);
-    }
+	{
+		$result = \App\Services\WsFinalApprovalService::validateAndApprove($request->all(), $this->karyawan);
+		return response()->json([
+			'message' => $result['message'],
+			'status'  => $result['status'],
+			'success' => $result['success'] ?? false,
+		], $result['status']);
+	}
 
 	public function KalkulasiKoreksi(Request $request)
 	{
@@ -728,7 +719,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 			\Log::error('Error dalam KalkulasiKoreksi: ' . $e->getMessage());
 			return response()->json(['error' => 'Terjadi kesalahan: ' . $e->getMessage()], 500);
 		}
-
 	}
 
 	private function hitungKoreksi($request, $id, $no_sampel, $faktor_koreksi, $parameter, $hasilujic, $satuan)
@@ -742,7 +732,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 			\Log::error('Error dalam hitungKoreksi: ' . $e->getMessage());
 			throw $e;
 		}
-
 	}
 
 	public function rumusEmisiC($request, $no_sampel, $faktor_koreksi, $parameter, $hasilujic, $satuan)
@@ -774,7 +763,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 					$hasil = ($MDL * ($factor / 100));
 					return number_format((float)$hasil, 4, '.', '');
 				}
-
 			}
 
 			return '';
@@ -793,7 +781,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 				$hasil['hasilc'] = (empty($hasilujic)) ? '-' : applyFormula($hasilujic, $faktor_koreksi, $parameter);
 				break;
 			}
-
 		}
 
 		return $hasil;
@@ -850,7 +837,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 					} else {
 						return response()->json(['message' => 'Koreksi tidak bisa dilakukan lagi.', 'success' => false, 'status' => 400], 400);
 					}
-
 				}
 
 				$emisiC->tipe_koreksi = $nomor;
@@ -877,12 +863,10 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 				DB::commit(); // Commit transaksi jika semua berhasil
 				return response()->json(['message' => 'Data berhasil diupdate.', 'vlue' => $valuews, 'success' => true, 'status' => 200], 200);
 			}
-
 		} catch (\Exception $e) {
 			DB::rollback(); // Rollback transaksi jika ada kesalahan
 			return response()->json(['message' => 'Terjadi kesalahan: ' . $e->getMessage() . $e->getLine()], 500);
 		}
-
 	}
 
 	public function saveData(Request $request)
@@ -906,11 +890,9 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 				default:
 					return response()->json(['message' => 'Type koreksi tidak valid.'], 400);
 			}
-
 		} else {
 			return response()->json(['message' => 'Type koreksi harus diisi.'], 400);
 		}
-
 	}
 
 	public function addValue(Request $request)
@@ -954,7 +936,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 				'line' => $e->getLine()
 			], 500);
 		}
-
 	}
 
 	public function updateNilaiUji(Request $request)
@@ -989,7 +970,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 			DB::rollback();
 			throw $th;
 		}
-
 	}
 
 	private function resolveHasilUjiKoreksiO2(WsValueEmisiCerobong $wsValue, ?string $satuan): ?string
@@ -1062,4 +1042,34 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 		return number_format($hasil, 4, '.', '');
 	}
 
+	public function getKoreksiO2(Request $request)
+	{
+		return response()->json([
+			'data' => $this->findMasterKoreksiO2($request),
+		], 200);
+	}
+
+	private function findMasterKoreksiO2(Request $request)
+	{
+		if (!$request->filled('id_regulasi')) {
+			return null;
+		}
+
+		$query = MasterBakumutu::where('id_regulasi', $request->id_regulasi)
+			->where('id_parameter', $request->id_parameter)
+			->where('is_active', 1);
+
+		if ($request->filled('parameter')) {
+			$query->where('parameter', $request->parameter);
+		}
+
+		$koreksiO2 = $query->value('koreksi_o2');
+		if ($koreksiO2 === null || $koreksiO2 === '') {
+			return null;
+		}
+
+		$koreksiO2 = (float) $koreksiO2;
+
+		return fmod($koreksiO2, 1.0) == 0.0 ? (int) $koreksiO2 : $koreksiO2;
+	}
 }
