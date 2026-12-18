@@ -180,42 +180,34 @@ class ChangeJadwalJob extends Job
             $cek['lama'] = $oldSampling;
             $lamaNorm = $this->normalize($cek['lama']);
             $baruNorm = $this->normalize($cek['baru']);
-            
-            // Update periode bulk
-            SamplingPlan::where([
-                ['no_quotation', $no_qt],
-                ['periode_kontrak', $item->old],
-                ['is_active', true],
-            ])->update(['periode_kontrak' => $item->new]);
-            Jadwal::where([
-                ['no_quotation', $no_qt],
-                ['periode', $item->old],
-                ['is_active', true],
-            ])->update(['periode' => $item->new]);
 
-            // Update kategori sample jika berkurang
-            if ($lamaNorm !== $baruNorm) {
-                $pengurangan = array_values(array_diff($lamaNorm, $baruNorm));
-                if (!empty($pengurangan)) {
-                    Jadwal::where([
-                        ['no_quotation', $no_qt],
-                        ['periode', $item->new],
-                        ['is_active', true],
-                    ])->get()->each(function ($jadwal) use ($pengurangan) {
+            // Guard SP: jangan remap ke periode yang sudah punya SP aktif (hindari double periode)
+            $remapped = $this->remapSamplingPlanPeriodeIfSafe($no_qt, $item->old, $item->new, $logging);
 
-                        $kategori = array_diff(json_decode($jadwal->kategori, true) ?? [], $pengurangan);
-                        if(!empty($kategori)) {
-                            $jadwal->kategori = json_encode(array_values($kategori));
-                        } else {
-                            // $jadwal->is_active = false;
-                        }
-                        $jadwal->save();
-                    });
-                    $logging[] = "Pengurangan Kategori: " . json_encode($pengurangan) . " Pada Periode " . $item->old . " dan dipindahkan ke periode " . $item->new;
+            if ($remapped) {
+                if ($lamaNorm !== $baruNorm) {
+                    $pengurangan = array_values(array_diff($lamaNorm, $baruNorm));
+                    if (!empty($pengurangan)) {
+                        Jadwal::where([
+                            ['no_quotation', $no_qt],
+                            ['periode', $item->new],
+                            ['is_active', true],
+                        ])->get()->each(function ($jadwal) use ($pengurangan) {
+
+                            $kategori = array_diff(json_decode($jadwal->kategori, true) ?? [], $pengurangan);
+                            if(!empty($kategori)) {
+                                $jadwal->kategori = json_encode(array_values($kategori));
+                            } else {
+                                // $jadwal->is_active = false;
+                            }
+                            $jadwal->save();
+                        });
+                        $logging[] = "Pengurangan Kategori: " . json_encode($pengurangan) . " Pada Periode " . $item->old . " dan dipindahkan ke periode " . $item->new;
+                    }
+
+                } else {
+                    $logging[] = "Tidak ada perubahan Kategori,  Periode " . $item->old . " dipindahkan ke periode " . $item->new;
                 }
-
-            } else {
-                $logging[] = "Tidak ada perubahan Kategori,  Periode " . $item->old . " dipindahkan ke periode " . $item->new;
             }
 
             // Log perubahan periode
@@ -285,6 +277,8 @@ class ChangeJadwalJob extends Job
             $logging[] = "Proses Final, Mematikan Jadwal yang tidak valid: " . json_encode($inactiveIds);
         }
 
+        $this->resolveDuplicateActiveSamplingPlans($no_qt, $logging);
+
         if (!empty($logging)) {
             $messages = collect($logging)->flatten(1)->values()->toArray();
             Log::channel('perubahan_jadwal')->info($messages);
@@ -327,38 +321,31 @@ class ChangeJadwalJob extends Job
             $lamaNorm = $this->normalize($cek['lama']);
             $baruNorm = $this->normalize($cek['baru']);
 
-            SamplingPlan::where([
-                ['no_quotation', $no_qt_lama],
-                ['periode_kontrak', $item->old],
-                ['is_active', true],
-            ])->update(['periode_kontrak' => $item->new]);
+            // Guard SP: jangan remap ke periode yang sudah punya SP aktif (hindari double periode)
+            $remapped = $this->remapSamplingPlanPeriodeIfSafe($no_qt_lama, $item->old, $item->new, $logging);
 
-            Jadwal::where([
-                ['no_quotation', $no_qt_lama],
-                ['periode', $item->old],
-                ['is_active', true],
-            ])->update(['periode' => $item->new]);
-
-            if ($lamaNorm !== $baruNorm) {
-                $pengurangan = array_values(array_diff($lamaNorm, $baruNorm));
-                if (!empty($pengurangan)) {
-                    Jadwal::where([
-                        ['no_quotation', $no_qt_lama],
-                        ['periode', $item->new],
-                        ['is_active', true],
-                    ])->get()->each(function($jadwal) use ($pengurangan) {
-                        $kategori = array_diff(json_decode($jadwal->kategori, true) ?? [], $pengurangan);
-                        if(!empty($kategori)) {
-                            $jadwal->kategori = json_encode(array_values($kategori));
-                        } else {
-                            // $jadwal->is_active = false;
-                        }
-                        $jadwal->save();
-                    });
-                    $logging[] = "Pengurangan Kategori: " . json_encode($pengurangan) . " Pada Periode " . $item->old . " dan dipindahkan ke periode " . $item->new;
+            if ($remapped) {
+                if ($lamaNorm !== $baruNorm) {
+                    $pengurangan = array_values(array_diff($lamaNorm, $baruNorm));
+                    if (!empty($pengurangan)) {
+                        Jadwal::where([
+                            ['no_quotation', $no_qt_lama],
+                            ['periode', $item->new],
+                            ['is_active', true],
+                        ])->get()->each(function($jadwal) use ($pengurangan) {
+                            $kategori = array_diff(json_decode($jadwal->kategori, true) ?? [], $pengurangan);
+                            if(!empty($kategori)) {
+                                $jadwal->kategori = json_encode(array_values($kategori));
+                            } else {
+                                // $jadwal->is_active = false;
+                            }
+                            $jadwal->save();
+                        });
+                        $logging[] = "Pengurangan Kategori: " . json_encode($pengurangan) . " Pada Periode " . $item->old . " dan dipindahkan ke periode " . $item->new;
+                    }
+                } else {
+                    $logging[] = "Tidak ada perubahan Kategori,  Periode " . $item->old . " dipindahkan ke periode " . $item->new;
                 }
-            } else {
-                $logging[] = "Tidak ada perubahan Kategori,  Periode " . $item->old . " dipindahkan ke periode " . $item->new;
             }
 
             DB::table('perubahan_periode_quotation')->insert([
@@ -435,9 +422,85 @@ class ChangeJadwalJob extends Job
             $logging[] = "Proses Final, Mematikan Jadwal yang tidak valid: " . json_encode($inactiveIds);
         }
 
+        $this->resolveDuplicateActiveSamplingPlans($no_qt_baru, $logging);
+
         if (!empty($logging)) {
             $messages = collect($logging)->flatten(1)->values()->toArray();
             Log::channel('perubahan_jadwal')->info($messages);
+        }
+    }
+
+    /**
+     * Remap periode SP (+ jadwal) hanya jika target belum punya SP aktif.
+     * Bentrok → skip; SP sumber biasanya ikut orphan-deactivate jika old tidak ada di QT baru.
+     */
+    private function remapSamplingPlanPeriodeIfSafe(string $noQt, string $oldPeriode, string $newPeriode, array &$logging): bool
+    {
+        if ($oldPeriode === $newPeriode) {
+            return false;
+        }
+
+        $occupiedIds = SamplingPlan::where('no_quotation', $noQt)
+            ->where('periode_kontrak', $newPeriode)
+            ->where('is_active', true)
+            ->pluck('id');
+
+        if ($occupiedIds->isNotEmpty()) {
+            $logging[] = "SKIP remap SP {$oldPeriode}->{$newPeriode}: target sudah punya SP aktif "
+                . json_encode($occupiedIds->all())
+                . " (hindari duplicate periode_kontrak)";
+            return false;
+        }
+
+        SamplingPlan::where([
+            ['no_quotation', $noQt],
+            ['periode_kontrak', $oldPeriode],
+            ['is_active', true],
+        ])->update(['periode_kontrak' => $newPeriode]);
+
+        Jadwal::where([
+            ['no_quotation', $noQt],
+            ['periode', $oldPeriode],
+            ['is_active', true],
+        ])->update(['periode' => $newPeriode]);
+
+        return true;
+    }
+
+    /**
+     * Safety net: jika masih ada >1 SP aktif per periode, keep id terkecil, nonaktifkan sisanya.
+     */
+    private function resolveDuplicateActiveSamplingPlans(string $noQt, array &$logging): void
+    {
+        $groups = SamplingPlan::where('no_quotation', $noQt)
+            ->where('is_active', true)
+            ->get(['id', 'periode_kontrak'])
+            ->groupBy('periode_kontrak')
+            ->filter(fn ($group) => $group->count() > 1);
+
+        foreach ($groups as $periode => $group) {
+            $keepId = $group->sortBy('id')->first()->id;
+            $killIds = $group->pluck('id')->filter(fn ($id) => (int) $id !== (int) $keepId)->values();
+
+            if ($killIds->isEmpty()) {
+                continue;
+            }
+
+            SamplingPlan::whereIn('id', $killIds)->update([
+                'is_active' => false,
+                'status' => false,
+                'status_jadwal' => 'cancel',
+            ]);
+
+            Jadwal::where('no_quotation', $noQt)
+                ->whereIn('id_sampling', $killIds)
+                ->where('is_active', true)
+                ->update([
+                    'is_active' => false,
+                    'canceled_by' => 'system',
+                ]);
+
+            $logging[] = "Safety duplicate SP periode {$periode}: keep {$keepId}, deactivate " . json_encode($killIds->all());
         }
     }
 
