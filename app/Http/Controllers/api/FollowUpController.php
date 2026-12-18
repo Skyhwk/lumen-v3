@@ -73,8 +73,7 @@ class FollowUpController extends Controller
 
     public function randomstr($str, $no)
     {
-        $str = str_replace(["'", '"', '+', '-', '=', ')', '(', '`', '~', '?', '/', '.', ',', '>', '<', ':', ';', '|', '!', '@', '#', '$', '%', '^', '&', '*', '[', ']', '{', '}'], '', str_replace([' ', '\t', ','], '', $str));
-        return substr(str_shuffle($str), 0, 4) . sprintf("%02d", $no);
+        return \App\Services\CustomerIdGenerator::randomCode((string) $str, (int) $no);
     }
 
     private function checkForBlacklistedCustomer($nama_pelanggan, $kontak_pelanggan)
@@ -107,9 +106,9 @@ class FollowUpController extends Controller
         $timestamp = DATE('Y-m-d H:i:s');
         $namaPelangganUpper = strtoupper(str_replace([' ', '\t', ','], '', $request->nama_pelanggan));
         $idPelanggan = null;
-        for ($i = 1; $i <= 10; $i++) {
+        for ($i = 1; $i <= 50; $i++) {
             $generatedId = $this->randomstr($namaPelangganUpper, $i);
-            if (!MasterPelanggan::idPelangganTaken($generatedId)) {
+            if (!MasterPelanggan::idPelangganUnavailable($generatedId)) {
                 $idPelanggan = $generatedId;
                 break;
             }
