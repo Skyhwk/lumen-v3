@@ -22,6 +22,10 @@ class TqcApproval extends Sector
     ];
 
     public const MENU_AIR = 'TQC Air';
+    public const MENU_ULK = 'TQC Udara Lingkungan Kerja';
+
+    public const KATEGORI_2_UDARA = '4-Udara';
+    public const KATEGORI_3_ULK = '27-Udara Lingkungan Kerja';
 
     public function scopeActive($query)
     {
