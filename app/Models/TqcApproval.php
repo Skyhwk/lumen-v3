@@ -1,0 +1,63 @@
+<?php
+
+namespace App\Models;
+
+use App\Models\Sector;
+use Carbon\Carbon;
+
+class TqcApproval extends Sector
+{
+    protected $table = 'tqc_approval';
+
+    public $timestamps = false;
+
+    protected $guarded = [];
+
+    protected $casts = [
+        'is_melebihi_baku_mutu' => 'boolean',
+        'is_active' => 'boolean',
+        'detail_pelanggaran' => 'array',
+        'approved_at' => 'datetime',
+        'rejected_at' => 'datetime',
+    ];
+
+    public const MENU_AIR = 'TQC Air';
+
+    public function scopeActive($query)
+    {
+        return $query->where('is_active', true)->where('active_flag', 1);
+    }
+
+    public function scopeForMenu($query, string $menu)
+    {
+        return $query->where('menu', $menu);
+    }
+
+    public function scopeForNoLhp($query, string $noLhp)
+    {
+        return $query->where('no_lhp', $noLhp);
+    }
+
+    /**
+     * Nonaktifkan seluruh approval aktif untuk no_lhp + menu.
+     * Isi rejected_by/rejected_at hanya bila dinonaktifkan lewat proses reject.
+     */
+    public static function deactivateActive(string $noLhp, string $menu, ?string $rejectedBy = null): int
+    {
+        $payload = [
+            'is_active' => false,
+            'active_flag' => null,
+        ];
+
+        if ($rejectedBy !== null && $rejectedBy !== '') {
+            $payload['rejected_by'] = $rejectedBy;
+            $payload['rejected_at'] = Carbon::now();
+        }
+
+        return static::query()
+            ->where('no_lhp', $noLhp)
+            ->where('menu', $menu)
+            ->where('is_active', true)
+            ->update($payload);
+    }
+}

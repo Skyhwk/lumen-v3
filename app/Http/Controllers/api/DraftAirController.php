@@ -25,6 +25,7 @@ use App\Models\LhpsAirHeaderHistory;
 use App\Models\LhpsAirDetailHistory;
 use App\Models\PengesahanLhp;
 use App\Models\KonfirmasiLhp;
+use App\Models\TqcApproval;
 
 use App\Helpers\EmailLhpRilisHelpers;
 
@@ -1281,6 +1282,11 @@ class DraftAirController extends Controller
 
             $data->status = 1;
             $data->save();
+
+            // Nonaktifkan approval TQC aktif agar approval ulang tersimpan sebagai record baru
+            if (!empty($data->cfr)) {
+                TqcApproval::deactivateActive($data->cfr, TqcApproval::MENU_AIR, $this->karyawan);
+            }
 
             DB::commit();
             return response()->json([
