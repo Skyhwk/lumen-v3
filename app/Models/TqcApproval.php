@@ -24,10 +24,15 @@ class TqcApproval extends Sector
     public const MENU_AIR = 'TQC Air';
     public const MENU_ULK = 'TQC Udara Lingkungan Kerja';
     public const MENU_ULH = 'TQC Udara Lingkungan Hidup';
+    public const MENU_EMISI_STB = 'TQC Emisi Sumber Tidak Bergerak';
+    public const MENU_EMISI_ISO = 'TQC Emisi Isokinetik';
 
     public const KATEGORI_2_UDARA = '4-Udara';
+    public const KATEGORI_2_EMISI = '5-Emisi';
     public const KATEGORI_3_ULK = '27-Udara Lingkungan Kerja';
     public const KATEGORI_3_ULH = '11-Udara Ambient';
+    public const KATEGORI_3_EMISI_STB = '34-Emisi Sumber Tidak Bergerak';
+    public const KATEGORI_3_EMISI_ISO = '119-Emisi Isokinetik';
 
     public function scopeActive($query)
     {
