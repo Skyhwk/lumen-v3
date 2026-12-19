@@ -268,9 +268,9 @@ class DraftCustomerController extends Controller
                 $namaPelangganUpper = strtoupper(str_replace([' ', '\t', ','], '', $dataPelanggan['nama_pelanggan']));
                 $clearNamaPelanggan = preg_replace('/(,?\s*\.?\s*(PT|CV|UD|PD|KOPERASI|PERUM|PERSERO|BUMD|YAYASAN))\s*$/i', '', $namaPelangganUpper);
                 $idPelanggan = null;
-                for ($i = 1; $i <= 10; $i++) {
+                for ($i = 1; $i <= 50; $i++) {
                     $generatedId = $this->randomstr($namaPelangganUpper, $i);
-                    if (!MasterPelanggan::idPelangganTaken($generatedId)) {
+                    if (!MasterPelanggan::idPelangganUnavailable($generatedId)) {
                         $idPelanggan = $generatedId;
                         break;
                     }
@@ -417,9 +417,7 @@ class DraftCustomerController extends Controller
 
     public function randomstr($str, $no)
     {
-        $str = preg_replace('/[^A-Z]/', '', $str);
-        $result = substr(str_shuffle($str), 0, 4) . sprintf("%02d", $no);
-        return $result;
+        return \App\Services\CustomerIdGenerator::randomCode((string) $str, (int) $no);
     }
 
     public function delete(Request $request)
