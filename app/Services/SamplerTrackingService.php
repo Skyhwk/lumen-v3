@@ -1083,6 +1083,8 @@ class SamplerTrackingService
                     }
                 }
 
+                $transport = $this->resolveTransportForJadwalRows($rows, $first);
+
                 $session->fill($this->onlyExistingColumns($session->getTable(), [
                     'team_key' => $teamKey,
                     'id_sampling' => $first->id_sampling,
@@ -1093,8 +1095,8 @@ class SamplerTrackingService
                     'jam_mulai' => $first->jam_mulai,
                     'jam_selesai' => $first->jam_selesai,
                     'durasi' => $first->durasi,
-                    'kendaraan' => $first->kendaraan,
-                    'driver' => $first->driver,
+                    'kendaraan' => $transport['kendaraan_display'] ?? $first->kendaraan,
+                    'driver' => $transport['driver_display'] ?? $first->driver,
                     'nama_perusahaan' => $first->nama_perusahaan,
                     'alamat_sampling' => $first->alamat ?? ($orderHeader->alamat_sampling ?? null),
                     'google_maps_url' => $samplingPlan->google_maps_url ?? null,
@@ -1701,6 +1703,8 @@ class SamplerTrackingService
         $samplingPlan = SamplingPlan::find($jadwalFirst->id_sampling);
         $now = $this->now();
 
+        $transport = $this->resolveTransportForJadwalRows(collect([$jadwalFirst]), $jadwalFirst);
+
         $keeper->fill($this->onlyExistingColumns($keeper->getTable(), [
             'team_key' => $teamKey,
             'id_sampling' => $jadwalFirst->id_sampling,
@@ -1711,8 +1715,8 @@ class SamplerTrackingService
             'jam_mulai' => $jadwalFirst->jam_mulai,
             'jam_selesai' => $jadwalFirst->jam_selesai,
             'durasi' => $jadwalFirst->durasi,
-            'kendaraan' => $jadwalFirst->kendaraan,
-            'driver' => $jadwalFirst->driver,
+            'kendaraan' => $transport['kendaraan_display'] ?? $jadwalFirst->kendaraan,
+            'driver' => $transport['driver_display'] ?? $jadwalFirst->driver,
             'nama_perusahaan' => $jadwalFirst->nama_perusahaan,
             'alamat_sampling' => $jadwalFirst->alamat ?? ($orderHeader->alamat_sampling ?? null),
             'google_maps_url' => $samplingPlan->google_maps_url ?? null,
@@ -1803,6 +1807,8 @@ class SamplerTrackingService
             ->pluck('id_pelanggan', 'no_order');
         foreach ($sessions as $session) {
             $session->id_pelanggan = $customerIds->get($session->no_order);
+            // Prefill Berangkat: utamakan kendaraan aktual IO, fallback jadwal (tanpa ubah data jadwal).
+            $this->applyTransportDisplayToSession($session);
         }
 
         foreach ($sessions as $session) {
@@ -5204,6 +5210,84 @@ public function buildTrackingRows($sessions)
             ->filter(function ($row) use ($session) {
                 return $this->makeTeamKey($row) === $session->team_key;
             });
+    }
+
+    /**
+     * Kendaraan untuk Tracking Sampler / Berangkat:
+     * 1) aktual Informasi Operasional (tim + tanggal, fallback batch jadwal)
+     * 2) kendaraan Jadwal bila aktual kosong
+     * Tidak mengubah data jadwal; hanya nilai display/session.
+     *
+     * @param  Collection|array  $jadwalRows
+     */
+    protected function resolveTransportForJadwalRows($jadwalRows, $fallbackRow = null): array
+    {
+        $rows = $jadwalRows instanceof Collection ? $jadwalRows : collect($jadwalRows);
+        $first = $fallbackRow ?: $rows->first();
+        if (!$first) {
+            return IoPeralatanTimService::formatTransportDisplay(null, null, null);
+        }
+
+        $tanggal = Carbon::parse($first->tanggal)->toDateString();
+        $batchIds = $rows->pluck('id')->filter()->values()->all();
+        $sampler = $rows->pluck('sampler')->filter(function ($name) {
+            return trim((string) $name) !== '';
+        })->unique()->implode(', ');
+        if ($sampler === '' && !empty($first->sampler)) {
+            $sampler = (string) $first->sampler;
+        }
+
+        return IoPeralatanTimService::resolveTransportDisplay(
+            $tanggal,
+            $batchIds,
+            $sampler,
+            $first->kendaraan ?? null,
+            $first->driver ?? null
+        );
+    }
+
+    /**
+     * Overlay kendaraan/driver session dari IO tanpa menyimpan / tanpa ubah jadwal.
+     */
+    protected function applyTransportDisplayToSession(SamplerTrackingSession $session, $jadwalRows = null): void
+    {
+        $jadwalRows = $jadwalRows ?: $this->jadwalRowsForSessionTeam($session);
+        if ($jadwalRows->isEmpty()) {
+            // Fallback batch/tim dari anggota session bila team_key jadwal tidak match.
+            $sampler = $session->relationLoaded('activeMembers')
+                ? $session->activeMembers->pluck('sampler_name')->filter()->unique()->implode(', ')
+                : SamplerTrackingMember::where('sampler_tracking_session_id', $session->id)
+                    ->where('is_active', true)
+                    ->pluck('sampler_name')
+                    ->filter()
+                    ->unique()
+                    ->implode(', ');
+
+            $transport = IoPeralatanTimService::resolveTransportDisplay(
+                Carbon::parse($session->tanggal_sampling)->toDateString(),
+                [],
+                $sampler,
+                $session->kendaraan,
+                $session->driver
+            );
+        } else {
+            $transport = $this->resolveTransportForJadwalRows($jadwalRows, $jadwalRows->first());
+        }
+
+        if (!empty($transport['kendaraan_display'])) {
+            $session->setAttribute('kendaraan', $transport['kendaraan_display']);
+        } else {
+            // Kedua sumber kosong → biarkan kosong agar FDL wajib isi manual.
+            $session->setAttribute('kendaraan', null);
+        }
+
+        if (array_key_exists('driver_display', $transport)) {
+            $session->setAttribute('driver', $transport['driver_display']);
+        }
+
+        $session->setAttribute('kendaraan_jadwal', $transport['kendaraan_jadwal'] ?? null);
+        $session->setAttribute('kendaraan_aktual', $transport['kendaraan_aktual'] ?? null);
+        $session->setAttribute('transport_source', $transport['source'] ?? 'jadwal');
     }
 
     protected function memberMatchesJadwalSampler(SamplerTrackingMember $member, $jadwalRows): bool

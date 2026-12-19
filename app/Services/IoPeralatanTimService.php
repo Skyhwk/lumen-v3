@@ -168,23 +168,11 @@ class IoPeralatanTimService
         ?string $kendaraanJadwal,
         ?string $driverJadwal
     ): array {
+        // 1) cocokkan tanggal + anggota tim (petugas_key)
         $saved = self::findActive($tanggal, self::normalizePetugasKey($sampler));
-        if (!$saved && Schema::hasTable('io_peralatan_tim')) {
-            // Fallback untuk keberangkatan dengan petugas_key yang berbeda dari data IO.
-            foreach (JadwalMobilisasiService::flattenBatchIds($batchIds) as $id) {
-                $saved = IoPeralatanTim::query()
-                    ->where('is_active', true)
-                    ->whereDate('tanggal', $tanggal)
-                    ->where(function ($query) use ($id) {
-                        $query->whereJsonContains('batch_ids', (int) $id)
-                            ->orWhereJsonContains('batch_ids', (string) $id);
-                    })
-                    ->orderByDesc('id')
-                    ->first();
-                if ($saved) {
-                    break;
-                }
-            }
+        // 2) fallback batch ID jadwal (anggota bisa berbeda / lebih sempit)
+        if (!$saved) {
+            $saved = self::findActiveByBatches($tanggal, $batchIds);
         }
 
         return self::formatTransportDisplay($saved, $kendaraanJadwal, $driverJadwal);
