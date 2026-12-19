@@ -81,7 +81,7 @@ class IoPeralatanTimService
      *
      * @return array{byBatch: array<int, IoPeralatanTim>, byPetugas: array<string, IoPeralatanTim>}
      */
-    public static function indexByTanggal(string $tanggal): array
+    public static function indexByTanggal(string $tanggal, string $field = 'peralatan'): array
     {
         $index = ['byBatch' => [], 'byPetugas' => []];
         if (!Schema::hasTable('io_peralatan_tim')) {
@@ -92,7 +92,7 @@ class IoPeralatanTimService
             ->where('is_active', true)
             ->whereDate('tanggal', $tanggal)
             ->orderBy('id')
-            ->get(['id', 'petugas_key', 'batch_ids', 'peralatan']);
+            ->get(['id', 'petugas_key', 'batch_ids', $field]);
 
         foreach ($rows as $row) {
             if ($row->petugas_key !== null && $row->petugas_key !== '') {
@@ -168,11 +168,23 @@ class IoPeralatanTimService
         ?string $kendaraanJadwal,
         ?string $driverJadwal
     ): array {
-        // 1) cocokkan tanggal + anggota tim (petugas_key)
         $saved = self::findActive($tanggal, self::normalizePetugasKey($sampler));
-        // 2) fallback batch ID jadwal (anggota bisa berbeda / lebih sempit)
-        if (!$saved) {
-            $saved = self::findActiveByBatches($tanggal, $batchIds);
+        if (!$saved && Schema::hasTable('io_peralatan_tim')) {
+            // Fallback untuk keberangkatan dengan petugas_key yang berbeda dari data IO.
+            foreach (JadwalMobilisasiService::flattenBatchIds($batchIds) as $id) {
+                $saved = IoPeralatanTim::query()
+                    ->where('is_active', true)
+                    ->whereDate('tanggal', $tanggal)
+                    ->where(function ($query) use ($id) {
+                        $query->whereJsonContains('batch_ids', (int) $id)
+                            ->orWhereJsonContains('batch_ids', (string) $id);
+                    })
+                    ->orderByDesc('id')
+                    ->first();
+                if ($saved) {
+                    break;
+                }
+            }
         }
 
         return self::formatTransportDisplay($saved, $kendaraanJadwal, $driverJadwal);
