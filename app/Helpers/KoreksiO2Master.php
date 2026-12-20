@@ -28,7 +28,7 @@ class KoreksiO2Master
 
     public static function idRegulasi($regulasi)
     {
-        if ($regulasi === null) {
+        if (!is_scalar($regulasi)) {
             return null;
         }
 
@@ -37,7 +37,7 @@ class KoreksiO2Master
             return null;
         }
 
-        if (preg_match('/^(\d+)/', $raw, $matches)) {
+        if (preg_match('/^(\d+)(?:\s*-|$)/', $raw, $matches)) {
             return $matches[1];
         }
 
@@ -105,15 +105,45 @@ class KoreksiO2Master
             }
         }
 
-        if (count($list) === 1) {
+        if (($requestRegulasi === null || $requestRegulasi === '') && count($list) === 1) {
             return $list[0];
         }
 
-        if ($requestId && empty($list)) {
-            return $requestRegulasi;
+        return null;
+    }
+
+    public static function attachToRows(array $rows, $orderDetail, $requestRegulasi)
+    {
+        $list = self::regulasiList($orderDetail->regulasi ?? null);
+        $selected = self::resolveSampleRegulasi($orderDetail, $requestRegulasi);
+        $ids = array_filter(array_map([self::class, 'idRegulasi'], $list));
+        $values = [];
+        if ($rows && $ids) {
+            $masters = MasterBakumutu::whereIn('id_regulasi', $ids)
+                ->whereIn('parameter', array_unique(array_column($rows, 'parameter')))
+                ->where('is_active', 1)
+                ->get(['id_regulasi', 'parameter', 'koreksi_o2']);
+            foreach ($masters as $master) {
+                $values[$master->id_regulasi][$master->parameter] = self::availableValue($master->koreksi_o2);
+            }
         }
 
-        return null;
+        foreach ($rows as &$row) {
+            $parameter = $row['parameter'] ?? null;
+            $row['regulasi'] = $selected;
+            $row['koreksi_o2'] = $values[self::idRegulasi($selected)][$parameter] ?? null;
+            if (!$selected && count($list) > 1) {
+                foreach ($list as $item) {
+                    $row['pilihan_koreksi_o2'][] = [
+                        'regulasi' => $item,
+                        'koreksi_o2' => $values[self::idRegulasi($item)][$parameter] ?? null,
+                    ];
+                }
+            }
+        }
+        unset($row);
+
+        return $rows;
     }
 
     public static function masterValueForSample($orderDetail, $requestRegulasi, $parameter)
@@ -126,11 +156,33 @@ class KoreksiO2Master
 
     public static function resolveFaktor($request, $orderDetail, $parameter)
     {
-        $master = self::masterValueForSample($orderDetail, $request->regulasi, $parameter);
+        $regulasi = self::resolveSampleRegulasi($orderDetail, $request->regulasi);
+        $hasRegulasi = self::regulasiList($orderDetail->regulasi ?? null) || $request->filled('regulasi');
+        if ($hasRegulasi && !self::idRegulasi($regulasi)) {
+            throw new \DomainException('Regulasi tidak sesuai dengan sampel. Muat ulang evaluasi.', 409);
+        }
+        if (!is_string($parameter) || trim($parameter) === '') {
+            throw new \DomainException('Parameter koreksi tidak valid.', 422);
+        }
+
+        $master = self::masterValueForSample($orderDetail, $regulasi, $parameter);
+        // FormData mengirim nilai master kosong sebagai string kosong.
+        if ($request->exists('master_koreksi_o2')) {
+            $initial = self::availableValue($request->master_koreksi_o2);
+            if (($initial === null) !== ($master === null) || (float) $initial !== (float) $master) {
+                throw new \DomainException('Koreksi O2 pada Baku Mutu berubah. Buka kembali modal untuk memeriksa nilai terbaru.', 409);
+            }
+        }
+
         if ($master !== null) {
             return (float) $master;
         }
 
-        return (float) $request->faktor_koreksi;
+        $manual = self::availableValue($request->faktor_koreksi);
+        if ($manual === null || !is_finite((float) $manual) || $manual < 0 || $manual > 100) {
+            throw new \DomainException('Koreksi O2 harus berupa angka antara 0 dan 100.', 422);
+        }
+
+        return (float) $manual;
     }
 }

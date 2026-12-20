@@ -486,6 +486,9 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 				'message' => 'Data berhasil diupdate.',
 				'success' => true
 			], 200);
+		} catch (\DomainException $e) {
+			DB::rollBack();
+			return response()->json(['success' => false, 'message' => $e->getMessage()], $e->getCode());
 		} catch (\Exception $e) {
 			DB::rollback();
 			return response()->json([

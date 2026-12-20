@@ -148,17 +148,7 @@ class WsFinalEmisiController extends Controller
 		$orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
 			->where('is_active', true)
 			->first();
-		$regulasi = KoreksiO2Master::resolveSampleRegulasi($orderDetail, $request->regulasi);
-
-		foreach ($data as &$item) {
-			$item['koreksi_o2'] = null;
-			$item['regulasi'] = $regulasi;
-			$bakuMutu = KoreksiO2Master::findBakumutu($regulasi, $item['parameter'] ?? null);
-			if ($bakuMutu) {
-				$item['koreksi_o2'] = KoreksiO2Master::availableValue($bakuMutu->koreksi_o2);
-			}
-		}
-		unset($item);
+		$data = KoreksiO2Master::attachToRows($data, $orderDetail, $request->regulasi);
 
 		return Datatables::of($data)->make(true);
 	}
@@ -243,6 +233,9 @@ class WsFinalEmisiController extends Controller
 			} else {
 				return response()->json(['message' => 'Data tidak ditemukan di kategori EMISI.'], 404);
 			}
+		} catch (\DomainException $e) {
+			DB::rollBack();
+			return response()->json(['success' => false, 'message' => $e->getMessage()], $e->getCode());
 		} catch (\Exception $e) {
 			DB::rollback(); // Rollback transaksi jika ada kesalahan
 			return response()->json(['message' => 'Terjadi kesalahan: ' . $e->getMessage()], 500);
