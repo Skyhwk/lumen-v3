@@ -43,6 +43,7 @@ use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
 use App\Models\LinkLhp;
 use App\Services\DraftLhpDatatableFilterService;
+use App\Services\TqcApprovalService;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 
@@ -423,17 +424,11 @@ class DraftAirController extends Controller
                 ->where('is_active', true)
                 ->first();
 
-            $noLhp = ($cek_lhp && !empty($cek_lhp->no_lhp))
-                ? $cek_lhp->no_lhp
-                : ($orderDetail ? $orderDetail->cfr : null);
-
-            $tqcApproval = $noLhp
-                ? DB::table('tqc_approval')
-                ->where('no_lhp', $noLhp)
-                ->where('is_active', 1)
-                ->orderByDesc('id')
-                ->first()
-                : null;
+            $tqcApproval = TqcApprovalService::resolveForDraft(
+                $cek_lhp,
+                $orderDetail ? $orderDetail->cfr : null,
+                $request->no_sampel
+            );
 
             // dd($cek_lhp->lhpsAirCustom);
             if ($cek_lhp) {
