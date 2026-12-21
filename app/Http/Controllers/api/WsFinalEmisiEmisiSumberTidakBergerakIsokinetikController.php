@@ -2,6 +2,7 @@
 namespace App\Http\Controllers\api;
 use App\Jobs\ApproveWsParameterJob;
 use App\Helpers\HelperSatuan;
+use App\Helpers\KoreksiO2Master;
 use App\Models\HistoryAppReject;
 use App\Models\Parameter;
 use App\Models\OrderDetail;
@@ -226,16 +227,16 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 			$item['baku_mutu'] = null;
 			$item['satuan'] = null;
 			$item['jenis_persyaratan'] = null;
+			$item['koreksi_o2'] = null;
+			$item['regulasi'] = $request->regulasi ?: null;
 			if ($request->regulasi) {
-				$bakuMutu = MasterBakumutu::where('id_regulasi', explode('-', $request->regulasi)[0])
-					->where('parameter', $item['parameter'])
-					->where('is_active', 1)
-					->first();
+				$bakuMutu = KoreksiO2Master::findBakumutu($request->regulasi, $item['parameter']);
 				if ($bakuMutu) {
 					$item['method'] = $bakuMutu->method;
 					$item['baku_mutu'] = $bakuMutu->baku_mutu;
 					$item['satuan'] = $bakuMutu->satuan;
 					$item['jenis_persyaratan'] = $bakuMutu->nama_header;
+					$item['koreksi_o2'] = KoreksiO2Master::availableValue($bakuMutu->koreksi_o2);
 				}
 			}
 		}
@@ -364,7 +365,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 	{
 		DB::beginTransaction();
 		try {
-			$faktor_koreksi = (float) $request->faktor_koreksi;
 			$dataLapangan = DataLapanganEmisiCerobong::where('no_sampel', $request->no_sampel)->first();
 			$orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
 				->where('is_active', true)
@@ -375,6 +375,7 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 					'message' => 'Data tidak ditemukan di kategori EMISI.'
 				], 404);
 			}
+			$faktor_koreksi = KoreksiO2Master::resolveFaktor($request, $orderDetail, $request->parameter);
 
 			$emisiCerobong = EmisiCerobongHeader::where([
 				'no_sampel' => $request->no_sampel,
@@ -485,6 +486,9 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 				'message' => 'Data berhasil diupdate.',
 				'success' => true
 			], 200);
+		} catch (\DomainException $e) {
+			DB::rollBack();
+			return response()->json(['success' => false, 'message' => $e->getMessage()], $e->getCode());
 		} catch (\Exception $e) {
 			DB::rollback();
 			return response()->json([

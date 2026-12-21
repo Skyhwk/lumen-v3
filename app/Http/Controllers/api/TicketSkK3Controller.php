@@ -1260,6 +1260,46 @@ class TicketSkK3Controller extends Controller
         return null;
     }
 
+    private function getTicketQuotation(TicketSkK3 $ticket)
+    {
+        $quotationId = (int) ($ticket->quotation_id ?? 0);
+        if ($quotationId <= 0) {
+            return null;
+        }
+
+        $tipe = strtolower(trim((string) ($ticket->tipe_quotation ?? '')));
+        if ($tipe === 'kontrak') {
+            return QuotationKontrakH::where('id', $quotationId)->first(['id', 'is_active', 'flag_status', 'no_document']);
+        }
+        if ($tipe === 'non_kontrak') {
+            return QuotationNonKontrak::where('id', $quotationId)->first(['id', 'is_active', 'flag_status', 'no_document']);
+        }
+
+        return null;
+    }
+
+    private function isQuotationActive($quotation): bool
+    {
+        if (!$quotation) {
+            return false;
+        }
+
+        $active = $quotation->is_active;
+        return $active === true || $active === 1 || $active === '1';
+    }
+
+    private function isQuotationOrdered($flagStatus): bool
+    {
+        return strtolower(trim((string) $flagStatus)) === 'ordered';
+    }
+
+    private function isTicketQuotationOrdered(TicketSkK3 $ticket): bool
+    {
+        $quotation = $this->getTicketQuotation($ticket);
+        return $this->isQuotationActive($quotation)
+            && $this->isQuotationOrdered($quotation->flag_status ?? null);
+    }
+
     public function approveTicket(Request $request)
     {
         DB::beginTransaction();
@@ -1629,6 +1669,11 @@ class TicketSkK3Controller extends Controller
             $payload['kategori_list'] = $kategoriPayload['kategori_list'] ?? [];
             $payload['kategori_semua_labels'] = $kategoriPayload['kategori_semua_labels'] ?? [];
             $payload['kategori_master'] = $this->hydrateKategoriMaster($data->kategori_master ?? null);
+            $payload['ttd_uploaded'] = TicketSkK3SuratService::hasUploadedTtd($data);
+            $quotation = $this->getTicketQuotation($data);
+            $payload['quotation_flag_status'] = $quotation->flag_status ?? null;
+            $payload['quotation_active'] = $this->isQuotationActive($quotation);
+            $payload['quotation_ordered'] = $this->isTicketQuotationOrdered($data);
 
             return response()->json([
                 'success' => true,
@@ -1670,25 +1715,119 @@ class TicketSkK3Controller extends Controller
                 ], 422);
             }
 
-            if (trim((string) $data->filename_surat) !== '') {
+            $isRegenerate = filter_var($request->regenerate, FILTER_VALIDATE_BOOLEAN)
+                || (string) $request->regenerate === '1';
+
+            if (trim((string) $data->filename_surat) !== '' && !$isRegenerate) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Surat sudah digenerate dan tidak dapat digenerate ulang. Download, TTD, lalu upload.',
                 ], 422);
             }
 
-            $surat = (new TicketSkK3SuratService())->generate($data, $tujuanSurat->tujuan_surat);
-            $data->no_document_surat = $surat['no_document_surat'];
-            $data->filename_surat = $surat['filename_surat'];
-            $data->save();
+            if ($isRegenerate && trim((string) $data->filename_surat) === '') {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Surat belum digenerate',
+                ], 422);
+            }
 
-            DB::commit();
-            $surat['surat_folder'] = TicketSkK3SuratService::DIR_GENERATED;
-            return response()->json([
-                'success' => true,
-                'message' => 'Surat pemberitahuan berhasil digenerate. Download, TTD basah, lalu upload. Generate hanya sekali.',
-                'data' => $surat,
-            ], 200);
+            if ($isRegenerate && TicketSkK3SuratService::hasUploadedTtd($data)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Re-generate dinonaktifkan karena TTD sudah diupload.',
+                ], 422);
+            }
+
+            $hadTtd = $isRegenerate && TicketSkK3SuratService::hasUploadedTtd($data);
+            $previousFilename = trim((string) $data->filename_surat);
+            $previousUnsigned = $isRegenerate ? TicketSkK3SuratService::latestGeneratedPath($data) : null;
+            $temps = [];
+            $signaturePng = null;
+
+            try {
+                if ($hadTtd) {
+                    $signedPath = TicketSkK3SuratService::uploadedPath($data);
+                    if (!$signedPath) {
+                        throw new \RuntimeException('File TTD yang sudah diupload tidak ditemukan.');
+                    }
+
+                    $signedCopy = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'skk3_ttd_' . uniqid('', true) . '.pdf';
+                    if (!@copy($signedPath, $signedCopy)) {
+                        throw new \RuntimeException('Gagal menyalin file TTD yang sudah diupload.');
+                    }
+                    $temps[] = $signedCopy;
+
+                    $unsignedCopy = null;
+                    if ($previousUnsigned && is_file($previousUnsigned)) {
+                        $unsignedCopy = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'skk3_unsigned_' . uniqid('', true) . '.pdf';
+                        if (@copy($previousUnsigned, $unsignedCopy)) {
+                            $temps[] = $unsignedCopy;
+                        } else {
+                            $unsignedCopy = null;
+                        }
+                    }
+
+                    $signaturePng = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'skk3_sig_' . uniqid('', true) . '.png';
+                    $temps[] = $signaturePng;
+                    if (!TicketSkK3SuratService::extractWetSignature($signedCopy, $unsignedCopy, $signaturePng)) {
+                        throw new \RuntimeException('TTD pada surat lama tidak dapat dipertahankan saat re-generate.');
+                    }
+                }
+
+                $service = new TicketSkK3SuratService();
+                $surat = $service->generate($data, $tujuanSurat->tujuan_surat, $isRegenerate);
+
+                if ($hadTtd) {
+                    $nomor = preg_replace('/[^A-Za-z0-9_-]/', '', (string) $data->nomor_ticket) ?: ('ID' . $data->id);
+                    $ttdFilename = 'SKK3_TTD_' . $nomor . '_' . date('YmdHis') . '_' . uniqid() . '.pdf';
+                    $signedSurat = $service->generate(
+                        $data,
+                        $tujuanSurat->tujuan_surat,
+                        true,
+                        $signaturePng,
+                        TicketSkK3SuratService::DIR_UPLOADED,
+                        $ttdFilename
+                    );
+                    $surat['filename_surat'] = $signedSurat['filename_surat'];
+                    $surat['file_base64'] = $signedSurat['file_base64'];
+                    $surat['surat_folder'] = TicketSkK3SuratService::DIR_UPLOADED;
+                    $surat['ttd_uploaded'] = true;
+                } else {
+                    $surat['surat_folder'] = TicketSkK3SuratService::DIR_GENERATED;
+                    $surat['ttd_uploaded'] = false;
+                }
+
+                $data->no_document_surat = $surat['no_document_surat'];
+                $data->filename_surat = $surat['filename_surat'];
+                $data->save();
+
+                if ($isRegenerate) {
+                    $keep = [
+                        $surat['filename_surat'],
+                        str_replace(['/', '\\'], '-', (string) $surat['no_document_surat']) . '.pdf',
+                    ];
+                    $cleanup = array_filter([$previousFilename, $previousUnsigned ? basename($previousUnsigned) : null]);
+                    TicketSkK3SuratService::deleteNamedFiles($cleanup, $keep);
+                }
+
+                DB::commit();
+                return response()->json([
+                    'success' => true,
+                    'message' => $isRegenerate
+                        ? ($hadTtd
+                            ? 'Surat pemberitahuan berhasil di-regenerate. TTD yang sudah diupload tetap dipertahankan.'
+                            : 'Surat pemberitahuan berhasil di-regenerate.')
+                        : 'Surat pemberitahuan berhasil digenerate. Download, TTD basah, lalu upload. Generate hanya sekali.',
+                    'data' => $surat,
+                ], 200);
+            } finally {
+                foreach ($temps as $temp) {
+                    if (is_file($temp)) {
+                        @unlink($temp);
+                    }
+                }
+            }
         } catch (\Throwable $th) {
             DB::rollback();
             return response()->json([
@@ -1741,6 +1880,102 @@ class TicketSkK3Controller extends Controller
         }
     }
 
+    public function uploadTtd(Request $request)
+    {
+        DB::beginTransaction();
+        try {
+            if (!$this->isK3Team() && !$this->isItProgrammingTeam()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Hanya divisi K3 yang dapat memproses ticket ini',
+                ], 403);
+            }
+
+            $data = $this->findTicket($request->id);
+            if (!$data) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket tidak ditemukan',
+                ], 404);
+            }
+
+            if ($data->status !== 'SCHEDULED') {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Status ticket tidak sesuai untuk aksi ini',
+                ], 422);
+            }
+
+            if (!$data->no_document_surat || !$data->filename_surat) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Generate surat pemberitahuan terlebih dahulu',
+                ], 422);
+            }
+
+            if (!$this->isTicketQuotationOrdered($data)) {
+                DB::rollback();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Quotation belum di-order.',
+                    'quotation_ordered' => false,
+                ], 422);
+            }
+
+            if (!$request->hasFile('ttd')) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Upload PDF yang sudah TTD basah',
+                ], 422);
+            }
+
+            $file = $request->file('ttd');
+            $extension = strtolower((string) $file->getClientOriginalExtension());
+            if ($extension !== 'pdf') {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'File TTD basah harus PDF',
+                ], 422);
+            }
+
+            $dir = TicketSkK3SuratService::ensureDir(TicketSkK3SuratService::DIR_UPLOADED);
+            $previous = trim((string) $data->filename_surat);
+            $nomor = preg_replace('/[^A-Za-z0-9_-]/', '', (string) $data->nomor_ticket) ?: ('ID' . $data->id);
+            $filename = 'SKK3_TTD_' . $nomor . '_' . date('YmdHis') . '_' . uniqid() . '.pdf';
+            $file->move($dir, $filename);
+
+            if ($previous !== '' && $previous !== $filename) {
+                $oldUploaded = $dir . DIRECTORY_SEPARATOR . basename($previous);
+                $generatedName = str_replace(['/', '\\'], '-', (string) $data->no_document_surat) . '.pdf';
+                if (is_file($oldUploaded) && basename($previous) !== $generatedName) {
+                    @unlink($oldUploaded);
+                }
+            }
+
+            $data->filename_surat = $filename;
+            $data->save();
+
+            DB::commit();
+            return response()->json([
+                'success' => true,
+                'message' => 'TTD basah berhasil diupload. Lanjutkan Release Dokumen jika quotation sudah order.',
+                'data' => [
+                    'no_document_surat' => $data->no_document_surat,
+                    'filename_surat' => $data->filename_surat,
+                    'surat_folder' => TicketSkK3SuratService::DIR_UPLOADED,
+                    'ttd_uploaded' => true,
+                    'status' => $data->status,
+                ],
+            ], 200);
+        } catch (\Throwable $th) {
+            DB::rollback();
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal upload TTD SK K3: ' . $th->getMessage(),
+            ], 500);
+        }
+    }
+
     public function release(Request $request)
     {
         DB::beginTransaction();
@@ -1774,27 +2009,25 @@ class TicketSkK3Controller extends Controller
                 ], 422);
             }
 
-            if (!$request->hasFile('ttd')) {
+            if (!TicketSkK3SuratService::hasUploadedTtd($data)) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Upload PDF yang sudah TTD basah',
+                    'message' => 'Upload PDF yang sudah TTD basah terlebih dahulu',
                 ], 422);
             }
 
-            $file = $request->file('ttd');
-            $extension = strtolower((string) $file->getClientOriginalExtension());
-            if ($extension !== 'pdf') {
+            $quotation = $this->getTicketQuotation($data);
+            if (!$this->isTicketQuotationOrdered($data)) {
+                DB::rollback();
                 return response()->json([
                     'success' => false,
-                    'message' => 'File TTD basah harus PDF',
+                    'message' => 'Quotation belum di-order.',
+                    'quotation_flag_status' => $quotation->flag_status ?? null,
+                    'quotation_active' => $this->isQuotationActive($quotation),
+                    'quotation_ordered' => false,
                 ], 422);
             }
 
-            $dir = TicketSkK3SuratService::ensureDir(TicketSkK3SuratService::DIR_UPLOADED);
-            $filename = $data->filename_surat;
-            $file->move($dir, $filename);
-
-            $data->filename_surat = $filename;
             $data->status = 'RELEASE DOKUMEN';
             $data->released_by = $this->karyawan;
             $data->released_time = Carbon::now();
@@ -1812,6 +2045,9 @@ class TicketSkK3Controller extends Controller
                     'no_document_surat' => $data->no_document_surat,
                     'filename_surat' => $data->filename_surat,
                     'surat_folder' => TicketSkK3SuratService::DIR_UPLOADED,
+                    'ttd_uploaded' => true,
+                    'quotation_ordered' => true,
+                    'quotation_flag_status' => $quotation->flag_status ?? null,
                 ],
             ], 200);
         } catch (\Throwable $th) {

@@ -193,7 +193,11 @@
         <div class="sign">
             Tangerang, {{ $tanggalSurat }}<br>
             Hormat Saya,
-            <div class="sign-space"></div>
+            <div class="sign-space">
+                @if (!empty($signaturePath) && is_file($signaturePath))
+                    <img src="{{ $signaturePath }}" alt="TTD" style="height: 16mm;">
+                @endif
+            </div>
             <p class="sign-name">{{ $namaPengesah }}</p>
             <p class="sign-job">{{ $jabatanPengesah !== '' ? $jabatanPengesah : 'Penanggungjawab K3' }}</p>
         </div>
