@@ -5,6 +5,7 @@ namespace App\Http\Controllers\api;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use App\Models\LhpUdaraPsikologiHeader;
 use App\Models\OrderDetail;
 use App\Models\OrderHeader;
 use App\Models\WsFinalApprovalDetail;
@@ -784,7 +785,8 @@ class LaporanTrackingOrderController extends Controller
                 $releaseInfo = null;
                 if ($firstLhp) {
                     $releaseInfo = [
-                        'file_lhp' => $firstLhp->file_lhp ?? null,
+                        'file_lhp' => $firstLhp->file_lhp
+                            ?? ($firstLhp instanceof LhpUdaraPsikologiHeader ? $firstLhp->no_dokumen : null),
                         'approved_by' => $firstLhp->approved_by ?? null,
                         'approved_at' => $firstLhp->approved_at ? (string) $firstLhp->approved_at : null,
                     ];

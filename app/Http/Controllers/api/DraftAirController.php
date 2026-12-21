@@ -1291,6 +1291,7 @@ class DraftAirController extends Controller
                 $lhps->delete();
             }
 
+            $data->is_approve = 0;
             $data->status = 1;
             $data->save();
 
