@@ -528,9 +528,9 @@ class MasterPelangganController extends Controller
                 // Generate id_pelanggan
                 $namaPelangganUpper = strtoupper(str_replace([' ', '\t', ','], '', $dataPelanggan['nama_pelanggan']));
                 $idPelanggan = null;
-                for ($i = 1; $i <= 10; $i++) {
+                for ($i = 1; $i <= 50; $i++) {
                     $generatedId = $this->randomstr($namaPelangganUpper, $i);
-                    if (!MasterPelanggan::idPelangganTaken($generatedId)) {
+                    if (!MasterPelanggan::idPelangganUnavailable($generatedId)) {
                         $idPelanggan = $generatedId;
                         break;
                     }
@@ -656,10 +656,7 @@ class MasterPelangganController extends Controller
 
     public function randomstr($str, $no)
     {
-        // $str = str_replace([' ', '\t', ','], '', $str);
-        $str = preg_replace('/[^A-Z]/', '', $str); // perbaikan oleh afryan 2025-04-15
-        $result = substr(str_shuffle($str), 0, 4) . sprintf("%02d", $no);
-        return $result;
+        return \App\Services\CustomerIdGenerator::randomCode((string) $str, (int) $no);
     }
 
     public function delete(Request $request)

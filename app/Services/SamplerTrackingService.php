@@ -1932,22 +1932,63 @@ class SamplerTrackingService
         if ($own) return $own;
         if (!$member->sampler_id) return null;
         // A recorded check-in binds this visit to the journey active at arrival.
-        // A journey can span dates; only a later return closes its departure.
+        // A journey can span dates while its started assignments still cover the target date.
         // Include inactive members/sessions so take-out PT pertama tidak memutus berangkat.
         $checkin = $member->events->where('event_type', 'checkin')->sortBy('event_at')->first();
         $at = $checkin ? $checkin->event_at : $this->now()->toDateTimeString();
         $latest = $this->journeyMilestoneQuery($member->sampler_id, $date)
+            ->join('sampler_tracking_members as origin', 'origin.id', '=', 'sampler_tracking_events.sampler_tracking_member_id')
+            ->join('sampler_tracking_sessions as trip', 'trip.id', '=', 'origin.sampler_tracking_session_id')
+            ->select('sampler_tracking_events.*', 'trip.tanggal_sampling as departure_date', 'origin.effective_duration as departure_duration')
             ->where('event_at', '<=', $at)
             ->when($checkin, function ($query) use ($checkin) {
                 $query->where(function ($before) use ($checkin) {
                     $before->where('event_at', '<', $checkin->event_at)
                         ->orWhere(function ($sameTime) use ($checkin) {
-                            $sameTime->where('event_at', $checkin->event_at)->where('id', '<', $checkin->id);
+                            $sameTime->where('event_at', $checkin->event_at)->where('sampler_tracking_events.id', '<', $checkin->id);
                         });
                 });
             })
-            ->orderByDesc('event_at')->orderByDesc('id')->first();
-        return $latest && $latest->event_type === 'departure' ? $latest : null;
+            ->orderByDesc('event_at')->orderByDesc('sampler_tracking_events.id')->first();
+        if (!$latest || $latest->event_type !== 'departure') return null;
+
+        $due = Carbon::parse($latest->departure_date)->addDays(max(0, (int) $latest->departure_duration - 1));
+        unset($latest->departure_date, $latest->departure_duration);
+        if ($date <= $due->toDateString()) return $latest;
+
+        // Pertahankan bukti kunjungan yang sudah check-in saat perjalanan melewati tengah malam.
+        if ($checkin && $date === $due->copy()->addDay()->toDateString()
+            && substr($checkin->event_at, 0, 10) === $date) {
+            return $latest;
+        }
+
+        return $this->journeyCoversDate($member->sampler_id, $latest, $due, $date, $at) ? $latest : null;
+    }
+
+    private function journeyCoversDate($samplerId, SamplerTrackingEvent $departure, Carbon $due, $date, $at): bool
+    {
+        // Hanya check-in selama perjalanan aktif yang bisa menyambung durasi ke PT berikutnya.
+        $stops = DB::table('sampler_tracking_events as e')
+            ->join('sampler_tracking_members as m', 'm.id', '=', 'e.sampler_tracking_member_id')
+            ->join('sampler_tracking_sessions as s', 's.id', '=', 'm.sampler_tracking_session_id')
+            ->where('m.sampler_id', $samplerId)
+            ->where('m.is_active', true)->where('s.is_active', true)
+            ->where('e.event_type', 'checkin')
+            ->whereBetween('e.event_at', [$departure->event_at, $at])
+            ->where('s.tanggal_sampling', '<', $date)
+            ->whereRaw("LOWER(TRIM(COALESCE(s.nama_perusahaan, ''))) != 'cuti'")
+            ->orderBy('e.event_at')
+            ->get(['s.tanggal_sampling', 'm.effective_duration', 'e.event_at']);
+
+        foreach ($stops as $stop) {
+            $arrival = substr($stop->event_at, 0, 10);
+            if ($arrival > $due->toDateString()) break;
+            if ($stop->tanggal_sampling > $arrival) continue;
+            $end = Carbon::parse($stop->tanggal_sampling)->addDays(max(0, (int) $stop->effective_duration - 1));
+            if ($end->gt($due)) $due = $end;
+            if ($date <= $due->toDateString()) return true;
+        }
+        return false;
     }
 
     /**
@@ -2703,6 +2744,27 @@ public function buildTrackingRows($sessions)
         })->values();
     }
 
+    /**
+     * Aktivitas yang tampil di kolom, termasuk event referensi perjalanan.
+     */
+    protected function displayedLastEventType(array $row): string
+    {
+        $events = collect($row['events'] ?? []);
+        if ($events->isNotEmpty()) {
+            $latest = $events->sortBy(function ($event) {
+                $at = is_array($event) ? ($event['event_at'] ?? '') : ($event->event_at ?? '');
+                $id = is_array($event) ? ($event['id'] ?? 0) : ($event->id ?? 0);
+
+                return $at . '|' . str_pad((string) $id, 12, '0', STR_PAD_LEFT);
+            })->last();
+            $type = is_array($latest) ? ($latest['event_type'] ?? '') : ($latest->event_type ?? '');
+
+            return strtolower(trim((string) $type));
+        }
+
+        return strtolower(trim(explode(' - ', (string) ($row['last_event'] ?? ''))[0]));
+    }
+
     protected function eventIsJourneyReference($event): bool
     {
         if (is_object($event)) {
@@ -2820,6 +2882,13 @@ public function buildTrackingRows($sessions)
                 $data = $column['data'] ?? null;
 
                 if (!$columnSearch || !$data || !array_key_exists($data, $row)) {
+                    continue;
+                }
+
+                if ($data === 'last_event') {
+                    if ($this->displayedLastEventType($row) !== $columnSearch) {
+                        return false;
+                    }
                     continue;
                 }
 
@@ -5007,10 +5076,15 @@ public function buildTrackingRows($sessions)
 
     protected function makeTeamKey($row)
     {
+        return $this->teamKeyForOrder($row, $this->resolveOrderNumber($row));
+    }
+
+    private function teamKeyForOrder($row, $orderNumber)
+    {
         $sourceKey = implode('|', [
             $row->id_sampling ?: 'sampling-null',
             $row->parsial ?: 'parsial-null',
-            $this->resolveOrderNumber($row) ?: ('qt:' . ($row->no_quotation ?: 'null')),
+            $orderNumber ?: ('qt:' . ($row->no_quotation ?: 'null')),
             $row->tanggal ?: 'date-null',
             $row->jam_mulai ?: 'start-null',
             $row->jam_selesai ?: 'end-null',
@@ -5161,6 +5235,63 @@ public function buildTrackingRows($sessions)
                 }
             }
         }, 5);
+    }
+
+    /** Hanya untuk respons mobile setelah activeMembers difilter ke sampler yang login. */
+    public function attachJourneyVehicles(Collection $sessions): void
+    {
+        // listByDate juga menyertakan referensi Berangkat dari tujuan lain dalam perjalanan yang sama.
+        $fallback = $sessions->filter(function ($session) {
+            $member = $session->activeMembers->first();
+            if (!$member) {
+                return false;
+            }
+            $departure = $member->events->last(fn ($event) => $event->event_type === 'departure');
+            $plate = trim((string) ($departure->vehicle_plate ?? ''));
+            if ($plate === '') {
+                return true;
+            }
+            $session->kendaraan = $plate;
+            return false;
+        });
+
+        foreach ($fallback->groupBy('tanggal_sampling') as $date => $daily) {
+            $index = IoPeralatanTimService::indexByTanggal($date, 'kendaraan');
+            $orders = $daily->pluck('no_order', 'no_quotation');
+            $teams = Jadwal::whereIn('no_quotation', $orders->keys())
+                ->where('is_active', true)
+                ->whereDate('tanggal', $date)
+                ->orderBy('id')
+                ->get(['id', 'no_quotation', 'id_sampling', 'parsial', 'tanggal', 'jam_mulai',
+                    'jam_selesai', 'kendaraan', 'id_cabang', 'sampler'])
+                ->groupBy(function ($row) use ($orders) {
+                    return $this->teamKeyForOrder($row, $orders->get($row->no_quotation));
+                });
+
+            foreach ($daily as $session) {
+                $rows = $teams->get($session->team_key, collect());
+                $names = $rows->isEmpty()
+                    ? ($session->teamMembers ?? $session->activeMembers)->pluck('sampler_name')
+                    : $rows->pluck('sampler');
+                $key = IoPeralatanTimService::normalizePetugasKey(
+                    $names->map(fn ($name) => mb_strtolower(trim((string) $name)))->filter()->unique()->implode(', ')
+                );
+                $io = $index['byPetugas'][$key] ?? null;
+                if (!$io) {
+                    foreach ($rows as $row) {
+                        if (isset($index['byBatch'][$row->id])) {
+                            $io = $index['byBatch'][$row->id];
+                            break;
+                        }
+                    }
+                }
+
+                $scheduled = $rows->isEmpty() ? $session->kendaraan : $rows->first()->kendaraan;
+                $session->kendaraan = IoPeralatanTimService::formatTransportDisplay(
+                    $io, $scheduled, null
+                )['kendaraan_display'];
+            }
+        }
     }
 
     protected function jadwalRowsForSessionTeam(SamplerTrackingSession $session)

@@ -773,6 +773,40 @@ class TicketTechnicalControlController extends Controller
         ];
     }
 
+    /**
+     * Lampiran opsional. Mengembalikan nama file di folder ticket, atau lampiran lama bila tidak diganti.
+     */
+    private function storeOptionalAttachment(Request $request, array $previousDokumentasi, string $microtime, ?string &$oldAttachment): ?string
+    {
+        if ($request->hasFile('dokumentasi')) {
+            $file = $request->file('dokumentasi');
+            $ext = strtolower($file->getClientOriginalExtension());
+            $allowedExt = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'txt', 'zip', 'rar'];
+            if (!in_array($ext, $allowedExt, true)) {
+                throw new \DomainException('Format lampiran tidak didukung', 422);
+            }
+
+            if (!file_exists(public_path(self::ATTACHMENT_DIR))) {
+                mkdir(public_path(self::ATTACHMENT_DIR), 0777, true);
+            }
+
+            $attachmentName = 'TECHNICAL_' . $microtime . '_' . substr(md5(uniqid('', true)), 0, 6) . '.' . $ext;
+            $file->move(public_path(self::ATTACHMENT_DIR), $attachmentName);
+
+            if (!empty($previousDokumentasi['attachment']) && is_string($previousDokumentasi['attachment'])) {
+                $oldAttachment = self::ATTACHMENT_DIR . '/' . basename($previousDokumentasi['attachment']);
+            }
+
+            return $attachmentName;
+        }
+
+        if (!empty($previousDokumentasi['attachment']) && is_string($previousDokumentasi['attachment'])) {
+            return $previousDokumentasi['attachment'];
+        }
+
+        return null;
+    }
+
     private function removePublicFile(?string $relativePath): void
     {
         if (empty($relativePath)) {
@@ -832,29 +866,7 @@ class TicketTechnicalControlController extends Controller
                     throw new \DomainException('Detail permasalahan wajib diisi', 422);
                 }
 
-                $attachmentName = null;
-                if ($request->hasFile('dokumentasi')) {
-                    $file = $request->file('dokumentasi');
-                    $ext = strtolower($file->getClientOriginalExtension());
-                    $allowedExt = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'txt', 'zip', 'rar'];
-                    if (!in_array($ext, $allowedExt, true)) {
-                        throw new \DomainException('Format lampiran tidak didukung', 422);
-                    }
-
-                    if (!file_exists(public_path(self::ATTACHMENT_DIR))) {
-                        mkdir(public_path(self::ATTACHMENT_DIR), 0777, true);
-                    }
-
-                    // Nama unik agar tidak tertimpa/cache
-                    $attachmentName = 'TECHNICAL_' . $microtime . '_' . substr(md5(uniqid('', true)), 0, 6) . '.' . $ext;
-                    $file->move(public_path(self::ATTACHMENT_DIR), $attachmentName);
-
-                    if (!empty($previousDokumentasi['attachment']) && is_string($previousDokumentasi['attachment'])) {
-                        $oldAttachment = self::ATTACHMENT_DIR . '/' . basename($previousDokumentasi['attachment']);
-                    }
-                } elseif (!empty($previousDokumentasi['attachment']) && is_string($previousDokumentasi['attachment'])) {
-                    $attachmentName = $previousDokumentasi['attachment'];
-                }
+                $attachmentName = $this->storeOptionalAttachment($request, $previousDokumentasi, $microtime, $oldAttachment);
 
                 $filename = $microtime . '.txt';
                 $this->saveHtmlContent($details, self::CONTENT_DIR, $filename);
@@ -878,15 +890,25 @@ class TicketTechnicalControlController extends Controller
                 $data->approved_by = null;
                 $data->approved_at = null;
             } elseif ($kategori === 'Tanya regulasi') {
-                $data->dokumentasi = $this->buildTanyaRegulasiDokumentasi($request, $microtime);
+                $dokumentasi = $this->buildTanyaRegulasiDokumentasi($request, $microtime);
+                $attachmentName = $this->storeOptionalAttachment($request, $previousDokumentasi, $microtime, $oldAttachment);
+                if ($attachmentName) {
+                    $dokumentasi['attachment'] = $attachmentName;
+                }
+                $data->dokumentasi = $dokumentasi;
             } else {
                 // Minta Regulasi (yang sudah berjalan)
-                $data->dokumentasi = [
+                $dokumentasi = [
                     'regulasi'          => $request->regulasi,
                     'kategori_regulasi' => $request->kategori_regulasi,
                     'parameter'         => $request->parameter,
                     'deskripsi'         => $request->deskripsi,
                 ];
+                $attachmentName = $this->storeOptionalAttachment($request, $previousDokumentasi, $microtime, $oldAttachment);
+                if ($attachmentName) {
+                    $dokumentasi['attachment'] = $attachmentName;
+                }
+                $data->dokumentasi = $dokumentasi;
             }
 
             $data->status = 'WAITING PROCESS';

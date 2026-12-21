@@ -37,6 +37,11 @@ class MasterRegulasiController extends Controller
 
     public function store(Request $request)
     {
+        $koreksiError = $this->validateKoreksiO2($request);
+        if ($koreksiError) {
+            return response()->json(['message' => $koreksiError], 422);
+        }
+
         DB::transaction(function () use ($request) {
             $timestamp = DATE('Y-m-d H:i:s');
             
@@ -60,6 +65,9 @@ class MasterRegulasiController extends Controller
                 $existingBakumutuIds = MasterBakumutu::where('id_regulasi', $dataregulasi->id)->pluck('id')->toArray();
                 $updatedBakumutuIds = $request->bakumutu['id'] ?? [];
 
+                $isEmisi = $this->isEmisiKategori($dataregulasi->id_kategori, $dataregulasi->nama_kategori);
+                $hasKoreksiPayload = $isEmisi && isset($request->bakumutu['koreksi_o2']) && is_array($request->bakumutu['koreksi_o2']);
+
                 foreach ($request->bakumutu['id_parameter'] as $index => $id_parameter) {
 
                     $bakumutuData = [
@@ -72,6 +80,12 @@ class MasterRegulasiController extends Controller
                         'durasi_pengukuran' => $request->bakumutu['durasi_pengukuran'][$index] ?? null,
                         'akreditasi' => $request->bakumutu['akreditasi'][$index] ?? null,
                     ];
+
+                    if ($hasKoreksiPayload) {
+                        $bakumutuData['koreksi_o2'] = $this->normalizeKoreksiO2($request->bakumutu['koreksi_o2'][$index] ?? null);
+                    } elseif (!$isEmisi) {
+                        $bakumutuData['koreksi_o2'] = null;
+                    }
 
                     if (isset($request->bakumutu['id'][$index]) && in_array($request->bakumutu['id'][$index], $existingBakumutuIds)) {
                         $bakumutu = MasterBakumutu::find($request->bakumutu['id'][$index]);
@@ -110,6 +124,8 @@ class MasterRegulasiController extends Controller
                 $regulasi = MasterRegulasi::create($dataregulasi);
 
                 if ($request->has('bakumutu')) {
+                    $isEmisi = $this->isEmisiKategori($regulasi->id_kategori, $regulasi->nama_kategori);
+
                     foreach ($request->bakumutu['id_parameter'] as $index => $id_parameter) {
                         if (!empty($id_parameter)) {
 
@@ -122,6 +138,9 @@ class MasterRegulasiController extends Controller
                                 'nama_header' => $request->bakumutu['nama_header'][$index],
                                 'durasi_pengukuran' => $request->bakumutu['durasi_pengukuran'][$index] ?? null,
                                 'akreditasi' => $request->bakumutu['akreditasi'][$index] ?? null,
+                                'koreksi_o2' => $isEmisi
+                                    ? $this->normalizeKoreksiO2($request->bakumutu['koreksi_o2'][$index] ?? null)
+                                    : null,
                                 'created_by' => $this->karyawan,
                                 'created_at' => $timestamp,
                             ];
@@ -179,5 +198,82 @@ class MasterRegulasiController extends Controller
             'message' => 'Data Parameter berhasil ditampilkan',
             'data' => $data
         ], 200);
+    }
+
+    private function validateKoreksiO2(Request $request)
+    {
+        $existing = null;
+        if ($request->id != '') {
+            $existing = MasterRegulasi::find($request->id);
+        }
+
+        $idKategori = $request->id_kategori ?: ($existing->id_kategori ?? null);
+        $namaKategori = $existing->nama_kategori ?? null;
+        if (!$this->isEmisiKategori($idKategori, $namaKategori)) {
+            return null;
+        }
+
+        if (!$request->has('bakumutu') || !isset($request->bakumutu['koreksi_o2']) || !is_array($request->bakumutu['koreksi_o2'])) {
+            return null;
+        }
+
+        foreach ($request->bakumutu['koreksi_o2'] as $index => $raw) {
+            $error = $this->koreksiO2Error($raw, ((int) $index) + 1);
+            if ($error) {
+                return $error;
+            }
+        }
+
+        return null;
+    }
+
+    private function koreksiO2Error($raw, $parameterNumber)
+    {
+        if ($raw === null) {
+            return null;
+        }
+
+        if (is_array($raw) || is_bool($raw)) {
+            return 'Koreksi O₂ parameter ke-' . $parameterNumber . ' harus berupa angka.';
+        }
+
+        $value = is_string($raw) ? trim($raw) : $raw;
+        if ($value === '') {
+            return null;
+        }
+
+        $text = (string) $value;
+        if (is_numeric($text) && (float) $text < 0) {
+            return 'Koreksi O₂ parameter ke-' . $parameterNumber . ' tidak boleh bernilai negatif.';
+        }
+
+        if (!preg_match('/^\d+(\.\d+)?$/', $text)) {
+            return 'Koreksi O₂ parameter ke-' . $parameterNumber . ' harus berupa angka.';
+        }
+
+        return null;
+    }
+
+    private function normalizeKoreksiO2($raw)
+    {
+        if ($raw === null) {
+            return null;
+        }
+
+        $value = is_string($raw) ? trim($raw) : $raw;
+        if ($value === '') {
+            return null;
+        }
+
+        return $value;
+    }
+
+    private function isEmisiKategori($idKategori, $namaKategori = null)
+    {
+        if ((int) $idKategori === 5) {
+            return true;
+        }
+
+        return strcasecmp(trim((string) $namaKategori), 'Emisi') === 0;
     }
 }

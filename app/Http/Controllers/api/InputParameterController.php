@@ -3111,6 +3111,12 @@ class InputParameterController extends Controller
 									if (count($lingHidup) > 0) {
 										$l25 = DetailLingkunganHidup::where('no_sampel', $request->no_sample)->where('parameter', $parame_query)->where('shift_pengambilan', 'L25')->first();
 										if ($l25) {
+											if ($l25->durasi_pengambilan === null || trim((string) $l25->durasi_pengambilan) === '') {
+												return (object) [
+													'message' => 'Durasi pengambilan belum di input oleh sampler, silahkan hubungi tim Apling',
+													'status' => 400,
+												];
+											}
 											$waktu = explode(",", $l25->durasi_pengambilan);
 											$jam   = preg_replace('/\s+/', '', ($waktu[0] != '') ? str_replace("Jam", "", $waktu[0]) : 0);
 											$menit = preg_replace('/\s+/', '', ($waktu[1] != '') ? str_replace("Menit", "", $waktu[1]) : 0);
@@ -3122,6 +3128,12 @@ class InputParameterController extends Controller
 									if (count($lingKerja) > 0) {
 										$l25 = DetailLingkunganKerja::where('no_sampel', $request->no_sample)->where('parameter', $parame_query)->where('shift_pengambilan', 'L25')->first();
 										if ($l25) {
+											if ($l25->durasi_pengujian === null || trim((string) $l25->durasi_pengujian) === '') {
+												return (object) [
+													'message' => 'Durasi pengujian belum di input oleh sampler, silahkan hubungi tim Apling',
+													'status' => 400,
+												];
+											}
 											$waktu = explode(",", $l25->durasi_pengujian);
 											$jam   = preg_replace('/\s+/', '', ($waktu[0] != '') ? str_replace("Jam", "", $waktu[0]) : 0);
 											$menit = preg_replace('/\s+/', '', ($waktu[1] != '') ? str_replace("Menit", "", $waktu[1]) : 0);
@@ -3133,6 +3145,12 @@ class InputParameterController extends Controller
 									if (count($lingVolatile) > 0) {
 										$l25 = DetailSenyawaVolatile::where('no_sampel', $request->no_sample)->where('parameter', $parame_query)->where('shift_pengambilan', 'L25')->first();
 										if ($l25) {
+											if ($l25->durasi_pengujian === null || trim((string) $l25->durasi_pengujian) === '') {
+												return (object) [
+													'message' => 'Durasi pengujian belum di input oleh sampler, silahkan hubungi tim Apling',
+													'status' => 400,
+												];
+											}
 											$waktu = explode(",", $l25->durasi_pengujian);
 											$jam   = preg_replace('/\s+/', '', ($waktu[0] != '') ? str_replace("Jam", "", $waktu[0]) : 0);
 											$menit = preg_replace('/\s+/', '', ($waktu[1] != '') ? str_replace("Menit", "", $waktu[1]) : 0);

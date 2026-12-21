@@ -45,7 +45,7 @@ class MonthlyAbsensiDataBuilder
      * @param  bool  $usePayrollPeriod  false = tampilan absensi bulan kalender (1–akhir bulan) untuk semua grade
      * @return array<int, array<string, mixed>>
      */
-    public function buildForKaryawan(int $karyawanId, string $bulanYm, bool $usePayrollPeriod = true): array
+    public function buildForKaryawan(int $karyawanId, string $bulanYm, bool $usePayrollPeriod = true, ?callable $beforeFormat = null): array
     {
         $karyawan = MasterKaryawan::select('id', 'nik_karyawan', 'nama_lengkap', 'grade')->find($karyawanId);
         if (!$karyawan) {
@@ -137,7 +137,15 @@ class MonthlyAbsensiDataBuilder
             }
         }
 
-        return $data;
+        // Match mobile punches before the display format drops seconds.
+        return array_map(function (array $row) use ($beforeFormat) {
+            if ($beforeFormat !== null) {
+                $row = $beforeFormat($row);
+            }
+            $row['masuk'] = $this->formatJamHm($row['masuk']);
+            $row['keluar'] = $this->formatJamHm($row['keluar']);
+            return $row;
+        }, $data);
     }
 
     private function mergeExcuseLabel(array $row, array $excuseLabels, string $tanggal): array
@@ -272,8 +280,8 @@ class MonthlyAbsensiDataBuilder
             'karyawan_id' => $karyawanId,
             'tanggal' => $tanggal,
             'hari' => self::hariIndonesia($tanggal),
-            'masuk' => $this->formatJamHm($jamMasuk),
-            'keluar' => $this->formatJamHm($jamKeluar),
+            'masuk' => $jamMasuk,
+            'keluar' => $jamKeluar,
             'tgl_masuk' => $masukRow ? (string) $masukRow->tanggal : '',
             'tgl_keluar' => $keluarRow ? (string) $keluarRow->tanggal : '',
             'id_masuk' => $masukRow ? $masukRow->id : '',
