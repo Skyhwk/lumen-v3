@@ -5460,19 +5460,22 @@ public function buildTrackingRows($sessions)
                     if (!$this->memberMatchesJadwalSampler($member, $jadwalRows)) {
                         $removedEvents = SamplerTrackingEvent::where('sampler_tracking_member_id', $member->id)
                             ->where('is_auto', 1)->get();
-                        if ($removedEvents->isNotEmpty()) {
+                        $eventsToDelete = $removedEvents->reject(function ($event) use ($member) {
+                            return $this->departureIsUsedByActiveCheckin($event, $member);
+                        });
+                        if ($eventsToDelete->isNotEmpty()) {
                             SamplerTrackingHistory::append((int) $session->id, 'automatic_events_removed', [
                                 'reason' => 'member_no_longer_in_schedule',
                                 'member_id' => (int) $member->id, 'sampler_name' => $member->sampler_name,
-                                'events' => $removedEvents->map(function ($event) {
+                                'events' => $eventsToDelete->map(function ($event) {
                                     return ['event_id' => (int) $event->id, 'event_type' => $event->event_type,
                                         'event_at' => $event->event_at, 'triggered_by_member_id' => $event->triggered_by_member_id];
                                 })->all(),
                             ]);
                         }
-                        SamplerTrackingEvent::where('sampler_tracking_member_id', $member->id)
-                            ->where('is_auto', 1)
-                            ->delete();
+                        if ($eventsToDelete->isNotEmpty()) {
+                            SamplerTrackingEvent::whereIn('id', $eventsToDelete->pluck('id'))->delete();
+                        }
                         continue;
                     }
 
@@ -5487,6 +5490,9 @@ public function buildTrackingRows($sessions)
                             : null;
                         if ($triggerMember
                             && !$this->membersShareSessionJadwalTeam($session, $member, $triggerMember)) {
+                            if ($this->departureIsUsedByActiveCheckin($event, $member)) {
+                                continue;
+                            }
                             SamplerTrackingHistory::append((int) $session->id, 'automatic_events_removed', [
                                 'reason' => 'different_schedule_team',
                                 'member_id' => (int) $member->id, 'sampler_name' => $member->sampler_name,
@@ -5556,6 +5562,48 @@ public function buildTrackingRows($sessions)
                 )['kendaraan_display'];
             }
         }
+    }
+
+    protected function departureIsUsedByActiveCheckin(SamplerTrackingEvent $departure, SamplerTrackingMember $member): bool
+    {
+        if ($departure->event_type !== 'departure' || !$member->sampler_id || !$departure->event_at) {
+            return false;
+        }
+
+        $checkins = SamplerTrackingEvent::with('member.session')
+            ->where('event_type', 'checkin')
+            ->where('event_at', '>=', $departure->event_at)
+            ->whereHas('member', function ($query) use ($member) {
+                $query->where('sampler_id', $member->sampler_id)
+                    ->where('is_active', true)
+                    ->whereHas('session', function ($sessionQuery) {
+                        $sessionQuery->where('is_active', true);
+                    });
+            })
+            ->orderBy('event_at')
+            ->orderBy('id')
+            ->get();
+
+        foreach ($checkins as $checkin) {
+            $checkinMember = $checkin->member;
+            $checkinSession = $checkinMember ? $checkinMember->session : null;
+            if (!$checkinMember || !$checkinSession) {
+                continue;
+            }
+
+            $checkinJadwalRows = $this->jadwalRowsForSessionTeam($checkinSession);
+            if (!$this->memberMatchesJadwalSampler($checkinMember, $checkinJadwalRows)) {
+                continue;
+            }
+
+            $checkinMember->setRelation('events', collect([$checkin]));
+            $usedDeparture = $this->departureForMember($checkinMember, $checkinSession->tanggal_sampling);
+            if ($usedDeparture && (int) $usedDeparture->id === (int) $departure->id) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     protected function jadwalRowsForSessionTeam(SamplerTrackingSession $session)
