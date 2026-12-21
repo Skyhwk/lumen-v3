@@ -818,6 +818,7 @@ class DraftUdaraPencahayaanController extends Controller
                     ->update([
                         'status' => 1
                     ]);
+                \App\Models\TqcApproval::deactivateActive($no_lhp, \App\Models\TqcApproval::MENU_PENCAHAYAAN, $this->karyawan);
             } else {
                 // kalau tidak ada LHP, update tetap bisa dilakukan dengan kriteria lain
                 // contoh: berdasarkan no_sampel saja

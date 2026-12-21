@@ -9,7 +9,9 @@ use Illuminate\Support\Facades\DB;
 
 use Datatables;
 
+use App\Http\Controllers\api\Concerns\TqcDirectApprovalActions;
 use App\Models\OrderDetail;
+use App\Models\TqcApproval;
 use App\Models\WsValueUdara;
 use App\Models\KebisinganHeader;
 use App\Models\LhpsKebisinganHeader;
@@ -17,51 +19,11 @@ use App\Models\LhpsKebisinganDetail;
 
 class TqcKebisinganController extends Controller
 {
-    public function index()
+    use TqcDirectApprovalActions;
+
+    protected function tqcDirectMenu(Request $request = null): string
     {
-        $data = OrderDetail::select(
-            'cfr',
-            DB::raw('MAX(id) as max_id'),
-            'nama_perusahaan',
-            'no_quotation',
-            'no_order',
-            DB::raw('GROUP_CONCAT(DISTINCT no_sampel SEPARATOR ", ") as no_sampel'),
-            DB::raw('GROUP_CONCAT(DISTINCT kategori_3 SEPARATOR ", ") as kategori_3'),
-            DB::raw('GROUP_CONCAT(DISTINCT tanggal_sampling SEPARATOR ", ") as tanggal_sampling'),
-            DB::raw('GROUP_CONCAT(DISTINCT tanggal_terima SEPARATOR ", ") as tanggal_terima'),
-            'kategori_1',
-            'konsultan',
-            'regulasi',
-            'parameter',
-        )
-            ->where('is_active', true)
-            ->where('status', 1)
-            ->where('kategori_2', '4-Udara')
-            ->whereIn('kategori_3', ["23-Kebisingan", "24-Kebisingan (24 Jam)", "25-Kebisingan (Indoor)", "26-Kualitas Udara Dalam Ruang"])
-            ->groupBy('cfr', 'nama_perusahaan', 'no_quotation', 'no_order', 'kategori_1', 'konsultan', "regulasi", "parameter")
-            ->orderBy('tanggal_terima');
-
-        return Datatables::of($data)
-            ->filter(function ($query) {
-                foreach (request('columns', []) as $col) {
-                    $name = $col['data'] ?? null;
-                    $search = $col['search']['value'] ?? null;
-
-                    if ($search && in_array($name, [
-                        'no_sampel',
-                        'kategori_3',
-                        'tanggal_sampling',
-                        'tanggal_terima',
-                    ])) {
-                        $query->whereRaw("EXISTS (
-                            SELECT 1 FROM order_detail od
-                            WHERE od.cfr = order_detail.cfr
-                            AND od.{$name} LIKE ?
-                        )", ["%{$search}%"]);
-                    }
-                }
-            })
-            ->make(true);
+        return TqcApproval::MENU_KEBISINGAN;
     }
 
     public function getTrend(Request $request)
@@ -101,28 +63,15 @@ class TqcKebisinganController extends Controller
         ], 200);
     }
 
-    public function handleApproveSelected(Request $request)
+    public function detailLapangan(Request $request)
     {
-        OrderDetail::whereIn('no_sampel', $request->no_sampel_list)->update(['status' => 2]);
+        $data = \App\Models\DataLapanganKebisingan::where('no_sampel', $request->no_sampel)->first()
+            ?: \App\Models\DataLapanganKebisinganPersonal::where('no_sampel', $request->no_sampel)->first();
 
-        KebisinganHeader::whereIn('no_sampel', $request->no_sampel_list)
-            ->update([
-                'lhps' => 1,
-            ]);
+        if (!$data) {
+            return response()->json(['status' => false, 'message' => 'Data lapangan tidak ditemukan.'], 404);
+        }
 
-        return response()->json([
-            'message' => 'Data berhasil diapprove.',
-            'success' => true,
-        ], 200);
-    }
-
-    public function handleRejectSelected(Request $request)
-    {
-        OrderDetail::whereIn('no_sampel', $request->no_sampel_list)->update(['status' => 0]);
-
-        return response()->json([
-            'message' => 'Data berhasil direject.',
-            'success' => true,
-        ], 200);
+        return response()->json(['data' => $data, 'message' => 'Berhasil mendapatkan data', 'success' => true, 'status' => 200]);
     }
 }

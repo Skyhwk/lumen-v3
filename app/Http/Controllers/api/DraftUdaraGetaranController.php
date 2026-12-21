@@ -919,6 +919,9 @@ class DraftUdaraGetaranController extends Controller
                         'status' => 1
                     ]);
 
+            if (!empty($request->no_lhp)) {
+                \App\Models\TqcApproval::deactivateActive($request->no_lhp, \App\Models\TqcApproval::MENU_GETARAN, $this->karyawan);
+            }
 
             DB::commit();
             return response()->json([

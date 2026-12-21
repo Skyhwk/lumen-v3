@@ -736,6 +736,10 @@ class DraftEmisiSumberBergerakController extends Controller
             $data->status = 1;
             $data->save();
 
+            if (!empty($data->cfr) && !in_array($data->kategori_3, ['34-Emisi Sumber Tidak Bergerak', '119-Emisi Isokinetik'], true)) {
+                \App\Models\TqcApproval::deactivateActive($data->cfr, \App\Models\TqcApproval::MENU_EMISI_KENDARAAN, $this->karyawan);
+            }
+
             DB::commit();
             return response()->json([
                 'status' => 'success',

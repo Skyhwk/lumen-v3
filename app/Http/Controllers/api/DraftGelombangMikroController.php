@@ -1081,6 +1081,11 @@ class DraftGelombangMikroController extends Controller
                     'status' => 1,
                 ]);
 
+            if (!empty($request->no_lhp)) {
+                \App\Models\TqcApproval::deactivateActive($request->no_lhp, \App\Models\TqcApproval::MENU_MEDAN_MAGNET, $this->karyawan);
+                \App\Models\TqcApproval::deactivateActive($request->no_lhp, \App\Models\TqcApproval::MENU_GELOMBANG_MIKRO, $this->karyawan);
+            }
+
             DB::commit();
 
             return response()->json([
