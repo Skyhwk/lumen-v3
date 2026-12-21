@@ -13,11 +13,9 @@ use App\Models\OrderDetail;
 use App\Models\MetodeSampling;
 use App\Models\MasterBakumutu;
 use App\Models\MasterRegulasi;
-use App\Models\Colorimetri;
-use App\Models\Gravimetri;
-use App\Models\Titrimetri;
-use App\Models\Subkontrak;
 use App\Models\Parameter;
+use App\Models\WsFinalApprovalHeader;
+use App\Models\WsFinalApprovalDetail;
 use App\Models\GenerateLink;
 use App\Models\MasterKaryawan;
 use App\Models\DataLapanganAir;
@@ -39,6 +37,7 @@ use App\Jobs\RenderLhp;
 use App\Jobs\CombineLHPJob;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use App\Http\Controllers\Controller;
 use App\Models\LinkLhp;
 use App\Services\DraftLhpDatatableFilterService;
@@ -531,69 +530,35 @@ class DraftAirController extends Controller
                 $methodsUsed = [];
                 $otherRegulations = [];
 
-                $models = [
-                    Gravimetri::class,
-                    Colorimetri::class,
-                    Titrimetri::class,
-                    Subkontrak::class
-                ];
-
-                foreach ($models as $model) {
-                    $approveField = $model === Subkontrak::class ? 'is_approve' : 'is_approved';
-                    $data = $model::with('ws_value', 'master_parameter_air')
-                        ->where('no_sampel', $request->no_sampel)
-                        ->where($approveField, 1)
-                        ->where('is_active', true)
-                        ->where('lhps', 1)
-                        ->get();
-
-                    foreach ($data as $val) {
-                        $entry = $this->formatEntry($val, $request->regulasi, $methodsUsed);
-                        $mainData[] = $entry;
-
-                        if ($request->other_regulasi) {
-                            foreach ($request->other_regulasi as $id_regulasi) {
-                                $otherRegulations[$id_regulasi][] = $this->formatEntry($val, $id_regulasi);
-                            }
-                        }
-                    }
-                }
-
-                // Data lapangan (pH dan Suhu)
-                $lapanganAir = DataLapanganAir::with('detail')
-                    ->where('no_sampel', $request->no_sampel)
-                    ->first();
-
-                // TAMBAHKAN: ambil order detail untuk cek kategori_1
                 $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
                     ->where('is_active', true)
                     ->first();
 
-                if ($orderDetail && $orderDetail->kategori_1 === 'SD') {
-                    // Kasus SD: ambil dari sampel_diantar
-                    $mainData = array_merge($mainData, $this->handleSD($request->no_sampel, $request->regulasi, $methodsUsed));
-                } else if ($lapanganAir) {
-                    // Kasus non-SD: ambil dari data lapangan
-                    $mainData = array_merge($mainData, $this->handleLapangan($lapanganAir, $request->regulasi, $methodsUsed));
-                }
+                $wsFinalHeader = $this->findApprovedWsFinalApprovalHeader($orderDetail, (string) $request->no_sampel);
 
-                // if ($lapanganAir && !empty($otherRegulations)) {
-                //     foreach ($otherRegulations as $id_regulasi => $data) {
-                //         $acc = array_merge($data, $this->handleLapangan($lapanganAir, $id_regulasi, $methodsUsed));
-                //         $otherRegulations[$id_regulasi] = $acc;
-                //     }
-                // }
-                // Untuk other_regulasi juga harus handle SD
-                if (!empty($otherRegulations)) {
-                    foreach ($otherRegulations as $id_regulasi => $data) {
-                        if ($orderDetail && $orderDetail->kategori_1 === 'SD') {
-                            $acc = array_merge($data, $this->handleSD($request->no_sampel, $id_regulasi, $methodsUsed));
-                        } else if ($lapanganAir) {
-                            $acc = array_merge($data, $this->handleLapangan($lapanganAir, $id_regulasi, $methodsUsed));
-                        } else {
-                            $acc = $data;
+                if ($wsFinalHeader) {
+                    $detailsQuery = WsFinalApprovalDetail::where('ws_final_approval_header_id', $wsFinalHeader->id)
+                        ->where('no_sampel', $request->no_sampel);
+
+                    if (Schema::hasColumn('ws_final_approval_detail', 'is_active')) {
+                        $detailsQuery->where('is_active', true);
+                    }
+
+                    $wsFinalDetails = $detailsQuery->get();
+
+                    foreach ($wsFinalDetails as $detail) {
+                        $entry = $this->formatWsFinalApprovalDetailEntry($detail, $request->regulasi, $methodsUsed);
+                        $mainData[] = $entry;
+
+                        if ($request->other_regulasi) {
+                            foreach ($request->other_regulasi as $id_regulasi) {
+                                $otherRegulations[$id_regulasi][] = $this->formatWsFinalApprovalDetailEntry(
+                                    $detail,
+                                    $id_regulasi,
+                                    $methodsUsed
+                                );
+                            }
                         }
-                        $otherRegulations[$id_regulasi] = $acc;
                     }
                 }
                 // Urutkan dan kumpulkan metode
@@ -635,37 +600,120 @@ class DraftAirController extends Controller
         }
     }
 
-    private function formatEntry($val, $regulasiId, &$methodsUsed = [])
+    private function findApprovedWsFinalApprovalHeader(?OrderDetail $orderDetail, string $noSampel): ?WsFinalApprovalHeader
     {
-        $param = $val->master_parameter_air;
-        $entry = [
-            'id' => $val->id,
-            'name' => $val->parameter,
-            'no_sampel' => $val->no_sampel,
-            'akr' => $param->status === "AKREDITASI" ? '' : 'ẍ',
-            'keterangan' => $param->nama_lhp ?? $param->nama_regulasi,
-            'satuan' => $param->satuan,
-            'hasil' => \str_replace('_', ' ', $val->ws_value->hasil) ?? null,
-            'hasil_koreksi' => $val->ws_value->faktor_koreksi ?? null,
-            'methode' => $param->method,
-            'baku_mutu' => ["-"],
-            'status' => $param->status,
-            'hasil_json' => $val->ws_value->hasil_json ? json_decode($val->ws_value->hasil_json, true) : null
-        ];
+        $hasNoSampel = Schema::hasColumn('ws_final_approval_header', 'no_sampel');
+        $hasNoLhp = Schema::hasColumn('ws_final_approval_header', 'no_lhp');
 
-        $bakumutu = MasterBakumutu::where('id_regulasi', $regulasiId)
-            ->where('parameter', $val->parameter)
+        if ($hasNoSampel && $noSampel !== '') {
+            $header = WsFinalApprovalHeader::where('no_sampel', $noSampel)
+                ->where('is_approved', true)
+                ->first();
+            if ($header) {
+                return $header;
+            }
+        }
+
+        if ($orderDetail && $hasNoLhp && !empty($orderDetail->cfr)) {
+            $header = WsFinalApprovalHeader::where('no_lhp', $orderDetail->cfr)
+                ->where('is_approved', true)
+                ->first();
+            if ($header) {
+                return $header;
+            }
+        }
+
+        if ($hasNoLhp && $noSampel !== '' && (!$orderDetail || $noSampel !== $orderDetail->cfr)) {
+            return WsFinalApprovalHeader::where('no_lhp', $noSampel)
+                ->where('is_approved', true)
+                ->first();
+        }
+
+        return null;
+    }
+
+    private function decodeWsFinalApprovalSnapshot($detail): array
+    {
+        if (empty($detail->snapshot)) {
+            return [];
+        }
+
+        $decoded = json_decode($detail->snapshot, true);
+
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    private function formatWsFinalApprovalDetailEntry($detail, $regulasiId, &$methodsUsed = [])
+    {
+        $parameterRegulasi = trim((string) ($detail->parameter_regulasi ?? ''));
+        $parameterLab = trim((string) ($detail->parameter_lab ?? ''));
+
+        $param = Parameter::where('nama_lab', $parameterLab)
+            ->where('id_kategori', 1)
             ->where('is_active', true)
             ->first();
 
-        if ($bakumutu && $bakumutu->method) {
-            $entry['satuan'] = $bakumutu->satuan;
-            $entry['methode'] = $bakumutu->method;
-            $entry['baku_mutu'] = [$bakumutu->baku_mutu];
-            $methodsUsed[] = $bakumutu->method;
+        $hasilRaw = trim((string) ($detail->hasil ?? ''));
+        $hasilJson = null;
+        if ($hasilRaw !== '' && ($hasilRaw[0] === '[' || $hasilRaw[0] === '{')) {
+            $parsed = json_decode($hasilRaw, true);
+            if (is_array($parsed)) {
+                $hasilJson = $parsed;
+            }
         }
 
-        if($entry['hasil'] == '##'){
+        $keterangan = trim((string) ($detail->parameter_regulasi ?? ''));
+        if ($param) {
+            $keterangan = $param->nama_lhp ?? $param->nama_regulasi ?? $keterangan;
+        }
+        if ($keterangan === '') {
+            $keterangan = $parameterRegulasi;
+        }
+
+        $snapshot = $this->decodeWsFinalApprovalSnapshot($detail);
+
+        $entry = [
+            'id' => $detail->id,
+            'name' => $parameterRegulasi,
+            'no_sampel' => $detail->no_sampel,
+            'akr' => (!$param || $param->status === 'AKREDITASI') ? '' : 'ẍ',
+            'keterangan' => $keterangan,
+            'satuan' => $param->satuan ?? '-',
+            'hasil' => str_replace('_', ' ', $hasilRaw),
+            'hasil_koreksi' => $snapshot['faktor_koreksi'] ?? $snapshot['hasil_koreksi'] ?? null,
+            'methode' => $param->method ?? '-',
+            'baku_mutu' => ['-'],
+            'status' => $param->status ?? 'AKREDITASI',
+            'hasil_json' => $hasilJson,
+        ];
+
+        if (array_key_exists('baku_mutu', $snapshot) && $snapshot['baku_mutu'] !== '' && $snapshot['baku_mutu'] !== null) {
+            if (is_array($snapshot['baku_mutu']) && isset($snapshot['baku_mutu']['baku_mutu'])) {
+                $entry['baku_mutu'] = [$snapshot['baku_mutu']['baku_mutu']];
+            } elseif (is_array($snapshot['baku_mutu'])) {
+                $entry['baku_mutu'] = array_values($snapshot['baku_mutu']);
+            } else {
+                $entry['baku_mutu'] = [(string) $snapshot['baku_mutu']];
+            }
+        }
+
+        
+        $bakumutu = MasterBakumutu::where('id_regulasi', $regulasiId)
+            ->where('parameter', $parameterLab)
+            ->where('is_active', true)
+            ->first();
+
+        if ($bakumutu) {
+            if (!empty($bakumutu->satuan)) {
+                $entry['satuan'] = $bakumutu->satuan;
+            }
+            if (!empty($bakumutu->method)) {
+                $entry['methode'] = $bakumutu->method;
+                $methodsUsed[] = $bakumutu->method;
+            }
+        }
+
+        if ($entry['hasil'] === '##') {
             $entry['satuan'] = '-';
             $entry['methode'] = '-';
             $entry['baku_mutu'] = ['-'];
