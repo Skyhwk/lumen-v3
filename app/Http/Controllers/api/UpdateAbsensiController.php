@@ -3,7 +3,7 @@
 namespace App\Http\Controllers\api;
 
 use Illuminate\Http\Request;
-use \App\Models\{Absensi, RekapMasukKerja, RekapLiburKalender, ShiftKaryawan, MasterKaryawan, MasterShiftKaryawan};
+use \App\Models\{Absensi, RekapMasukKerja, RekapLiburKalender, ShiftKaryawan, MasterKaryawan, MasterShiftKaryawan, PengaturanHariKerjaAbsensi};
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
@@ -201,12 +201,14 @@ class UpdateAbsensiController extends Controller
                     ]);
             }
 
-            $karyawan_id = $request->id_karyawan;
-            $bulan = explode("-", $request->bulan);
-            $karyawanMeta = MasterKaryawan::select('id_jabatan', 'id_department', 'grade')->find($request->id_karyawan);
-            $idJabatan = $karyawanMeta ? (int) $karyawanMeta->id_jabatan : null;
-            $idDepartment = $karyawanMeta ? (int) $karyawanMeta->id_department : null;
+            $karyawanMeta = MasterKaryawan::select('id_jabatan', 'grade')->find($request->id_karyawan);
+            $idJabatan = $karyawanMeta && $karyawanMeta->id_jabatan !== null ? (int) $karyawanMeta->id_jabatan : null;
             $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
+
+            if (!PayrollWorkingDaysService::usesAssignedShifts($idJabatan, (string) $request->bulan)
+                && !RekapLiburKalender::where('tahun', $bulan[0])->where('is_active', true)->exists()) {
+                throw new \RuntimeException('Kalender hari kerja belum di set untuk tahun ' . $bulan[0] . '.');
+            }
 
             $rekapRows = [];
             foreach ($request->tanggal as $key => $value) {
@@ -222,16 +224,14 @@ class UpdateAbsensiController extends Controller
                 $idJabatan,
                 $request->bulan,
                 (int) $request->id_karyawan,
-                $grade,
-                $idDepartment
+                $grade
             );
 
             $hariKerjaExpected = PayrollWorkingDaysService::expectedHariKerjaForKaryawan(
                 (int) $request->id_karyawan,
                 $idJabatan,
                 $request->bulan,
-                $grade,
-                $idDepartment
+                $grade
             );
 
             RekapMasukKerja::insert([
@@ -260,7 +260,7 @@ class UpdateAbsensiController extends Controller
             date_default_timezone_set('Asia/Jakarta');
 
             $karyawanId = (int) $request->id_karyawan;
-            $karyawan = MasterKaryawan::select('id', 'nik_karyawan', 'nama_lengkap')->find($karyawanId);
+            $karyawan = MasterKaryawan::select('id', 'nik_karyawan', 'nama_lengkap', 'id_jabatan', 'grade')->find($karyawanId);
             if (!$karyawan) {
                 return response()->json(['message' => 'Karyawan tidak ditemukan'], 404);
             }
@@ -268,15 +268,22 @@ class UpdateAbsensiController extends Controller
             $builder = new MonthlyAbsensiDataBuilder();
             $bulanYm = (string) $request->tgl;
             $data = $builder->buildForKaryawan($karyawanId, $bulanYm);
-            $grade = (string) (MasterKaryawan::where('id', $karyawanId)->value('grade') ?? '');
-            $periodLabel = $bulanYm !== '' && preg_match('/^\d{4}-\d{2}$/', $bulanYm)
+            $grade = (string) ($karyawan->grade ?? '');
+            $hasValidBulan = $bulanYm !== '' && preg_match('/^\d{4}-\d{2}$/', $bulanYm);
+            $periodLabel = $hasValidBulan
                 ? \App\Services\Hr\AbsensiPeriodeService::periodLabel($bulanYm, $grade)
+                : null;
+            $idJabatan = $karyawan->id_jabatan !== null ? (int) $karyawan->id_jabatan : null;
+            $pola = $hasValidBulan
+                ? PayrollWorkingDaysService::resolvePolaHariKerja($idJabatan, $bulanYm)
                 : null;
 
             return response()->json([
                 'data' => $data,
                 'period_label' => $periodLabel,
                 'grade' => $grade,
+                'pola_hari_kerja' => $pola,
+                'pola_hari_kerja_label' => $pola ? (PengaturanHariKerjaAbsensi::POLA_LABELS[$pola] ?? $pola) : null,
             ], 200);
         } catch (\Exception $e) {
             return response()->json([
