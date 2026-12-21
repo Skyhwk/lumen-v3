@@ -74,7 +74,7 @@ class InspectSkK3RefsCommand extends Command
         }
 
         $this->info('=== karyawan dept sample K3 ===');
-        $this->line(DB::table('master_karyawan')->where('id_department', 19)->where('is_active', 1)->limit(3)->get(['id', 'nama_lengkap', 'id_department', 'jabatan'])->toJson());
+        $this->line(DB::table('master_karyawan')->where('id_department', 22)->where('is_active', 1)->limit(3)->get(['id', 'nama_lengkap', 'id_department', 'jabatan'])->toJson());
 
         $this->info('=== master_wilayah_sampling sample ===');
         $this->line(DB::table('master_wilayah_sampling')->where('is_active', 1)->limit(5)->get()->toJson(JSON_PRETTY_PRINT));

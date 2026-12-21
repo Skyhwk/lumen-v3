@@ -39,7 +39,7 @@ class RekapPiutangController extends Controller
 
             // Ambil seluruh invoice aktif dalam tahun terkait, dengan relasi pembayaran & withdraw
             $invoices = Invoice::with(['recordPembayaran', 'recordWithdraw'])
-                ->selectRaw('no_invoice, SUM(nilai_tagihan) as nilai_tagihan, tgl_invoice, tgl_jatuh_tempo, COALESCE(MAX(nama_perusahaan)) AS nama_customer')
+                ->selectRaw('no_invoice, MAX(no_proforma_invoice) AS no_proforma_invoice, SUM(nilai_tagihan) as nilai_tagihan, tgl_invoice, tgl_jatuh_tempo, COALESCE(MAX(nama_perusahaan)) AS nama_customer')
                 ->whereYear('tgl_invoice', $year)
                 ->where('is_active', true)
                 ->groupBy('no_invoice', 'tgl_invoice', 'tgl_jatuh_tempo')
@@ -81,6 +81,7 @@ class RekapPiutangController extends Controller
                     $monthlySummary[$month]['count'] += 1;
                     $monthlySummary[$month]['entries'][] = [
                         'no_invoice' => $inv->no_invoice,
+                        'no_proforma_invoice' => $inv->no_proforma_invoice,
                         'nama_customer' => $inv->nama_customer,
                         'nilai_tagihan' => $nilai_tagihan,
                         'nilai_pembayaran' => $nilai_pembayaran,

@@ -30,6 +30,7 @@ class ThrDetail extends Sector
 
     protected $casts = [
         'is_active' => 'boolean',
+        'is_paid' => 'boolean',
         'masa_kerja_bulan' => 'integer',
         'gaji_pokok' => 'float',
         'thr_sebelum_potongan' => 'float',

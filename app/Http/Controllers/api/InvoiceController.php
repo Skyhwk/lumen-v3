@@ -30,8 +30,7 @@ class InvoiceController extends Controller
 
     public static function generatePDF($noInvoice)
     {
-        $render = new RenderInvoice();
-        $render->renderInvoice($noInvoice);
+        (new RenderInvoice())->renderInvoicePair($noInvoice);
         return true;
     }
 
@@ -42,6 +41,14 @@ class InvoiceController extends Controller
 
             $data = SummaryInvoice::query()
                 ->whereYear('summary_invoice.tgl_invoice', $year)
+                // Inverse Generate Invoice (is_emailed=0): menu Invoice hanya yang sudah email.
+                ->whereExists(function ($q) {
+                    $q->select(DB::raw(1))
+                        ->from('invoice')
+                        ->whereColumn('invoice.no_invoice', 'summary_invoice.no_invoice')
+                        ->where('invoice.is_active', true)
+                        ->where('invoice.is_emailed', true);
+                })
                 ->leftJoin('request_quotation', 'summary_invoice.document', '=', 'request_quotation.no_document')
                 ->leftJoin('request_quotation_kontrak_H', 'summary_invoice.document', '=', 'request_quotation_kontrak_H.no_document')
                 ->select(
@@ -84,7 +91,21 @@ class InvoiceController extends Controller
                     'COALESCE(request_quotation.kode_promo, request_quotation_kontrak_H.kode_promo) ' . $direction
                 );
             })
-            ->filterColumn('no_invoice', $like('summary_invoice.no_invoice'))
+            ->filterColumn('no_invoice', function ($query, $keyword) {
+                // Cari nomor yang sedang tampil: PRO hanya jika is_proforma_invoice = 1.
+                $likeValue = '%' . strtolower($keyword) . '%';
+                $query->where(function ($inner) use ($likeValue) {
+                    $inner->where(function ($final) use ($likeValue) {
+                        $final->where(function ($flag) {
+                            $flag->whereNull('summary_invoice.is_proforma_invoice')
+                                ->orWhere('summary_invoice.is_proforma_invoice', '!=', 1);
+                        })->whereRaw('LOWER(summary_invoice.no_invoice) LIKE ?', [$likeValue]);
+                    })->orWhere(function ($proforma) use ($likeValue) {
+                        $proforma->where('summary_invoice.is_proforma_invoice', 1)
+                            ->whereRaw('LOWER(summary_invoice.no_proforma_invoice) LIKE ?', [$likeValue]);
+                    });
+                });
+            })
             ->filterColumn(
                 'tgl_invoice',
                 DateColumnFilterService::datatablesFilter('summary_invoice.tgl_invoice')
@@ -171,8 +192,31 @@ class InvoiceController extends Controller
                 'keterangan_pelunasan' => $request->keterangan_pelunasan,
             ];
 
+            // Lunas / kelebihan → keluar dari status proforma
+            if ((float) $sisaPembayaran <= 0) {
+                $update['is_proforma_invoice'] = 0;
+            }
+
             Invoice::where('no_invoice', $request->no_invoice)
                 ->update($update);
+
+            // Token link tetap; fileName_pdf diganti ke PDF final saat lunas.
+            if ((float) $sisaPembayaran <= 0) {
+                $finalRow = Invoice::where('no_invoice', $request->no_invoice)
+                    ->where('is_active', true)
+                    ->first(['id_token', 'upload_file', 'filename']);
+                $finalPdf = $finalRow
+                    ? trim((string) ($finalRow->upload_file ?: $finalRow->filename ?: ''))
+                    : '';
+                if ($finalRow && !empty($finalRow->id_token) && $finalPdf !== '') {
+                    DB::table('generate_link_quotation')
+                        ->where('id', $finalRow->id_token)
+                        ->where('quotation_status', 'INVOICE')
+                        ->update(['fileName_pdf' => $finalPdf]);
+                }
+            }
+
+            \App\Services\SummaryInvoiceSync::upsertByNoInvoice($request->no_invoice);
 
             DB::commit();
             return response()->json(['message' => 'Successfully Create Pelunasan', 'status' => 200], 200);

@@ -75,7 +75,7 @@ class DataScreeningController extends DataApplicantsController
                 ])->render())
                 ->where('karyawan', $this->karyawan ?: 'Recruitment HRD')
                 ->noReply('PT Inti Surya Laboratorium')
-                ->replyToAtsHrd()
+                ->where('cc', GenerateMessageAtsEmail::hrManagementCcEmails())->replyToAtsHrd()
                 ->send();
         } catch (\Throwable $exception) {
             (new RecruitmentStatusService())->update($applicant->id, 'review', Carbon::now());

@@ -41,11 +41,11 @@ class RecordKodeAnalisaJob extends Job
                     'timestamp' => Carbon::now()->format('Y-m-d H:i:s'),
                 ]);
 
-            Log::info('RecordKodeAnalisaJob selesai.', [
-                'no_sampel' => $this->noSampel,
-                'source' => $this->source,
-                'count' => $rows->count(),
-            ]);
+            // Log::info('RecordKodeAnalisaJob selesai.', [
+            //     'no_sampel' => $this->noSampel,
+            //     'source' => $this->source,
+            //     'count' => $rows->count(),
+            // ]);
         } catch (Throwable $e) {
             JobTask::where('job', 'RecordKodeAnalisa')
                 ->where('no_document', $this->noSampel)

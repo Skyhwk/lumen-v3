@@ -86,8 +86,44 @@ class AbsensiController extends Controller
         ], 200);
     }
     // Tested - Clear
+    private function attendanceStatus(Request $request): string
+    {
+        return in_array($request->employee_status, ['inactive', 'all'], true)
+            ? $request->employee_status : 'active';
+    }
+
+    private function attendanceEmployees(Request $request, $department = null, bool $supervisors = false)
+    {
+        $query = MasterKaryawan::query();
+        $status = $this->attendanceStatus($request);
+        if (!$supervisors) {
+            $query->whereIn('master_karyawan.id_cabang', $this->privilageCabang);
+        } elseif ($status !== 'active') {
+            // Preserve the existing supervisor export for active staff only.
+            $query->where(function ($q) {
+                $q->where('master_karyawan.is_active', true)
+                    ->orWhereIn('master_karyawan.id_cabang', $this->privilageCabang);
+            });
+        }
+        if ($department && $department !== 'all') {
+            $query->where('master_karyawan.id_department', (int) $department);
+        }
+        if ($status !== 'all') {
+            $query->where('master_karyawan.is_active', $status === 'active');
+        }
+
+        return $query;
+    }
+
     public function SelectUserbyDivisi(Request $request)
     {
+        if ($request->has('employee_status')) {
+            $employees = $this->attendanceEmployees($request, $request->departement)
+                ->orderBy('nama_lengkap')
+                ->get(['id', 'nik_karyawan', 'nama_lengkap', 'is_active']);
+            return response()->json(['data' => $employees]);
+        }
+
         $data = MasterKaryawan::with('jabatan', 'divisi', 'rekap')
             ->whereIn('id_cabang', $this->privilageCabang)
             ->where('is_active', true);
@@ -125,110 +161,12 @@ class AbsensiController extends Controller
         date_default_timezone_set('Asia/Jakarta');
 
         if ($request->mode == 'daily') {
-            if (isset($request->tanggal)) {
-                if ($request->tanggal != null || $request->tanggal != '') {
-                    $db = DATE('Y', \strtotime($request->tanggal));
-                } else {
-                    $db = $this->db;
-                }
-            } else {
-                $db = $this->db;
-            }
+            $tanggal = date('Y-m-d', strtotime($request->tanggal));
+            $cekKaryawan = $this->attendanceEmployees($request, $request->departement)
+                ->orderBy('nama_lengkap')
+                ->get(['id', 'nik_karyawan', 'nama_lengkap', 'is_active']);
 
-
-            $tanggal = $request->tanggal;
-            $data = [];
-
-            $cekKaryawan = MasterKaryawan::where('is_active', true)
-                ->whereIn('id_cabang', $this->privilageCabang);
-
-            if ($request->departement && $request->departement !== 'all') {
-                $cekKaryawan->where('id_department', $request->departement);
-            }
-
-            $cekKaryawan = $cekKaryawan->get();
-
-            if (!$cekKaryawan->isEmpty()) {
-                $tanggalKey = date('Y-m-d', strtotime($tanggal));
-                $nextDate = date('Y-m-d', strtotime($tanggalKey . ' +1 day'));
-                $karyawanIds = $cekKaryawan->pluck('id')->all();
-                $geoIndex = $this->fetchMonthlyGeoIndex($karyawanIds, $tanggalKey, $nextDate);
-                $labelMap = HrAttendanceDayExcuseLabels::mapForKaryawans(
-                    $karyawanIds,
-                    $tanggalKey,
-                    $tanggalKey
-                );
-
-                foreach ($cekKaryawan as $key => $value) {
-                    $cekShift = ShiftKaryawan::where('tanggal', $tanggal)->where('karyawan_id', $value->id)->first();
-
-                    if ($cekShift != null) {
-                        $init = self::compareshift($value->id, $tanggal, $cekShift->shift, $cekShift->time_in, $cekShift->time_out, $value->nik_karyawan, $value->nama_lengkap);
-                        $init = $this->attachDailyPunchCoordinates($init, $value->id, $tanggalKey, $geoIndex);
-                        $data[] = HrAttendanceDayExcuseLabels::attach($init, (int) $value->id, $labelMap);
-                    } else {
-                        $gen = Absensi::select(
-                            'absensi.tanggal', // Assuming tanggal is from Absensi
-                            'master_karyawan.nik_karyawan',
-                            'master_karyawan.nama_lengkap',
-                            \DB::raw("CASE WHEN MIN(jam) <= '14:00:00' THEN MIN(jam) ELSE '' END as masuk"),
-                            \DB::raw("CASE WHEN MAX(jam) > '14:00:00' THEN MAX(jam) ELSE '' END as keluar")
-                        )
-                            ->join('master_karyawan', 'absensi.karyawan_id', '=', 'master_karyawan.id') // Adjust the join condition accordingly
-                            ->where('absensi.karyawan_id', $value->id)
-                            ->where('absensi.tanggal', $tanggal)
-                            ->groupBy('absensi.tanggal', 'master_karyawan.nik_karyawan', 'master_karyawan.nama_lengkap')
-                            ->first();
-
-                        if ($gen != null) {
-                            $regularIn = MasterShiftKaryawan::getShiftTimes('SHREGULAR')['in_hms'];
-                            if ($gen->masuk < $regularIn) {
-                                // Calculate difference when arriving early
-                                $selisih_masuk = date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . $regularIn));
-                                $masuk = '+' . (int) (($selisih_masuk->h * 3600 + $selisih_masuk->i * 60 + $selisih_masuk->s) / 60) . 'm';
-                            } else {
-                                // Calculate difference when arriving late
-                                $selisih_masuk = date_diff(date_create($gen->tanggal . ' ' . $regularIn), date_create($gen->tanggal . ' ' . $gen->masuk));
-                                $masuk = '-' . (int) (($selisih_masuk->h * 3600 + $selisih_masuk->i * 60 + $selisih_masuk->s) / 60) . 'm';
-                            }
-
-                            $total_jam_kerja = '0h 0m'; // Default value
-                            if ($gen->keluar != '') {
-                                $kerja = date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . $gen->keluar));
-                                $total_jam_kerja = $kerja->h . 'h ' . $kerja->i . 'm'; // Calculate working hours
-                            }
-
-                            $data[] = HrAttendanceDayExcuseLabels::attach($this->attachDailyPunchCoordinates($this->applyCalendarLiburShift([
-                                'nama' => $gen->nik_karyawan . ' - ' . $gen->nama_lengkap,
-                                'tanggal' => $gen->tanggal,
-                                'hari' => self::hari($gen->tanggal),
-                                'masuk' => $gen->masuk,
-                                'keluar' => $gen->keluar,
-                                'selisih' => $masuk,
-                                'jam_kerja' => $total_jam_kerja,
-                                'shift' => 'SHREGULAR'
-                            ]), $value->id, $tanggalKey, $geoIndex), (int) $value->id, $labelMap);
-                        } else {
-                            $data[] = HrAttendanceDayExcuseLabels::attach($this->attachDailyPunchCoordinates($this->applyCalendarLiburShift([
-                                'nama' => $value->nik_karyawan . ' - ' . $value->nama_lengkap,
-                                'tanggal' => $tanggal,
-                                'hari' => self::hari($tanggal),
-                                'masuk' => '',
-                                'keluar' => '',
-                                'selisih' => '',
-                                'jam_kerja' => '',
-                                'shift' => ''
-                            ]), $value->id, $tanggalKey, $geoIndex), (int) $value->id, $labelMap);
-                        }
-                    }
-                }
-            } else {
-                $data = [];
-            }
-            return response()->json([
-                'data' => $data
-            ], 200);
-
+            return response()->json(['data' => $this->dailyRows($cekKaryawan, $tanggal)], 200);
         } else if ($request->mode == 'monthly') {
             $periode = self::parseBulanAbsensi($request->bulan, $request->tanggal);
             if ($periode === null) {
@@ -237,13 +175,13 @@ class AbsensiController extends Controller
                 ], 422);
             }
 
-            if (!$request->id) {
+            if (!is_numeric($request->id) || (int) $request->id <= 0) {
                 return response()->json([
                     'message' => 'Karyawan belum dipilih.'
                 ], 422);
             }
 
-            $cekKaryawan = MasterKaryawan::where('id', $request->id)->first();
+            $cekKaryawan = $this->attendanceEmployees($request, $request->departement)->whereKey($request->id)->first();
             if ($cekKaryawan === null) {
                 return response()->json([
                     'message' => 'Data karyawan tidak ditemukan.'
@@ -251,222 +189,162 @@ class AbsensiController extends Controller
             }
 
             $bulanYm = sprintf('%s-%s', $periode['year'], str_pad((string) $periode['month'], 2, '0', STR_PAD_LEFT));
+            $karyawanId = (int) $cekKaryawan->id;
+            $startDate = $bulanYm . '-01';
+            $nextDate = date('Y-m-d', strtotime($startDate . ' +1 month'));
+            $geoIndex = $this->fetchMonthlyGeoIndex([$karyawanId], $startDate, $nextDate);
             $data = (new MonthlyAbsensiDataBuilder())->buildForKaryawan(
-                (int) $cekKaryawan->id,
+                $karyawanId,
                 $bulanYm,
-                false
+                false,
+                fn (array $row) => $this->coordinateMonthlyRow(
+                    $row, $karyawanId, $row['tgl_masuk'], $row['tgl_keluar'], $geoIndex
+                )
             );
-
             return response()->json([
                 'data' => $data,
             ], 200);
         }
     }
     // Tested - Clear
+    private function dailyRows($employees, $date, $format = 'view')
+    {
+        $tomorrow = date('Y-m-d', strtotime($date . ' +1 day'));
+        $rows = [];
+        // Leave room for the date and status bindings on drivers limited to 999 parameters.
+        foreach ($employees->chunk(950) as $chunk) {
+            $ids = $chunk->pluck('id')->all();
+            $shifts = $this->fetchMonthlyShiftIndex($ids, $date, $date, true);
+            $punches = $this->fetchMonthlyPunchIndex($ids, $date, $tomorrow);
+            if ($format === 'view') {
+                $geo = $this->fetchMonthlyGeoIndex($ids, $date, $tomorrow);
+                $labels = HrAttendanceDayExcuseLabels::mapForKaryawans($ids, $date, $date);
+            }
+            foreach ($chunk as $key => $employee) {
+                $id = $employee->id;
+                $shift = $shifts[$id][$date] ?? null;
+                $punch = $punches[$id][$date] ?? null;
+                $row = $shift
+                    ? $this->dailyShiftRow($employee, $date, $shift, $punch, $punches[$id][$tomorrow] ?? null)
+                    : $this->dailyRegularRow($employee, $date, $punch, $format);
+                if ($format === 'view') {
+                    $row = $this->attachDailyPunchCoordinates($row, $id, $date, $geo);
+                    $row = HrAttendanceDayExcuseLabels::attach($row, (int) $id, $labels);
+                    $row['is_active'] = (bool) $employee->is_active;
+                }
+                $rows[$key] = $row;
+            }
+        }
+
+        return $rows;
+    }
+
+    private function dailyRegularRow($employee, $date, $punch, $format)
+    {
+        $row = $this->emptyDailyRow($employee, $date, $punch ? 'SHREGULAR' : '');
+        if ($punch) {
+            [$in, $out] = $this->extractMasukKeluarByThreshold($punch->min_jam, $punch->max_jam, '14:00:00');
+            $row['masuk'] = $in;
+            $row['keluar'] = $out;
+            // Unscheduled Daily treats a missing arrival as midnight for its legacy calculations.
+            $start = $in !== '' ? $in : '00:00:00';
+            $checkin = MasterShiftKaryawan::getShiftTimes('SHREGULAR')['in_hms'];
+            $delta = $this->calcSelisihMasuk($date, $start, $checkin);
+            $row['selisih'] = $format === 'single' ? rtrim($delta, 'm') : $delta;
+            $row['jam_kerja'] = $out !== '' ? $this->calcJamKerja($date, $start, $out)
+                : ($format === 'view' ? '0h 0m' : '');
+        }
+
+        return $this->applyCalendarLiburShift($row);
+    }
+
+    private function emptyDailyRow($employee, $date, $shift)
+    {
+        return [
+            'nama' => $employee->nik_karyawan . ' - ' . $employee->nama_lengkap,
+            'tanggal' => $date,
+            'hari' => self::hari($date),
+            'masuk' => '',
+            'keluar' => '',
+            'selisih' => '',
+            'jam_kerja' => '',
+            'shift' => $shift,
+        ];
+    }
+
+    private function dailyShiftRow($employee, $date, $schedule, $punch, $nextPunch)
+    {
+        if ($this->shouldApplyCalendarLibur($date, $this->fetchWorkingDayIndex(substr($date, 0, 4)))) {
+            return $this->buildLiburAbsensiRow($employee->nik_karyawan, $employee->nama_lengkap, $date);
+        }
+
+        $shift = $schedule->shift;
+        $times = MasterShiftKaryawan::getShiftTimes((string) ($shift ?: 'SHREGULAR'));
+        $inHm = MasterShiftKaryawan::normalizeHm($schedule->time_in);
+        $outHm = MasterShiftKaryawan::normalizeHm($schedule->time_out);
+        $checkin = $inHm ? $inHm . ':00' : $times['in_hms'];
+        $checkout = $outHm ? $outHm . ':00' : $times['out_hms'];
+        $is24 = MasterShiftKaryawan::is24Jam($shift);
+        $night = MasterShiftKaryawan::isNightShift($shift, $checkin, $checkout);
+        $rest = MonthlyAbsensiDataBuilder::isRestDayShift($shift);
+        $label = $is24 || $night || $rest ? strtoupper(trim((string) $shift)) : $shift;
+        $row = $this->emptyDailyRow($employee, $date, $punch ? $label : (string) $label);
+        if (!$punch || $rest) {
+            return $row;
+        }
+
+        if ($is24 || $night) {
+            $limit = $is24 ? '14:00:00' : MasterShiftKaryawan::resolveNightShiftBounds($shift, $checkin, $checkout)['keluar_before'];
+            $in = $is24 ? $punch->min_jam : ($punch->max_jam > $limit ? $punch->max_jam : '');
+            $out = $nextPunch && $nextPunch->min_jam < $limit ? $nextPunch->min_jam : '';
+        } else {
+            $limit = date('H:i:s', strtotime($checkin . '+4 hours'));
+            [$in, $out] = $this->extractMasukKeluarByThreshold($punch->min_jam, $punch->max_jam, $limit);
+        }
+
+        $row['masuk'] = $in;
+        $row['keluar'] = $out;
+        $row['selisih'] = $this->calcSelisihMasuk($date, $in, $checkin);
+        $row['jam_kerja'] = $this->calcJamKerja($date, $in, $out);
+        return $row;
+    }
+
     public function compareshift($id, $tanggal, $shift, $checkin = '08:00:00', $checkout = '17:00:00', $nik_karyawan, $nama_lengkap)
     {
-        $db = ($tanggal != null && $tanggal != '') ? DATE('Y', \strtotime($tanggal)) : $this->db;
-        $tanggalKey = date('Y-m-d', strtotime($tanggal));
-        $workingDayIndex = $this->fetchWorkingDayIndex(date('Y', strtotime($tanggalKey)));
-
-        if (self::shouldApplyCalendarLibur($tanggalKey, $workingDayIndex)) {
-            return $this->buildLiburAbsensiRow($nik_karyawan, $nama_lengkap, $tanggalKey);
+        $date = date('Y-m-d', strtotime($tanggal));
+        $tomorrow = date('Y-m-d', strtotime($date . ' +1 day'));
+        $schedule = (object) ['shift' => $shift, 'time_in' => $checkin, 'time_out' => $checkout];
+        $employee = (object) ['nik_karyawan' => $nik_karyawan, 'nama_lengkap' => $nama_lengkap];
+        if ($this->shouldApplyCalendarLibur($date, $this->fetchWorkingDayIndex(substr($date, 0, 4)))) {
+            return $this->buildLiburAbsensiRow($nik_karyawan, $nama_lengkap, $date);
+        }
+        if (MonthlyAbsensiDataBuilder::isRestDayShift($shift)) {
+            return $this->emptyDailyRow($employee, $date, strtoupper(trim($shift)));
         }
 
-        $resolvedTimes = MasterShiftKaryawan::getShiftTimes((string) ($shift ?: 'SHREGULAR'));
-        $checkin = MasterShiftKaryawan::normalizeHm($checkin) ? (MasterShiftKaryawan::normalizeHm($checkin) . ':00') : $resolvedTimes['in_hms'];
-        $checkout = MasterShiftKaryawan::normalizeHm($checkout) ? (MasterShiftKaryawan::normalizeHm($checkout) . ':00') : $resolvedTimes['out_hms'];
-
-        if (MasterShiftKaryawan::is24Jam($shift)) {
-            $plus = DATE('Y-m-d', strtotime($tanggal . '+1day'));
-
-            $gen = DB::select("select master_karyawan.nik_karyawan, master_karyawan.nama_lengkap, absensi.tanggal, MIN(jam) as masuk, CASE WHEN (SELECT min(jam) from absensi WHERE absensi.tanggal = '$plus' AND absensi.karyawan_id = '$id' group by absensi.tanggal) < '14:00:00' THEN (SELECT min(jam) from absensi WHERE absensi.tanggal = '$plus' AND absensi.karyawan_id = '$id' group by absensi.tanggal) ELSE '' END as keluar FROM absensi LEFT JOIN master_karyawan ON absensi.absensi.karyawan_id = master_karyawan.id WHERE absensi.tanggal = '$tanggal' AND absensi.karyawan_id = '$id' GROUP BY absensi.tanggal;");
-
-            if ($gen != null) {
-                $gen = $gen[0];
-                if ($gen->masuk < DATE('H:i:s', strtotime($checkin))) {
-                    $selisih_masuk = \date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . DATE('H:i:s', strtotime($checkin))));
-                    $masuk = '+' . (int) ((($selisih_masuk->h * 3600) + ($selisih_masuk->i * 60) + $selisih_masuk->s) / 60) . 'm';
-                } else {
-                    $selisih_masuk = \date_diff(date_create($gen->tanggal . ' ' . DATE('H:i:s', strtotime($checkin))), date_create($gen->tanggal . ' ' . $gen->masuk));
-                    $masuk = '-' . (int) ((($selisih_masuk->h * 3600) + ($selisih_masuk->i * 60) + $selisih_masuk->s) / 60) . 'm';
-                }
-
-                $total_jam_kerja = '';
-                if ($gen->keluar != '') {
-                    $kerja = \date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . $gen->keluar));
-                    $total_jam_kerja = $kerja->h . 'h ' . $kerja->i . 'm';
-                }
-                $data = [
-                    'nama' => $gen->nik_karyawan . ' - ' . $gen->nama_lengkap,
-                    'tanggal' => $gen->tanggal,
-                    'hari' => self::hari($gen->tanggal),
-                    'masuk' => $gen->masuk,
-                    'keluar' => $gen->keluar,
-                    'selisih' => $masuk,
-                    'jam_kerja' => $total_jam_kerja,
-                    'shift' => '24JAM'
-                ];
-            } else {
-                $data = [
-                    'nama' => $nik_karyawan . ' - ' . $nama_lengkap,
-                    'tanggal' => $tanggal,
-                    'hari' => self::hari($tanggal),
-                    'masuk' => '',
-                    'keluar' => '',
-                    'selisih' => '',
-                    'jam_kerja' => '',
-                    'shift' => '24JAM'
-                ];
-            }
-        } else if (MasterShiftKaryawan::isNightShift($shift, $checkin, $checkout)) {
-            $plus = DATE('Y-m-d', strtotime($tanggal . '+1day'));
-            $nightBounds = MasterShiftKaryawan::resolveNightShiftBounds($shift, $checkin, $checkout);
-            $keluarBefore = $nightBounds['keluar_before'];
-            $shiftLabel = strtoupper(trim((string) $shift));
-
-            $gen = DB::select("select master_karyawan.nik_karyawan, master_karyawan.nama_lengkap, absensi.tanggal, MAX(jam) as masuk, CASE WHEN (SELECT min(jam) from absensi WHERE absensi.tanggal = '$plus' AND absensi.karyawan_id = '$id' group by absensi.tanggal) < '$keluarBefore' THEN (SELECT min(jam) from absensi WHERE absensi.tanggal = '$plus' AND absensi.karyawan_id = '$id' group by absensi.tanggal) ELSE '' END as keluar FROM absensi LEFT JOIN master_karyawan ON absensi.karyawan_id = master_karyawan.id WHERE absensi.tanggal = '$tanggal' AND absensi.karyawan_id = '$id' GROUP BY absensi.tanggal");
-
-            if ($gen != null) {
-                $gen = $gen[0];
-                if ($gen->masuk < DATE('H:i:s', strtotime($checkin))) {
-                    $selisih_masuk = \date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . DATE('H:i:s', strtotime($checkin))));
-                    $masuk = '+' . (int) ((($selisih_masuk->h * 3600) + ($selisih_masuk->i * 60) + $selisih_masuk->s) / 60) . 'm';
-                } else {
-                    $selisih_masuk = \date_diff(date_create($gen->tanggal . ' ' . DATE('H:i:s', strtotime($checkin))), date_create($gen->tanggal . ' ' . $gen->masuk));
-                    $masuk = '-' . (int) ((($selisih_masuk->h * 3600) + ($selisih_masuk->i * 60) + $selisih_masuk->s) / 60) . 'm';
-                }
-
-                $total_jam_kerja = '';
-                if ($gen->keluar != '') {
-                    $kerja = \date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . $gen->keluar));
-                    $total_jam_kerja = $kerja->h . 'h ' . $kerja->i . 'm';
-                }
-                $waktu_masuk = $gen->masuk;
-                $masuk_ = $masuk;
-                if ($gen->masuk <= $keluarBefore) {
-                    $waktu_masuk = '';
-                    $masuk_ = '';
-                    $total_jam_kerja = '';
-                }
-
-                $data = [
-                    'nama' => $gen->nik_karyawan . ' - ' . $gen->nama_lengkap,
-                    'tanggal' => $gen->tanggal,
-                    'hari' => self::hari($gen->tanggal),
-                    'masuk' => $waktu_masuk,
-                    'keluar' => $gen->keluar,
-                    'selisih' => $masuk_,
-                    'jam_kerja' => $total_jam_kerja,
-                    'shift' => $shiftLabel
-                ];
-            } else {
-                $data = [
-                    'nama' => $nik_karyawan . ' - ' . $nama_lengkap,
-                    'tanggal' => $tanggal,
-                    'hari' => self::hari($tanggal),
-                    'masuk' => '',
-                    'keluar' => '',
-                    'selisih' => '',
-                    'jam_kerja' => '',
-                    'shift' => $shiftLabel
-                ];
-            }
-        } else if (MonthlyAbsensiDataBuilder::isRestDayShift($shift)) {
-            $shiftLabel = strtoupper(trim((string) $shift));
-            $data = [
-                'nama' => $nik_karyawan . ' - ' . $nama_lengkap,
-                'tanggal' => $tanggal,
-                'hari' => self::hari($tanggal),
-                'masuk' => '',
-                'keluar' => '',
-                'selisih' => '',
-                'jam_kerja' => '',
-                'shift' => $shiftLabel !== '' ? $shiftLabel : 'OFF',
-            ];
-        } else {
-            $in = DATE('H:i:s', strtotime($checkin . '+4 hours'));
-            $gen = Absensi::select(
-                'master_karyawan.nik_karyawan',
-                'master_karyawan.nama_lengkap',
-                'absensi.tanggal',
-                \DB::raw("CASE WHEN MIN(jam) <= '$in' THEN MIN(jam) ELSE '' END as masuk"),
-                \DB::raw("CASE WHEN MAX(jam) > '$in' THEN MAX(jam) ELSE '' END as keluar")
-            )
-                ->where('absensi.karyawan_id', $id)
-                ->where('absensi.tanggal', $tanggal)
-                ->join('master_karyawan', 'absensi.karyawan_id', '=', 'master_karyawan.id')
-                ->groupBy('absensi.tanggal', 'absensi.karyawan_id')
-                ->first();
-            
-            if ($gen != null) {
-                if ($gen->masuk < DATE('H:i:s', strtotime($checkin))) {
-                    $selisih_masuk = \date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . DATE('H:i:s', strtotime($checkin))));
-                    $masuk = '+' . (int) ((($selisih_masuk->h * 3600) + ($selisih_masuk->i * 60) + $selisih_masuk->s) / 60) . 'm';
-                } else {
-                    $selisih_masuk = \date_diff(date_create($gen->tanggal . ' ' . DATE('H:i:s', strtotime($checkin))), date_create($gen->tanggal . ' ' . $gen->masuk));
-                    $masuk = '-' . (int) ((($selisih_masuk->h * 3600) + ($selisih_masuk->i * 60) + $selisih_masuk->s) / 60) . 'm';
-                }
-
-                $total_jam_kerja = '';
-                if ($gen->keluar != '') {
-                    $kerja = \date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . $gen->keluar));
-                    $total_jam_kerja = $kerja->h . 'h ' . $kerja->i . 'm';
-                }
-
-                $waktu_masuk = $gen->masuk;
-                $masuk_ = $masuk;
-                if ($gen->masuk == '') {
-                    $waktu_masuk = '';
-                    $masuk_ = '';
-                    $total_jam_kerja = '';
-                }
-
-                $data = [
-                    'nama' => $gen->nik_karyawan . ' - ' . $gen->nama_lengkap,
-                    'tanggal' => $gen->tanggal,
-                    'hari' => self::hari($gen->tanggal),
-                    'masuk' => $waktu_masuk,
-                    'keluar' => $gen->keluar,
-                    'selisih' => $masuk_,
-                    'jam_kerja' => $total_jam_kerja,
-                    'shift' => $shift
-                ];
-            } else {
-                $jadwal = $shift;
-                if ($shift == '') {
-                    $jadwal = '';
-                }
-                $data = [
-                    'nama' => $nik_karyawan . ' - ' . $nama_lengkap,
-                    'tanggal' => $tanggal,
-                    'hari' => self::hari($tanggal),
-                    'masuk' => '',
-                    'keluar' => '',
-                    'selisih' => '',
-                    'jam_kerja' => '',
-                    'shift' => $jadwal
-                ];
-            }
+        $punches = $this->fetchMonthlyPunchIndex([$id], $date, $tomorrow);
+        if (isset($punches[$id][$date])) {
+            // Standalone callers historically received the master identity when a punch exists.
+            $employee = MasterKaryawan::whereKey($id)->first(['nik_karyawan', 'nama_lengkap']) ?: $employee;
         }
-        return $data;
+
+        return $this->dailyShiftRow($employee, $date, $schedule, $punches[$id][$date] ?? null, $punches[$id][$tomorrow] ?? null);
     }
-    // Tested - Clear
+
     public function exportAbsenDaily(Request $request)
     {
+        if (!is_string($request->tanggal) || !preg_match('/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/D', $request->tanggal)) {
+            return response()->json(['message' => 'Format tanggal tidak valid. Gunakan YYYY-MM-DD.'], 422);
+        }
+        if ($request->export == 'single' && !(int) $request->idDivisi) {
+            return response()->json(['message' => 'Pilih departemen terlebih dahulu.'], 422);
+        }
         if ($request->export == 'single') {
             $spreadsheet = new Spreadsheet();
             $sheet = $spreadsheet->getActiveSheet();
             self::setupAbsensiExportSheet($sheet);
 
-            $data = [];
-            $tanggal = $request->tanggal;
-            $cekKaryawan = MasterKaryawan::leftJoin('master_divisi', 'master_karyawan.id_department', '=', 'master_divisi.id')
-                ->select('master_karyawan.id', 'master_karyawan.nik_karyawan', 'master_karyawan.nama_lengkap', 'master_divisi.kode_divisi', 'master_divisi.nama_divisi')
-                ->where('id_department', $request->idDivisi)
-                ->whereIn('master_karyawan.id_cabang', $this->privilageCabang)
-                ->where('master_karyawan.is_active', true)
-                ->get();
+            $cekKaryawan = $this->getExportKaryawanByDepartment($request, $request->idDivisi);
 
             if ($cekKaryawan->isEmpty()) {
                 return response()->json(['message' => 'Data karyawan tidak ditemukan.'], 404);
@@ -474,74 +352,28 @@ class AbsensiController extends Controller
 
             $deptCode = $cekKaryawan[0]->kode_divisi;
             $dept = $cekKaryawan[0]->nama_divisi;
-            $data = [];
-            $tanggal = $request->tanggal;
-
-            foreach ($cekKaryawan as $value) {
-                $cekShift = ShiftKaryawan::where('tanggal', $tanggal)->where('karyawan_id', $value->id)->first();
-
-                if ($cekShift) {
-                    $data[] = self::compareshift($value->id, $tanggal, $cekShift->shift, $cekShift->time_in, $cekShift->time_out, $value->nik_karyawan, $value->nama_lengkap);
-                } else {
-                    $gen = Absensi::select(
-                        'nik_karyawan',
-                        'nama_lengkap',
-                        'tanggal',
-                        \DB::raw("CASE WHEN MIN(jam) <= '14:00:00' THEN MIN(jam) ELSE '' END as masuk"),
-                        \DB::raw("CASE WHEN MAX(jam) > '14:00:00' THEN MAX(jam) ELSE '' END as keluar")
-                    )
-                        ->where('karyawan_id', $value->id)
-                        ->where('tanggal', $tanggal)
-                        ->join('master_karyawan', 'absensi.karyawan_id', '=', 'master_karyawan.id')
-                        ->groupBy('tanggal', 'karyawan_id')
-                        ->first();
-
-                    if ($gen) {
-                        $regularIn = MasterShiftKaryawan::getShiftTimes('SHREGULAR')['in_hms'];
-                        $masuk = ($gen->masuk < $regularIn)
-                            ? '+' . (int) (\date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . $regularIn))->h * 60 + \date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . $regularIn))->i)
-                            : '-' . (int) (\date_diff(date_create($gen->tanggal . ' ' . $regularIn), date_create($gen->tanggal . ' ' . $gen->masuk))->h * 60 + \date_diff(date_create($gen->tanggal . ' ' . $regularIn), date_create($gen->tanggal . ' ' . $gen->masuk))->i);
-
-                        $total_jam_kerja = ($gen->keluar)
-                            ? \date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . $gen->keluar))->h . 'h ' . \date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . $gen->keluar))->i . 'm'
-                            : '';
-
-                        $data[] = $this->applyCalendarLiburShift([
-                            'nama' => $gen->nik_karyawan . ' - ' . $gen->nama_lengkap,
-                            'tanggal' => $gen->tanggal,
-                            'hari' => self::hari($gen->tanggal),
-                            'masuk' => $gen->masuk,
-                            'keluar' => $gen->keluar,
-                            'selisih' => $masuk,
-                            'jam_kerja' => $total_jam_kerja,
-                            'shift' => 'SHREGULAR'
-                        ]);
-                    } else {
-                        $data[] = $this->applyCalendarLiburShift([
-                            'nama' => $value->nik_karyawan . ' - ' . $value->nama_lengkap,
-                            'tanggal' => $tanggal,
-                            'hari' => self::hari($tanggal),
-                            'masuk' => '',
-                            'keluar' => '',
-                            'selisih' => '',
-                            'jam_kerja' => '',
-                            'shift' => ''
-                        ]);
-                    }
-                }
-            }
-
+            $data = $this->dailyRows($cekKaryawan, $request->tanggal, 'single');
             self::writeAbsensiExportRows($sheet, $data);
             $sheet->setTitle($this->sanitizeSheetTitle($sheet, $dept, $spreadsheet));
 
             $path = self::getAbsensiExportPath();
             $writer = new Xlsx($spreadsheet);
-            $fileName = 'Daily-Absensi_' . $deptCode . '_' . $request->tanggal . '.xlsx';
+            $fileName = 'Daily-Absensi_' . $deptCode . '_' . $request->tanggal . $this->attendanceExportSuffix($request);
             $writer->save($path . $fileName);
 
             return response()->json(['data' => $fileName], 200);
         } else {
             $cekUser = MasterDivisi::where('is_active', true)->orderBy('nama_divisi')->get();
+
+            $employees = $this->attendanceEmployees($request)
+                ->whereIn('id_department', $cekUser->pluck('id'))
+                ->orderBy('nama_lengkap')
+                ->get(['id', 'id_department', 'nik_karyawan', 'nama_lengkap']);
+            $rows = $this->dailyRows($employees, $request->tanggal, 'all');
+            $byDepartment = [];
+            foreach ($employees as $key => $employee) {
+                $byDepartment[$employee->id_department][] = $rows[$key];
+            }
 
             $spreadsheet = new Spreadsheet();
             $i = 0;
@@ -552,69 +384,7 @@ class AbsensiController extends Controller
                 $sheet = $spreadsheet->getSheet($i);
                 self::setupAbsensiExportSheet($sheet);
 
-                $data = [];
-                $cekKaryawan = self::getExportKaryawanByDepartment($val->id);
-                $tanggal = $request->tanggal;
-                foreach ($cekKaryawan as $keys => $value) {
-                    $cekShift = ShiftKaryawan::where('tanggal', $tanggal)->where('karyawan_id', $value->id)->first();
-
-                    if ($cekShift != null) {
-                        $init = self::compareshift($value->id, $tanggal, $cekShift->shift, $cekShift->time_in, $cekShift->time_out, $value->nik_karyawan, $value->nama_lengkap);
-                        $data[] = $init;
-                    } else {
-                        $gen = Absensi::select(
-                            'master_karyawan.nik_karyawan',
-                            'master_karyawan.nama_lengkap',
-                            'absensi.tanggal',
-                            \DB::raw("CASE WHEN MIN(jam) <= '14:00:00' THEN MIN(jam) ELSE '' END as masuk"),
-                            \DB::raw("CASE WHEN MAX(jam) > '14:00:00' THEN MAX(jam) ELSE '' END as keluar")
-                        )
-                            ->where('absensi.karyawan_id', $value->id)
-                            ->where('absensi.tanggal', $tanggal)
-                            ->join('master_karyawan', 'absensi.karyawan_id', '=', 'master_karyawan.id')
-                            ->groupBy('absensi.tanggal', 'absensi.karyawan_id')
-                            ->first();
-                        if ($gen != null) {
-                            $regularIn = MasterShiftKaryawan::getShiftTimes('SHREGULAR')['in_hms'];
-                            if ($gen->masuk < $regularIn) {
-                                $selisih_masuk = \date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . $regularIn));
-                                $masuk = '+' . (int) ((($selisih_masuk->h * 3600) + ($selisih_masuk->i * 60) + $selisih_masuk->s) / 60) . 'm';
-                            } else {
-                                $selisih_masuk = \date_diff(date_create($gen->tanggal . ' ' . $regularIn), date_create($gen->tanggal . ' ' . $gen->masuk));
-                                $masuk = '-' . (int) ((($selisih_masuk->h * 3600) + ($selisih_masuk->i * 60) + $selisih_masuk->s) / 60) . 'm';
-                            }
-
-                            $total_jam_kerja = '';
-                            if ($gen->keluar != '') {
-                                $kerja = \date_diff(date_create($gen->tanggal . ' ' . $gen->masuk), date_create($gen->tanggal . ' ' . $gen->keluar));
-                                $total_jam_kerja = $kerja->h . 'h ' . $kerja->i . 'm';
-                            }
-                            $data[] = $this->applyCalendarLiburShift([
-                                'nama' => $gen->nik_karyawan . ' - ' . $gen->nama_lengkap,
-                                'tanggal' => $gen->tanggal,
-                                'hari' => self::hari($gen->tanggal),
-                                'masuk' => $gen->masuk,
-                                'keluar' => $gen->keluar,
-                                'selisih' => $masuk,
-                                'jam_kerja' => $total_jam_kerja,
-                                'shift' => 'SHREGULAR'
-                            ]);
-                        } else {
-                            $data[] = $this->applyCalendarLiburShift([
-                                'nama' => $value->nik_karyawan . ' - ' . $value->nama_lengkap,
-                                'tanggal' => $tanggal,
-                                'hari' => self::hari($tanggal),
-                                'masuk' => '',
-                                'keluar' => '',
-                                'selisih' => '',
-                                'jam_kerja' => '',
-                                'shift' => ''
-                            ]);
-                        }
-                    }
-                }
-
-                self::writeAbsensiExportRows($sheet, $data);
+                self::writeAbsensiExportRows($sheet, $byDepartment[$val->id] ?? []);
                 $sheet->setTitle($this->sanitizeSheetTitle($sheet, $val->nama_divisi, $spreadsheet));
                 $i++;
             }
@@ -622,7 +392,7 @@ class AbsensiController extends Controller
             $spreadsheet->setActiveSheetIndex(0);
             $path = self::getAbsensiExportPath();
             $writer = new Xlsx($spreadsheet);
-            $fileName = 'Daily-Absensi_ALL_' . $request->tanggal . '.xlsx';
+            $fileName = 'Daily-Absensi_ALL_' . $request->tanggal . $this->attendanceExportSuffix($request);
             $writer->save($path . $fileName);
 
             return response()->json([
@@ -631,6 +401,11 @@ class AbsensiController extends Controller
         }
     }
     // Tested - Clear
+    private function attendanceExportSuffix(Request $request): string
+    {
+        return '_' . $this->attendanceStatus($request) . '_' . bin2hex(random_bytes(6)) . '.xlsx';
+    }
+
     private function getAbsensiExportPath()
     {
         $path = \public_path() . DIRECTORY_SEPARATOR . 'absensi' . DIRECTORY_SEPARATOR;
@@ -644,15 +419,11 @@ class AbsensiController extends Controller
     private function parseBulanAbsensi($bulan, $tanggal = null)
     {
         $value = $bulan ?: $tanggal;
-        if (empty($value)) {
+        if (!is_string($value) || !preg_match('/^[0-9]{4}-(0?[1-9]|1[0-2])(-[0-9]{2})?$/D', $value)) {
             return null;
         }
 
         $parts = explode('-', $value);
-        if (count($parts) < 2) {
-            return null;
-        }
-
         return [
             'year' => $parts[0],
             'month' => $parts[1],
@@ -669,7 +440,7 @@ class AbsensiController extends Controller
         return compact('startDate', 'endDate', 'nextDate', 'monthPadded');
     }
 
-    private function fetchMonthlyShiftIndex(array $karyawanIds, $startDate, $endDate)
+    private function fetchMonthlyShiftIndex(array $karyawanIds, $startDate, $endDate, $keepFirst = false)
     {
         if (empty($karyawanIds)) {
             return [];
@@ -681,6 +452,9 @@ class AbsensiController extends Controller
 
         $index = [];
         foreach ($rows as $row) {
+            if ($keepFirst && isset($index[$row->karyawan_id][$row->tanggal])) {
+                continue;
+            }
             $index[$row->karyawan_id][$row->tanggal] = $row;
         }
 
@@ -1459,39 +1233,27 @@ class AbsensiController extends Controller
         return $row;
     }
 
-    private function getExportKaryawanByDepartment($deptId)
+    private function getExportKaryawanByDepartment(Request $request, $deptId)
     {
-        return MasterKaryawan::leftJoin('master_divisi', 'master_karyawan.id_department', '=', 'master_divisi.id')
-            ->select(
-                'master_karyawan.id',
-                'master_karyawan.nik_karyawan',
-                'master_karyawan.nama_lengkap',
-                'master_karyawan.id_department',
-                'master_karyawan.privilage_cabang',
-                'master_divisi.kode_divisi',
-                'master_divisi.nama_divisi'
-            )
-            ->where('master_karyawan.id_department', (int) $deptId)
-            ->whereIn('master_karyawan.id_cabang', $this->privilageCabang)
-            ->where('master_karyawan.is_active', true)
+        return $this->getMonthlyKaryawanQuery($request, $deptId)
             ->orderBy('master_karyawan.nama_lengkap')
             ->get();
     }
 
-    private function getBranchSupervisorExportKaryawans()
+    private function getBranchSupervisorExportKaryawans(Request $request)
     {
-        return MasterKaryawan::leftJoin('master_divisi', 'master_karyawan.id_department', '=', 'master_divisi.id')
+        return $this->attendanceEmployees($request, null, true)->leftJoin('master_divisi', 'master_karyawan.id_department', '=', 'master_divisi.id')
             ->select(
                 'master_karyawan.id',
                 'master_karyawan.nik_karyawan',
                 'master_karyawan.nama_lengkap',
+                'master_karyawan.is_active',
                 'master_karyawan.id_department',
                 'master_karyawan.privilage_cabang',
                 'master_karyawan.id_cabang',
                 'master_divisi.kode_divisi',
                 'master_divisi.nama_divisi'
             )
-            ->where('master_karyawan.is_active', true)
             ->whereNotNull('master_karyawan.privilage_cabang')
             ->where('master_karyawan.privilage_cabang', '!=', '')
             ->orderBy('master_karyawan.nama_lengkap')
@@ -1521,9 +1283,9 @@ class AbsensiController extends Controller
         })->values();
     }
 
-    private function appendBranchSupervisorMonthlySheets($spreadsheet, &$sheetIndex, $year, $month, $lastDay)
+    private function appendBranchSupervisorMonthlySheets(Request $request, $spreadsheet, &$sheetIndex, $year, $month, $lastDay)
     {
-        $allSupervisors = self::getBranchSupervisorExportKaryawans();
+        $allSupervisors = $this->getBranchSupervisorExportKaryawans($request);
 
         foreach (self::getBranchSupervisorBranchMap() as $branchId => $branchName) {
             if ($sheetIndex > 0) {
@@ -1543,28 +1305,21 @@ class AbsensiController extends Controller
         }
     }
 
-    private function getMonthlyKaryawanQuery($deptId = null)
+    private function getMonthlyKaryawanQuery(Request $request, $deptId = null)
     {
-        $query = MasterKaryawan::leftJoin('master_divisi', 'master_karyawan.id_department', '=', 'master_divisi.id')
+        return $this->attendanceEmployees($request, $deptId)->leftJoin('master_divisi', 'master_karyawan.id_department', '=', 'master_divisi.id')
             ->select(
                 'master_karyawan.id',
                 'master_karyawan.nik_karyawan',
                 'master_karyawan.nama_lengkap',
+                'master_karyawan.is_active',
                 'master_karyawan.id_department',
                 'master_divisi.kode_divisi',
                 'master_divisi.nama_divisi'
-            )
-            ->whereIn('master_karyawan.id_cabang', $this->privilageCabang)
-            ->where('master_karyawan.is_active', true);
-
-        if ($deptId && $deptId !== 'all') {
-            $query->where('master_karyawan.id_department', (int) $deptId);
-        }
-
-        return $query;
+            );
     }
 
-    private function exportMonthlyAllDepartments($year, $month, $lastDay, $path)
+    private function exportMonthlyAllDepartments(Request $request, $year, $month, $lastDay, $path)
     {
         $divisis = MasterDivisi::where('is_active', true)->orderBy('nama_divisi')->get();
         if ($divisis->isEmpty()) {
@@ -1576,11 +1331,11 @@ class AbsensiController extends Controller
 
         foreach ($divisis as $divisi) {
             if (self::isBranchSupervisorDepartment($divisi)) {
-                self::appendBranchSupervisorMonthlySheets($spreadsheet, $i, $year, $month, $lastDay);
+                self::appendBranchSupervisorMonthlySheets($request, $spreadsheet, $i, $year, $month, $lastDay);
                 continue;
             }
 
-            $karyawans = self::getExportKaryawanByDepartment($divisi->id);
+            $karyawans = self::getExportKaryawanByDepartment($request, $divisi->id);
 
             if ($i > 0) {
                 $spreadsheet->createSheet();
@@ -1598,7 +1353,7 @@ class AbsensiController extends Controller
         }
 
         $spreadsheet->setActiveSheetIndex(0);
-        $fileName = 'Monthly-Absensi_ALL_' . $year . '-' . $month . '.xlsx';
+        $fileName = 'Monthly-Absensi_ALL_' . $year . '-' . $month . $this->attendanceExportSuffix($request);
         $writer = new Xlsx($spreadsheet);
         $writer->save($path . $fileName);
 
@@ -1623,7 +1378,7 @@ class AbsensiController extends Controller
 
             if ($request->export == 'single') {
                 if (!$request->id_karyawan && ($deptId === 'all' || $deptId === null || $deptId === '')) {
-                    $fileName = self::exportMonthlyAllDepartments($year, $month, $lastDay, $path);
+                    $fileName = self::exportMonthlyAllDepartments($request, $year, $month, $lastDay, $path);
                     if ($fileName === null) {
                         return response()->json([
                             'message' => 'Data karyawan tidak ditemukan.'
@@ -1640,7 +1395,7 @@ class AbsensiController extends Controller
                 self::setupAbsensiExportSheet($sheet);
 
                 if ($request->id_karyawan) {
-                    $cekKaryawan = MasterKaryawan::where('id', $request->id_karyawan)->where('is_active', true)->first();
+                    $cekKaryawan = $this->attendanceEmployees($request, $deptId)->whereKey($request->id_karyawan)->first();
                     if ($cekKaryawan === null) {
                         return response()->json([
                             'message' => 'Data karyawan tidak ditemukan.'
@@ -1657,16 +1412,16 @@ class AbsensiController extends Controller
                     );
                     self::writeAbsensiExportRows($sheet, $data);
                     $sheet->setTitle($this->sanitizeSheetTitle($sheet, $cekKaryawan->nama_lengkap, $spreadsheet));
-                    $fileName = 'Monthly-Absensi_' . $cekKaryawan->nik_karyawan . '_' . $year . '-' . $month . '.xlsx';
+                    $fileName = 'Monthly-Absensi_' . $cekKaryawan->nik_karyawan . '_' . $year . '-' . $month . $this->attendanceExportSuffix($request);
                 } else {
                     $divisi = MasterDivisi::where('id', (int) $deptId)->where('is_active', true)->first();
 
                     if ($divisi && self::isBranchSupervisorDepartment($divisi)) {
                         $spreadsheet = new Spreadsheet();
                         $sheetIndex = 0;
-                        self::appendBranchSupervisorMonthlySheets($spreadsheet, $sheetIndex, $year, $month, $lastDay);
+                        self::appendBranchSupervisorMonthlySheets($request, $spreadsheet, $sheetIndex, $year, $month, $lastDay);
                         $spreadsheet->setActiveSheetIndex(0);
-                        $fileName = 'Monthly-Absensi_BranchSupervisor_' . $year . '-' . $month . '.xlsx';
+                        $fileName = 'Monthly-Absensi_BranchSupervisor_' . $year . '-' . $month . $this->attendanceExportSuffix($request);
                         $writer = new Xlsx($spreadsheet);
                         $writer->save($path . $fileName);
 
@@ -1676,8 +1431,8 @@ class AbsensiController extends Controller
                     }
 
                     $karyawans = $divisi
-                        ? self::getExportKaryawanByDepartment($divisi->id)
-                        : self::getMonthlyKaryawanQuery($deptId)->get();
+                        ? self::getExportKaryawanByDepartment($request, $divisi->id)
+                        : $this->getMonthlyKaryawanQuery($request, $deptId)->get();
 
                     if ($karyawans->isEmpty()) {
                         return response()->json([
@@ -1691,7 +1446,7 @@ class AbsensiController extends Controller
                     $deptName = $karyawans[0]->nama_divisi ?: 'Departemen';
                     $deptCode = $karyawans[0]->kode_divisi ?: 'DEPT';
                     $sheet->setTitle($this->sanitizeSheetTitle($sheet, $deptName, $spreadsheet));
-                    $fileName = 'Monthly-Absensi_' . $deptCode . '_' . $year . '-' . $month . '.xlsx';
+                    $fileName = 'Monthly-Absensi_' . $deptCode . '_' . $year . '-' . $month . $this->attendanceExportSuffix($request);
                 }
 
                 $writer = new Xlsx($spreadsheet);
@@ -1702,7 +1457,7 @@ class AbsensiController extends Controller
                 ], 200);
             }
 
-            $fileName = self::exportMonthlyAllDepartments($year, $month, $lastDay, $path);
+            $fileName = self::exportMonthlyAllDepartments($request, $year, $month, $lastDay, $path);
             if ($fileName === null) {
                 return response()->json([
                     'message' => 'Data karyawan tidak ditemukan.'

@@ -48,6 +48,7 @@ use App\Models\DetailLingkunganHidup;
 use App\Models\DetailLingkunganKerja;
 use App\Models\DetailSenyawaVolatile;
 use App\Models\DetailMicrobiologi;
+use App\Models\DataLapanganAir;
 
 // SERVICES
 use App\Services\FunctionValue;
@@ -2505,6 +2506,8 @@ class InputParameterController extends Controller
 				->where('is_total',false)
 				->first();
 
+			
+
 			if(isset($cek->id)){
 				return (object)[
 					'message'=> 'No Sample Sudah ada.!!',
@@ -2514,6 +2517,7 @@ class InputParameterController extends Controller
 				$parame = $request->parameter;
 				$data_parameter = Parameter::where('nama_lab', $parame)->where('id_kategori',$stp->category_id)->where('is_active',true)->first();
 				$check = OrderDetail::where('no_sampel',$request->no_sample)->where('is_active',true)->first();
+				$air = DataLapanganAir::where('no_sampel', $request->no_sample)->first();
 
 				if(!isset($check->id)){
 					return (object)[
@@ -2541,6 +2545,8 @@ class InputParameterController extends Controller
 
 				$data_parsing = $request->all();
 				$data_parsing = (object)$data_parsing;
+				$data_parsing->suhu_air = $air->suhu_air ?? null;
+				$data_parsing->ph = $air->ph ?? null;
 				if(isset($data_parsing->nilai_terkecil)) {
 					$hp = empty($data_parsing->nilai_terkecil) ? 'Tidak_Berbau' : $data_parsing->nilai_terkecil;
 					$data_parsing->hp = $hp;
@@ -3094,6 +3100,12 @@ class InputParameterController extends Controller
 									if (count($lingHidup) > 0) {
 										$l25 = DetailLingkunganHidup::where('no_sampel', $request->no_sample)->where('parameter', $parame_query)->where('shift_pengambilan', 'L25')->first();
 										if ($l25) {
+											if ($l25->durasi_pengambilan === null || trim((string) $l25->durasi_pengambilan) === '') {
+												return (object) [
+													'message' => 'Durasi pengambilan belum di input oleh sampler, silahkan hubungi tim Apling',
+													'status' => 400,
+												];
+											}
 											$waktu = explode(",", $l25->durasi_pengambilan);
 											$jam   = preg_replace('/\s+/', '', ($waktu[0] != '') ? str_replace("Jam", "", $waktu[0]) : 0);
 											$menit = preg_replace('/\s+/', '', ($waktu[1] != '') ? str_replace("Menit", "", $waktu[1]) : 0);
@@ -3105,6 +3117,12 @@ class InputParameterController extends Controller
 									if (count($lingKerja) > 0) {
 										$l25 = DetailLingkunganKerja::where('no_sampel', $request->no_sample)->where('parameter', $parame_query)->where('shift_pengambilan', 'L25')->first();
 										if ($l25) {
+											if ($l25->durasi_pengujian === null || trim((string) $l25->durasi_pengujian) === '') {
+												return (object) [
+													'message' => 'Durasi pengujian belum di input oleh sampler, silahkan hubungi tim Apling',
+													'status' => 400,
+												];
+											}
 											$waktu = explode(",", $l25->durasi_pengujian);
 											$jam   = preg_replace('/\s+/', '', ($waktu[0] != '') ? str_replace("Jam", "", $waktu[0]) : 0);
 											$menit = preg_replace('/\s+/', '', ($waktu[1] != '') ? str_replace("Menit", "", $waktu[1]) : 0);
@@ -3116,6 +3134,12 @@ class InputParameterController extends Controller
 									if (count($lingVolatile) > 0) {
 										$l25 = DetailSenyawaVolatile::where('no_sampel', $request->no_sample)->where('parameter', $parame_query)->where('shift_pengambilan', 'L25')->first();
 										if ($l25) {
+											if ($l25->durasi_pengujian === null || trim((string) $l25->durasi_pengujian) === '') {
+												return (object) [
+													'message' => 'Durasi pengujian belum di input oleh sampler, silahkan hubungi tim Apling',
+													'status' => 400,
+												];
+											}
 											$waktu = explode(",", $l25->durasi_pengujian);
 											$jam   = preg_replace('/\s+/', '', ($waktu[0] != '') ? str_replace("Jam", "", $waktu[0]) : 0);
 											$menit = preg_replace('/\s+/', '', ($waktu[1] != '') ? str_replace("Menit", "", $waktu[1]) : 0);

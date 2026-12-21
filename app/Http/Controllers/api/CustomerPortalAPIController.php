@@ -292,7 +292,7 @@ class CustomerPortalAPIController extends Controller
         ])->firstOrFail();
 
         $invoicesQuery = Invoice::with('perusahaan:id_pelanggan,nama_pelanggan')
-            ->select('id', 'no_invoice', 'pelanggan_id', 'keterangan', 'total_tagihan', 'tgl_jatuh_tempo', 'no_quotation', 'filename', 'no_po', 'no_spk')
+            ->select('id', 'no_invoice', 'pelanggan_id', 'keterangan', 'total_tagihan', 'nilai_tagihan', 'nilai_pelunasan', 'tgl_jatuh_tempo', 'no_quotation', 'filename', 'filename_proforma', 'no_proforma_invoice', 'no_po', 'no_spk')
             ->where([
                 'pelanggan_id' => $request->id_pelanggan,
                 'rekening' => '4976688988',

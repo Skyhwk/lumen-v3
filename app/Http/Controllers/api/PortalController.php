@@ -300,12 +300,27 @@ class PortalController extends Controller
                             $data = Invoice::where('is_active', true)
                                 ->where('invoice.id', $cek->id_quotation)
                                 ->first();
+                            $useProforma = false;
                             if ($data) {
+                                // Mode dokumen mengikuti flag terkini (lunas → flag 0 → Invoice final).
+                                $useProforma = (int) ($data->is_proforma_invoice ?? 0) === 1
+                                    && !empty($data->filename_proforma);
+                                $pdfName = $useProforma
+                                    ? $data->filename_proforma
+                                    : ($data->upload_file ?: $data->filename ?: $cek->fileName_pdf);
+
                                 $data->flag_status = 'invoice';
-                                $data->link->fileName_pdf = $cek->fileName_pdf;
+                                $data->filename = $pdfName;
+                                $data->is_proforma = $useProforma;
                                 $data->chekjadwal = null;
+
+                                // Portal Auth selalu baca data.link.fileName_pdf — pastikan object ada.
+                                $data->setRelation('link', $cek);
+                                $data->link->fileName_pdf = $pdfName;
                             }
-                            $uri = env('APP_URL') . '/public/invoice/';
+                            // PUBLIC_FILE_URL untuk lokal (mis. http://localhost/v3); fallback APP_URL.
+                            $fileBase = rtrim((string) (env('PUBLIC_FILE_URL') ?: env('APP_URL')), '/');
+                            $uri = $fileBase . '/public/' . ($useProforma ? 'invoice-proforma/' : 'invoice/');
                         } else if ($cek->quotation_status == 'promo') {
                             return response()
                                 ->json(['message' => 'Document not valid anymmore', 'status' => '404'], 200);
