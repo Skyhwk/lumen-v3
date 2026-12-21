@@ -812,6 +812,7 @@ class DraftUdaraAmbientController extends Controller
                         'durasi'        => $durasi,
                         'ws_udara'      => collect($item->ws_udara)->toArray(),
                         'ws_lingkungan' => collect($item->ws_value_linkungan)->toArray(),
+                        'data_type'     => $item instanceof Subkontrak ? 'subKontrak' : null,
                     ];
                 });
                 
@@ -915,7 +916,7 @@ class DraftUdaraAmbientController extends Controller
         }
     }
 
-    private function formatEntry($val, $regulasiId, &$methodsUsed = [], $getHasilUji)
+    private function formatEntry($val, $regulasiId, &$methodsUsed = [], $getHasilUji = null)
     {
         $parameter = $val->parameter;
 
@@ -997,9 +998,12 @@ class DraftUdaraAmbientController extends Controller
             $entry['baku_mutu'] = ['-'];
         }
         
-        $parameterId = $val->id_parameter
-            ?? Parameter::where(['id_kategori' => 4, 'nama_lab' => $val->nama_lab, 'is_active' => true])->value('id');
-        $entry['hasil_uji'] = $getHasilUji($index, $parameterId, $entry['hasil_uji']);
+        $isSubkontrak = $val instanceof Subkontrak || ($val->data_type ?? null) === 'subKontrak';
+        if ($getHasilUji && !$isSubkontrak) {
+            $parameterId = $val->id_parameter
+                ?? Parameter::where(['id_kategori' => 4, 'nama_lab' => $val->nama_lab, 'is_active' => true])->value('id');
+            $entry['hasil_uji'] = $getHasilUji($index, $parameterId, $entry['hasil_uji']);
+        }
 
         return $entry;
     }
