@@ -170,47 +170,65 @@ class TqcAirController extends Controller
         if ($header) {
             $details = WsFinalApprovalDetail::where('ws_final_approval_header_id', $header->id)
                 ->where('no_sampel', $dataOrder->no_sampel)
+                ->whereNotNull('snapshot')
+                ->when(
+                    Schema::hasColumn('ws_final_approval_detail', 'is_active'),
+                    fn ($query) => $query->where('is_active', true)
+                )
+                ->orderBy('id')
                 ->get();
 
-            $hasParameterLab = Schema::hasColumn('ws_final_approval_detail', 'parameter_lab');
-            $hasParameter = Schema::hasColumn('ws_final_approval_detail', 'parameter');
             foreach ($details as $detail) {
-                $key = $this->snapshotParameterKey($detail, $hasParameterLab, $hasParameter);
-                if ($key !== '') {
-                    $snapshot[$key] = $detail;
+                $content = $detail->snapshot;
+                if (is_string($content)) {
+                    $content = json_decode($content, true);
+                } elseif (is_object($content)) {
+                    $content = json_decode(json_encode($content), true);
+                }
+
+                if (!is_array($content) || $content === []) {
+                    continue;
+                }
+
+                $snapshotParameter = trim((string) ($content['parameter'] ?? ''));
+                if ($snapshotParameter === '') {
+                    $snapshotParameter = trim((string) ($detail->parameter_lab ?? ''));
+                }
+                $row = [
+                    'content' => $content,
+                    'approved_by' => $detail->approved_by,
+                ];
+                foreach ([$snapshotParameter, trim((string) ($detail->parameter_lab ?? ''))] as $name) {
+                    $key = mb_strtolower($name);
+                    if ($key !== '') {
+                        $snapshot[$key] = $row;
+                    }
                 }
             }
         }
 
-        $dataOrder->loadMissing(['wsValueAir']);
         $data = [];
         foreach (json_decode($dataOrder->parameter) as $value) {
             $parameter = explode(';', $value)[1];
             $key = mb_strtolower(trim((string) $parameter));
-            $hasil = isset($snapshot[$key]) ? trim((string) $snapshot[$key]->hasil) : '';
+            $snapshotRow = $snapshot[$key] ?? null;
+            $content = $snapshotRow['content'] ?? [];
+
+            $hasilValue = $content['hasil'] ?? '';
+            $hasil = is_array($hasilValue) ? json_encode($hasilValue, JSON_UNESCAPED_UNICODE) : trim((string) $hasilValue);
 
             $decoded = null;
-            if ($hasil !== '' && ($hasil[0] === '[' || $hasil[0] === '{')) {
+            if (is_array($hasilValue)) {
+                $decoded = $hasilValue;
+            } elseif ($hasil !== '' && ($hasil[0] === '[' || $hasil[0] === '{')) {
                 $parsed = json_decode($hasil, true);
                 if (is_array($parsed)) {
                     $decoded = $parsed;
                 }
             }
 
-            $addBy = '';
-            if ($dataOrder->wsValueAir != null) {
-                foreach ($dataOrder->wsValueAir as $value2) {
-                    if ($value2->id_colorimetri != null && $value2->colorimetri && $value2->colorimetri->parameter == $parameter && $value2->colorimetri->lhps == 1) {
-                        $addBy = $value2->colorimetri->created_by;
-                    } else if ($value2->id_gravimetri != null && $value2->gravimetri && $value2->gravimetri->parameter == $parameter && $value2->gravimetri->lhps == 1) {
-                        $addBy = $value2->gravimetri->created_by;
-                    } else if ($value2->id_titrimetri != null && $value2->titrimetri && $value2->titrimetri->parameter == $parameter && $value2->titrimetri->lhps == 1) {
-                        $addBy = $value2->titrimetri->created_by;
-                    } else if ($value2->id_subkontrak != null && $value2->subkontrak && $value2->subkontrak->parameter == $parameter && $value2->subkontrak->lhps == 1) {
-                        $addBy = $value2->subkontrak->created_by;
-                    }
-                }
-            }
+            $addBy = trim((string) ($content['analyst'] ?? ''));
+            $approveBy = $snapshotRow ? trim((string) ($snapshotRow['approved_by'] ?? '')) : '';
 
             $trend = [];
             if ($dataLhps->isNotEmpty()) {
@@ -227,9 +245,9 @@ class TqcAirController extends Controller
 
             array_push($data, (object) [
                 'no_sample' => $dataOrder->no_sampel,
-                'parameter' => $parameter,
+                'parameter' => $snapshotRow ? ($content['parameter'] ?? $parameter) : $parameter,
                 'add_by' => $addBy,
-                'approve_by' => $header->approved_by ?? '',
+                'approve_by' => $approveBy,
                 'hasil1' => $decoded ? '' : $hasil,
                 'hasil2' => '',
                 'hasil3' => '',
