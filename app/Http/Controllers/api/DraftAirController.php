@@ -57,6 +57,7 @@ class DraftAirController extends Controller
             ->where('kategori_2', '1-Air')
             ->where('status', 2)
             ->orderBy('tanggal_terima', 'desc');
+        TqcApprovalService::selectForDraftQuery($data);
 
         return DraftLhpDatatableFilterService::apply(Datatables::of($data), 'lhps_air')
             ->addColumn('sampelDiantar', function ($item) {

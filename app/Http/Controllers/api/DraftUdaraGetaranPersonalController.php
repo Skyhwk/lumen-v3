@@ -1,6 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Models\HistoryAppReject;
@@ -38,6 +39,7 @@ use App\Jobs\CombineLHPJob;
 use App\Models\LinkLhp;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
+use App\Services\TqcApprovalService;
 
 class DraftUdaraGetaranPersonalController extends Controller
 {
@@ -70,6 +72,7 @@ class DraftUdaraGetaranPersonalController extends Controller
             }
         }
 
+        $data = \App\Services\TqcApprovalService::attachToCollection($data);
         $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_getaran');
         return Datatables::of($data)->make(true);
     }
@@ -261,18 +264,18 @@ class DraftUdaraGetaranPersonalController extends Controller
             $no_sampel = is_string($request->no_sampel) ? explode(',', $request->no_sampel) : $request->no_sampel;
             foreach ($no_sampel as $key => $val) {
 
-                    $detail = new LhpsGetaranDetail;
-                    $detail->id_header = $header->id;
-                    $detail->no_sampel = $request->no_sampel[$val] ?? null;
-                    $detail->param = $request->param[$val] ?? null;
-                    $detail->keterangan = $request->keterangan_detail[$val] ?? null;
-                    $detail->sumber_get = $request->sumber_get[$val] ?? null;
-                    $detail->w_paparan = $request->w_paparan[$val] ?? null;
-                    $detail->hasil = $request->hasil[$val] ?? null;
-                    $detail->tipe_getaran = $request->tipe_getaran[$val] ?? null;
-                    $detail->nab = $request->nab[$val] ?? null;
-                    $detail->tanggal_sampling = $request->tanggal_sampling[$val] ?? null;
-                    $detail->save();
+                $detail = new LhpsGetaranDetail;
+                $detail->id_header = $header->id;
+                $detail->no_sampel = $request->no_sampel[$val] ?? null;
+                $detail->param = $request->param[$val] ?? null;
+                $detail->keterangan = $request->keterangan_detail[$val] ?? null;
+                $detail->sumber_get = $request->sumber_get[$val] ?? null;
+                $detail->w_paparan = $request->w_paparan[$val] ?? null;
+                $detail->hasil = $request->hasil[$val] ?? null;
+                $detail->tipe_getaran = $request->tipe_getaran[$val] ?? null;
+                $detail->nab = $request->nab[$val] ?? null;
+                $detail->tanggal_sampling = $request->tanggal_sampling[$val] ?? null;
+                $detail->save();
             }
 
             LhpsGetaranCustom::where('id_header', $header->id)->delete();
@@ -411,6 +414,15 @@ class DraftUdaraGetaranPersonalController extends Controller
                 ->where('is_active', true)
                 ->where('no_lhp', $request->cfr)
                 ->first();
+            $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+                ->where('is_active', true)
+                ->first();
+
+            $tqcApproval = TqcApprovalService::resolveForDraft(
+                $cek_lhp,
+                $orderDetail ? $orderDetail->cfr : $request->cfr,
+                $request->no_sampel
+            );
             if ($cek_lhp) {
                 $data_entry = [];
                 $data_custom = [];
@@ -469,7 +481,7 @@ class DraftUdaraGetaranPersonalController extends Controller
                             }
                         }
                     }
-                } 
+                }
 
                 $mainData = [];
                 $otherRegulations = [];
@@ -541,6 +553,7 @@ class DraftUdaraGetaranPersonalController extends Controller
                     'status' => true,
                     'data' => $data_entry,
                     'next_page' => $data_custom,
+                    'tqc_approval' => $tqcApproval,
                 ], 201);
             } else {
                 $mainData = [];
@@ -581,6 +594,7 @@ class DraftUdaraGetaranPersonalController extends Controller
                     'status' => true,
                     'data' => $mainData,
                     'next_page' => $otherRegulations,
+                    'tqc_approval' => $tqcApproval,
                 ], 201);
             }
         } catch (\Throwable $e) {
@@ -611,7 +625,7 @@ class DraftUdaraGetaranPersonalController extends Controller
                 'sumber_get' => $personal ? $personal->sumber_getaran : null,
                 'keterangan' => trim(
                     (($personal && $personal->keterangan) ? $personal->keterangan : '') .
-                    (($personal && !empty($personal->nama_pekerja)) ? ' (' . $personal->nama_pekerja . ')' : '')
+                        (($personal && !empty($personal->nama_pekerja)) ? ' (' . $personal->nama_pekerja . ')' : '')
                 ),
                 'nab' => $wsUdara ? $wsUdara->nab : null,
                 'tipe_getaran' => 'getaran personal',
@@ -627,7 +641,7 @@ class DraftUdaraGetaranPersonalController extends Controller
             'no_sampel' => $lapangan ? $lapangan->no_sampel : null,
             'keterangan' => trim(
                 (($lapangan && $lapangan->keterangan) ? $lapangan->keterangan : '') .
-                (($lapangan && !empty($lapangan->nama_pekerja)) ? ' (' . $lapangan->nama_pekerja . ')' : '')
+                    (($lapangan && !empty($lapangan->nama_pekerja)) ? ' (' . $lapangan->nama_pekerja . ')' : '')
             ),
             'tipe_getaran' => 'getaran',
             'kecepatan' => isset($hasilWs['Kecepatan']) ? $hasilWs['Kecepatan'] : null,
@@ -729,7 +743,7 @@ class DraftUdaraGetaranPersonalController extends Controller
                 }
 
                 $orderHeader = OrderHeader::where('id', $cekDetail->id_order_header)
-                ->first();
+                    ->first();
 
                 EmailLhpRilisHelpers::run([
                     'cfr'              => $data->no_lhp,
@@ -739,7 +753,6 @@ class DraftUdaraGetaranPersonalController extends Controller
                     'periode'          => $cekDetail->periode,
                     'karyawan'         => $this->karyawan
                 ]);
-
             } else {
                 DB::rollBack();
                 return response()->json([

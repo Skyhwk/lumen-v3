@@ -59,6 +59,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                 '119-Emisi Isokinetik',
             ])
             ->where('parameter', 'like', '%Iso-%');
+        TqcApprovalService::selectForDraftQuery($data1);
         return \App\Services\DraftLhpDatatableFilterService::apply(Datatables::of($data1), 'lhps_emisi_isokinetik')->make(true);
     }
 

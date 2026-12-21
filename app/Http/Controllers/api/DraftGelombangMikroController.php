@@ -1,5 +1,7 @@
 <?php
+
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Helpers\EmailLhpRilisHelpers;
@@ -28,6 +30,7 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Yajra\Datatables\Datatables;
+use App\Services\TqcApprovalService;
 
 class DraftGelombangMikroController extends Controller
 {
@@ -121,6 +124,7 @@ class DraftGelombangMikroController extends Controller
 
             return $item;
         });
+        $data = \App\Services\TqcApprovalService::attachToCollection($data);
         $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_medanlm');
         return Datatables::of($data)->make(true);
     }
@@ -180,6 +184,15 @@ class DraftGelombangMikroController extends Controller
                 ->where('is_active', true)
                 ->first();
 
+            $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+                ->where('is_active', true)
+                ->first();
+
+            $tqcApproval = TqcApprovalService::resolveForDraft(
+                $cekLhp,
+                $orderDetail ? $orderDetail->cfr : $request->cfr,
+                $request->no_sampel
+            );
             $methode_parameter = Parameter::where('is_active', true)
                 ->where('nama_kategori', 'Udara')->select('id', 'method')->limit(10)->get();
 
@@ -529,14 +542,13 @@ class DraftGelombangMikroController extends Controller
                     $parts = explode('-', $regulasi, 2);
 
                     $grouped[] = [
-                        "nama_regulasi"      => $parts[1] ?? '', 
+                        "nama_regulasi"      => $parts[1] ?? '',
                         "id_regulasi"        => $parts[0] ?? '',
                         "detail"             => $convertedDetails,
                         'observasi'          => $observasi[$i] ?? null,
                         'kesimpulan'         => $kesimpulan[$i] ?? null,
                         'informasi_sampling' => $informasiSampling[$i] ?? null,
                     ];
-
                 }
                 $final = [];
 
@@ -582,6 +594,7 @@ class DraftGelombangMikroController extends Controller
                     'detail'     => $final,
                     'success'    => true,
                     'status'     => 200,
+                    'tqc_approval' => $tqcApproval,
                     'keterangan' => [
                         '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
@@ -607,6 +620,7 @@ class DraftGelombangMikroController extends Controller
                 'detail'     => $mappedData,
                 'status'     => 200,
                 'success'    => true,
+                'tqc_approval' => $tqcApproval,
                 'keterangan' => [
                     '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
                     '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
@@ -771,7 +785,6 @@ class DraftGelombangMikroController extends Controller
                     $detail->hasil_uji     = $details['hasil_uji'];
                     $detail->page          = $pageIndex + 1;
                     $detail->save();
-
                 }
             }
 
@@ -795,7 +808,6 @@ class DraftGelombangMikroController extends Controller
                     ->render('downloadLHPFinal');
                 $header->file_lhp = $fileName;
                 $header->save();
-
             }
             DB::commit();
             return response()->json([
@@ -1000,7 +1012,6 @@ class DraftGelombangMikroController extends Controller
                     'periode'         => $cekDetail->periode,
                     'karyawan'        => $this->karyawan,
                 ]);
-
             } else {
                 DB::rollBack();
                 return response()->json([
@@ -1096,5 +1107,4 @@ class DraftGelombangMikroController extends Controller
             ], 401);
         }
     }
-
 }

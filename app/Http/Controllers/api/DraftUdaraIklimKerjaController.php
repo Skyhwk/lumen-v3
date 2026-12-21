@@ -1,6 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Models\HistoryAppReject;
@@ -34,6 +35,7 @@ use App\Jobs\CombineLHPJob;
 use App\Models\LinkLhp;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
+use App\Services\TqcApprovalService;
 
 class DraftUdaraIklimKerjaController extends Controller
 {
@@ -88,6 +90,7 @@ class DraftUdaraIklimKerjaController extends Controller
         }
 
 
+        $data = \App\Services\TqcApprovalService::attachToCollection($data);
         $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_iklim');
         return Datatables::of($data)->make(true);
     }
@@ -431,6 +434,15 @@ class DraftUdaraIklimKerjaController extends Controller
                 ->where('is_active', true)
                 ->first();
 
+            $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+                ->where('is_active', true)
+                ->first();
+
+            $tqcApproval = TqcApprovalService::resolveForDraft(
+                $cekLhp,
+                $orderDetail ? $orderDetail->cfr : $request->cfr,
+                $request->no_sampel
+            );
             $jumlah_custom = count($request->regulasi) - 1;
 
             if ($cekLhp) {
@@ -536,6 +548,7 @@ class DraftUdaraIklimKerjaController extends Controller
                     'data' => $cekLhp,
                     'detail' => $detail,
                     'custom' => $custom,
+                    'tqc_approval' => $tqcApproval,
                     'success' => true,
                     'status' => 200,
                     'message' => 'Data berhasil diambil'
@@ -556,7 +569,7 @@ class DraftUdaraIklimKerjaController extends Controller
                     'ws_udara',
                     'iklim_panas',
                     'iklim_dingin',
-                    'orderDetail' => fn ($query) => $query->where('is_active', true),
+                    'orderDetail' => fn($query) => $query->where('is_active', true),
                 ])
                     ->whereIn('no_sampel', $orders)
                     ->where('is_approve', 1)
@@ -628,6 +641,7 @@ class DraftUdaraIklimKerjaController extends Controller
                     'data' => [],
                     'detail' => $data_all,
                     'custom' => $custom,
+                    'tqc_approval' => $tqcApproval,
                     'status' => 200,
                     'success' => true,
                     'message' => 'Data berhasil diambil'
@@ -727,7 +741,7 @@ class DraftUdaraIklimKerjaController extends Controller
             ], 500);
         }
     }
-    
+
     public function handleApprove(Request $request, $isManual = true)
     {
         try {
@@ -817,7 +831,7 @@ class DraftUdaraIklimKerjaController extends Controller
                 }
 
                 $orderHeader = OrderHeader::where('id', $cekDetail->id_order_header)
-                ->first();
+                    ->first();
 
                 EmailLhpRilisHelpers::run([
                     'cfr'              => $data->no_lhp,
@@ -827,7 +841,6 @@ class DraftUdaraIklimKerjaController extends Controller
                     'periode'          => $cekDetail->periode,
                     'karyawan'         => $this->karyawan
                 ]);
-                
             } else {
                 DB::rollBack();
                 return response()->json([

@@ -1,6 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 
 use App\Helpers\EmailLhpRilisHelpers;
@@ -37,6 +38,7 @@ use App\Models\OrderHeader;
 use App\Models\MdlUdara;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
+use App\Services\TqcApprovalService;
 
 class DraftUlkSinarUvController extends Controller
 {
@@ -65,6 +67,7 @@ class DraftUlkSinarUvController extends Controller
             }
         }
 
+        $data = \App\Services\TqcApprovalService::attachToCollection($data);
         $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_sinaruv');
         return Datatables::of($data)->make(true);
     }
@@ -134,7 +137,6 @@ class DraftUlkSinarUvController extends Controller
                 'message' => !empty($result) ? 'Available data retrieved successfully' : 'Belum ada method',
                 'data' => $result,
             ], 200);
-
         } catch (\Exception $e) {
             return response()->json([
                 'status' => false,
@@ -197,7 +199,7 @@ class DraftUlkSinarUvController extends Controller
                 'no_lhp' => $request->no_lhp ?: null,
                 'no_qt' => $request->no_penawaran ?: null,
                 'status_sampling' => $request->type_sampling ?: null,
-                'tanggal_sampling'=> implode(', ', $request->tanggal_sampling) ?: null,
+                'tanggal_sampling' => implode(', ', $request->tanggal_sampling) ?: null,
                 'tanggal_terima' => $request->tanggal_terima ?: null,
                 'parameter_uji' => json_encode($parameter_uji),
                 'nama_pelanggan' => $request->nama_perusahaan ?: null,
@@ -292,7 +294,7 @@ class DraftUlkSinarUvController extends Controller
                 ->render('downloadLHPFinal');
 
             $header->file_lhp = $fileName;
-            
+
             $header->save();
 
             DB::commit();
@@ -300,7 +302,6 @@ class DraftUlkSinarUvController extends Controller
                 'message' => "Data draft lhps sinar uv no LHP {$request->no_lhp} berhasil disimpan",
                 'status' => true
             ], 201);
-
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
@@ -369,6 +370,16 @@ class DraftUlkSinarUvController extends Controller
             $cek_lhp = LhpsSinarUVHeader::with('lhpsSinaruvDetail', "lhpsSinaruvCustom")->where('no_lhp', $request->cfr)
                 ->where('is_active', true)
                 ->first();
+
+            $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+                ->where('is_active', true)
+                ->first();
+
+            $tqcApproval = TqcApprovalService::resolveForDraft(
+                $cek_lhp,
+                $orderDetail ? $orderDetail->cfr : $request->cfr,
+                $request->no_sampel
+            );
             if ($cek_lhp) {
                 $data_entry = array();
                 $data_custom = array();
@@ -455,7 +466,7 @@ class DraftUlkSinarUvController extends Controller
                     'status' => true,
                     'data' => $data_entry,
                     'next_page' => $data_custom,
-
+                    'tqc_approval' => $tqcApproval,
                 ], 201);
             } else {
                 $order_sampel = OrderDetail::where('cfr', $request->cfr)->where('is_active', 1)->get()->pluck('no_sampel')->toArray();
@@ -492,7 +503,7 @@ class DraftUlkSinarUvController extends Controller
                     $data = $model::with([
                         'ws_udara',
                         'master_parameter',
-                        'order_detail' => fn ($query) => $query->where('is_active', true),
+                        'order_detail' => fn($query) => $query->where('is_active', true),
                     ])
                         ->whereIn('no_sampel', $order_sampel)
                         ->where('is_approved', 1)
@@ -520,7 +531,7 @@ class DraftUlkSinarUvController extends Controller
                     ['no_sampel', 'asc'],
                     ['parameter', 'asc']
                 ])->values()->toArray();
-                
+
                 foreach ($otherRegulations as $id => $regulations) {
                     $otherRegulations[$id] = collect($regulations)->sortBy(function ($item) {
                         return mb_strtolower($item['parameter']);
@@ -533,6 +544,7 @@ class DraftUlkSinarUvController extends Controller
                     'status' => true,
                     'data' => $mainData,
                     'next_page' => $otherRegulations,
+                    'tqc_approval' => $tqcApproval,
                 ], 201);
             }
         } catch (\Throwable $e) {

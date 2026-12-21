@@ -1,6 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\api;
+
 use App\Helpers\DraftLhpRejectHelper;
 use App\Models\HistoryAppReject;
 
@@ -36,6 +37,7 @@ use App\Jobs\CombineLHPJob;
 use App\Models\LinkLhp;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
+use App\Services\TqcApprovalService;
 
 class DraftUlkMedanMagnetController extends Controller
 {
@@ -96,6 +98,7 @@ class DraftUlkMedanMagnetController extends Controller
             $item->regulasi_all = array_values($unique); // hasil array unik, rapi
         }
 
+        $data = \App\Services\TqcApprovalService::attachToCollection($data);
         $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_medanlm');
         return Datatables::of($data)->make(true);
     }
@@ -156,7 +159,6 @@ class DraftUlkMedanMagnetController extends Controller
                 'message' => !empty($result) ? 'Available data retrieved successfully' : 'Belum ada method',
                 'data' => $result,
             ], 200);
-
         } catch (\Exception $e) {
             return response()->json([
                 'status' => false,
@@ -377,6 +379,15 @@ class DraftUlkMedanMagnetController extends Controller
                 ->where('no_lhp', $request->cfr)
                 ->first();
 
+            $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+                ->where('is_active', true)
+                ->first();
+
+            $tqcApproval = TqcApprovalService::resolveForDraft(
+                $cek_lhp,
+                $orderDetail ? $orderDetail->cfr : $request->cfr,
+                $request->no_sampel
+            );
             // ==============================
             // CASE 1: Jika ada cek_lhp
             // ==============================
@@ -528,6 +539,7 @@ class DraftUlkMedanMagnetController extends Controller
                     'status' => true,
                     'data' => $data_entry,
                     'next_page' => $data_custom,
+                    'tqc_approval' => $tqcApproval,
                 ], 201);
             }
 
@@ -567,8 +579,8 @@ class DraftUlkMedanMagnetController extends Controller
                 'status' => true,
                 'data' => $mainData,
                 'next_page' => $otherRegulations,
+                'tqc_approval' => $tqcApproval,
             ], 201);
-
         } catch (\Throwable $e) {
             return response()->json([
                 'status' => false,
@@ -702,7 +714,6 @@ class DraftUlkMedanMagnetController extends Controller
                     $job = new CombineLHPJob($data->no_lhp, $data->file_lhp, $data->no_order, $this->karyawan, $cekDetail->periode);
                     $this->dispatch($job);
                 }
-                
             } else {
                 DB::rollBack();
                 return response()->json([

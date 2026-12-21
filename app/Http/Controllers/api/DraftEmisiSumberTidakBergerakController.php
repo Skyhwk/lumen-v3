@@ -62,6 +62,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
             ->where('kategori_2', '5-Emisi')
             ->whereIn('kategori_3', ['34-Emisi Sumber Tidak Bergerak'])
             ->where('parameter', 'not like', '%Iso-%');
+        TqcApprovalService::selectForDraftQuery($data1);
         // ->groupBy('cfr', 'no_order', 'nama_perusahaan', 'no_quotation', 'kategori_3', 'kategori_2', 'tanggal_sampling', 'tanggal_terima');
 
         // if ($request->kategori == 'ESTB') {
