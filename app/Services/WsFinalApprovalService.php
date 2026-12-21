@@ -6,6 +6,7 @@ use App\Helpers\HelperSatuan;
 use App\Models\Colorimetri;
 use App\Models\DataLapanganAir;
 use App\Models\Gravimetri;
+use App\Models\HasilAnalisaAir;
 use App\Models\MasterBakumutu;
 use App\Models\OrderDetail;
 use App\Models\Parameter;
@@ -2362,6 +2363,12 @@ class WsFinalApprovalService
 
         try {
             $noSampel = is_object($data) ? ($data->no_sampel ?? null) : ($data['no_sampel'] ?? null);
+            $idWs = is_object($data) ? ($data->id_ws ?? null) : ($data['id_ws'] ?? null);
+
+            if (!$noSampel && $idWs) {
+                $hasilRow = HasilAnalisaAir::find($idWs);
+                $noSampel = $hasilRow->no_sampel ?? null;
+            }
 
             $orderDetail = OrderDetail::where('no_sampel', $noSampel)->first();
             if (!$orderDetail) {
@@ -2386,16 +2393,20 @@ class WsFinalApprovalService
             ]);
 
             $parameterLab = is_object($data) ? ($data->parameter ?? null) : ($data['parameter'] ?? null);
-            $templateStp  = is_object($data) ? ($data->template_stp ?? null) : ($data['template_stp'] ?? null);
-            $idSource     = is_object($data) ? ($data->id ?? null) : ($data['id'] ?? null);
+            $templateStp  = is_object($data) ? ($data->id_stp ?? $data->template_stp ?? null) : ($data['id_stp'] ?? $data['template_stp'] ?? null);
+            $idSource     = is_object($data) ? ($data->id_ws ?? $data->id ?? null) : ($data['id_ws'] ?? $data['id'] ?? null);
             $dataType     = is_object($data) ? ($data->data_type ?? $data->type ?? null) : ($data['data_type'] ?? $data['type'] ?? null);
+            $kategoriName = self::categoryName($orderDetail->kategori_2);
+            $isAir = mb_strtolower((string) $kategoriName) === 'air';
 
             if ($parameterLab) {
                 $itemSource = null;
-                $nilaiHasilUjiReq = is_object($data) ? ($data->nilai_uji ?? $data->hasil ?? null) : ($data['nilai_uji'] ?? $data['hasil'] ?? null);
+                $nilaiHasilUjiReq = is_object($data) ? ($data->hasil ?? $data->nilai_uji ?? null) : ($data['hasil'] ?? $data['nilai_uji'] ?? null);
 
                 if ($idSource) {
-                    if ($templateStp == 4) {
+                    if ($isAir || $dataType === 'hasil_analisa_air' || $idWs) {
+                        $itemSource = HasilAnalisaAir::find($idSource);
+                    } elseif ($templateStp == 4) {
                         $itemSource = Titrimetri::where('id', $idSource)->first();
                     } elseif ($templateStp == 3) {
                         $itemSource = Gravimetri::where('id', $idSource)->first();
@@ -2422,10 +2433,22 @@ class WsFinalApprovalService
                     }
                 }
 
-                $lhpsStatus = $itemSource ? (int)($itemSource->lhps ?? 1) : 1;
+                if ($itemSource instanceof HasilAnalisaAir) {
+                    $lhpsStatus = $itemSource->approved_tc_at ? 1 : 0;
+                    if (!$parameterLab && $itemSource->nama_parameter) {
+                        $parameterLab = $itemSource->nama_parameter;
+                    }
+                } else {
+                    $lhpsStatus = $itemSource ? (int) ($itemSource->lhps ?? 1) : 1;
+                }
 
+                // baca apakah sudah di approve atau belum
                 if ($lhpsStatus === 1) {
                     $nilaiHasilUji = $nilaiHasilUjiReq;
+                    if ($nilaiHasilUji === null && $itemSource instanceof HasilAnalisaAir) {
+                        $input = is_array($itemSource->input_analis) ? $itemSource->input_analis : [];
+                        $nilaiHasilUji = $input['faktor_koreksi'] ?? $itemSource->hasil_analisa;
+                    }
                     if ($nilaiHasilUji === null && $itemSource instanceof Model) {
                         $nilaiHasilUji = self::extractResult($itemSource, $orderDetail);
                     }
@@ -2451,8 +2474,11 @@ class WsFinalApprovalService
                     ], [
                         'parameter_regulasi'          => self::limit($parameterRegulasi, 100),
                         'hasil'                       => self::limit((string)$nilaiHasilUji, 50),
+                        'snapshot'                    => self::jsonValue($data),
+                        'approved_by'                 => self::limit($karyawan, 100),
+                        'approved_at'                 => Carbon::now(),
                     ]);
-                } else {
+                } elseif (!$itemSource instanceof HasilAnalisaAir) {
                     WsFinalApprovalDetail::where('ws_final_approval_header_id', $headerId)
                         ->where('no_sampel', $orderDetail->no_sampel)
                         ->where('parameter_lab', self::limit($parameterLab, 70))

@@ -109,6 +109,77 @@ class WsFinalAirParameterService
     }
 
     /**
+     * Satu query untuk semua order SD di halaman index (hindari N+1).
+     *
+     * @param  string[]  $noOrders
+     */
+    public static function headersGroupedByOrder(array $noOrders): Collection
+    {
+        $noOrders = array_values(array_unique(array_filter($noOrders)));
+        if ($noOrders === []) {
+            return collect();
+        }
+
+        return SampelDiantar::with('detail')
+            ->whereIn('no_order', $noOrders)
+            ->get()
+            ->groupBy('no_order');
+    }
+
+    /**
+     * Baris internal_data untuk no_sampel dari header yang sudah di-load.
+     */
+    public static function internalRowFromHeaders(Collection $headers, string $noSampel, ?string $periode = null): ?array
+    {
+        if ($headers->isEmpty()) {
+            return null;
+        }
+
+        $scoped = $headers;
+        if ($periode !== null && $periode !== '') {
+            $scoped = $headers->where('periode_kontrak', $periode)->values();
+        } else {
+            $scoped = $headers->filter(function (SampelDiantar $header) {
+                return $header->periode_kontrak === null || $header->periode_kontrak === '';
+            })->values();
+        }
+
+        $row = self::firstInternalRow($scoped, $noSampel);
+        if ($row !== null) {
+            return $row;
+        }
+
+        return self::firstInternalRow($headers, $noSampel);
+    }
+
+    private static function firstInternalRow(Collection $headers, string $noSampel): ?array
+    {
+        foreach ($headers as $header) {
+            foreach ($header->detail as $detail) {
+                $decoded = self::decodeInternalDataJson($detail->internal_data);
+                if (!$decoded) {
+                    continue;
+                }
+                foreach ($decoded as $row) {
+                    if (!is_array($row)) {
+                        continue;
+                    }
+                    if ((string) ($row['no_sampel'] ?? '') !== $noSampel) {
+                        continue;
+                    }
+                    if (array_key_exists('is_active', $row) && $row['is_active'] === false) {
+                        continue;
+                    }
+
+                    return $row;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Header Sampel Diantar yang memuat baris internal_data untuk no_sampel (untuk payload index WS Final).
      */
     public static function findSampelDiantarHeaderForSample(string $noOrder, string $noSampel, ?string $periode = null): ?SampelDiantar
@@ -182,7 +253,7 @@ class WsFinalAirParameterService
      * @param  string[]  $labParameters  Nama parameter dari baris evaluasi (lab)
      * @return string[]
      */
-    public static function buildParametersDiUji(array $labParameters, OrderDetail $orderDetail, ?array $sdParsed = null): array
+    public static function buildParametersDiUji(array $labParameters, OrderDetail $orderDetail, ?array $sdParsed = null, bool $resolveSd = true): array
     {
         $parametersDiUji = collect($labParameters)
             ->filter(fn ($p) => $p !== null && $p !== '')
@@ -190,7 +261,9 @@ class WsFinalAirParameterService
             ->all();
 
         $isSd = $orderDetail->kategori_1 === 'SD';
-        $sdParsed = $sdParsed ?? self::resolveSdParsedInternalData($orderDetail);
+        if ($resolveSd && $sdParsed === null) {
+            $sdParsed = self::resolveSdParsedInternalData($orderDetail);
+        }
         $lapangan = $orderDetail->dataLapanganAir;
 
         $ph = $isSd ? ($sdParsed['ph'] ?? null) : ($lapangan !== null ? $lapangan->ph : null);
