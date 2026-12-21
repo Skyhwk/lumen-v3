@@ -12,6 +12,7 @@ use App\Models\GenerateLink;
 use App\Models\Invoice;
 use App\Services\GenerateToken;
 use App\Http\Controllers\Controller;
+use App\Services\InvoiceMetaHistoryService;
 use App\Services\RenderInvoice;
 use App\Services\SendEmail;
 use App\Services\GetAtasan;
@@ -166,6 +167,7 @@ class UploadFakturPajakController extends Controller
                 'file_faktur' => $fileName,
                 'faktur_pajak' => $request->no_faktur,
             ]);
+            InvoiceMetaHistoryService::append($inv->no_invoice, InvoiceMetaHistoryService::ACTION_UPLOAD_FAKTUR, $this->karyawan);
 
             $this->generatePDF($inv->no_invoice);
             

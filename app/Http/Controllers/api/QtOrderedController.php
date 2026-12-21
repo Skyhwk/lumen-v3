@@ -21,6 +21,7 @@ use App\Jobs\CopyNonKontrakJob;
 use App\Jobs\CopyKontrakJob;
 use App\Services\Notification;
 use App\Services\GetAtasan;
+use App\Services\InvoiceMetaHistoryService;
 use App\Services\QuotationService;
 use App\Services\DateColumnFilterService;
 use App\Http\Controllers\Controller;
@@ -707,6 +708,7 @@ class QtOrderedController extends Controller
 
                 $baseQuotation = $this->getBaseQuotation($data->no_document);
 
+                InvoiceMetaHistoryService::appendByQuotationLike($baseQuotation, InvoiceMetaHistoryService::ACTION_VOID, $this->karyawan);
                 Invoice::where('no_quotation', 'like', '%' . $baseQuotation . '%')
                     ->update([
                         'deleted_by' => $this->karyawan,

@@ -6,6 +6,7 @@ use App\Models\Withdraw;
 use App\Models\Invoice;
 use App\Models\DailyQsd;
 use App\Services\GenerateToken;
+use App\Services\InvoiceMetaHistoryService;
 use App\Http\Controllers\Controller;
 use App\Models\QuotationKontrakH;
 use App\Models\QuotationNonKontrak;
@@ -392,6 +393,7 @@ class CompareInvoiceController extends Controller
     function updateOutstandingData(Request $request) {
         DB::beginTransaction();
         try {
+            InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_WITHDRAW, $this->karyawan);
             Withdraw::Insert([
                 'no_invoice' => $request->no_invoice,
                 'sisa_tagihan' => floatval(preg_replace('/[Rp., ]/', '', $request->sisa_tagihan)),
@@ -419,6 +421,7 @@ class CompareInvoiceController extends Controller
             $invoices = Invoice::where('no_invoice', $request->no_invoice)->first();
             $invoices->is_whitelist = true;
             $invoices->save();
+            InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_WHITELIST, $this->karyawan);
             
             DB::commit();
 
