@@ -254,6 +254,7 @@ class FdlIklimDinginController extends Controller
                         [
                             'id_po'  => $po->id,
                             'hasil1' => $data_kalkulasi['hasil'],
+                            'hasil_asli' => json_encode($data_kalkulasi['raw_data']),
                         ]
                     );
 

@@ -313,11 +313,18 @@ class GenerateInvoiceController extends Controller
                     $query->whereRaw('LOWER(invoice.nama_perusahaan) LIKE ?', ['%' . strtolower($keyword) . '%']);
                 })
                 ->filterColumn('no_invoice', function ($query, $keyword) {
-                    // Cari di nomor INV atau PRO (satu kolom tampilan).
+                    // Cari nomor yang sedang tampil: PRO hanya jika is_proforma_invoice = 1.
                     $like = '%' . strtolower($keyword) . '%';
                     $query->where(function ($inner) use ($like) {
-                        $inner->whereRaw('LOWER(invoice.no_invoice) LIKE ?', [$like])
-                            ->orWhereRaw('LOWER(invoice.no_proforma_invoice) LIKE ?', [$like]);
+                        $inner->where(function ($final) use ($like) {
+                            $final->where(function ($flag) {
+                                $flag->whereNull('invoice.is_proforma_invoice')
+                                    ->orWhere('invoice.is_proforma_invoice', '!=', 1);
+                            })->whereRaw('LOWER(invoice.no_invoice) LIKE ?', [$like]);
+                        })->orWhere(function ($proforma) use ($like) {
+                            $proforma->where('invoice.is_proforma_invoice', 1)
+                                ->whereRaw('LOWER(invoice.no_proforma_invoice) LIKE ?', [$like]);
+                        });
                     });
                 })
                 ->filterColumn('consultant', function ($query, $keyword) {
@@ -949,6 +956,134 @@ class GenerateInvoiceController extends Controller
         }
     }
 
+    private function parseBiayaLainItems($raw): array
+    {
+        if ($raw === null || $raw === '' || $raw === 'null' || $raw === '[]') {
+            return [];
+        }
+
+        if (is_string($raw)) {
+            $decoded = json_decode($raw, true);
+        } elseif (is_array($raw)) {
+            $decoded = $raw;
+        } elseif (is_object($raw)) {
+            $decoded = json_decode(json_encode($raw), true);
+        } else {
+            return [];
+        }
+
+        if (!is_array($decoded)) {
+            return [];
+        }
+
+        $items = [];
+        foreach ($decoded as $item) {
+            if (is_object($item)) {
+                $item = json_decode(json_encode($item), true);
+            }
+            if (!is_array($item)) {
+                continue;
+            }
+
+            $deskripsi = trim((string) ($item['deskripsi'] ?? ''));
+            if ($deskripsi === '') {
+                continue;
+            }
+
+            $harga = $item['harga'] ?? ($item['total_biaya'] ?? 0);
+            $items[] = [
+                'deskripsi' => $deskripsi,
+                'harga' => (int) preg_replace('/[^0-9]/', '', (string) $harga),
+            ];
+        }
+
+        return $items;
+    }
+
+    private function sumBiayaLainByDeskripsi(array $items): array
+    {
+        $merged = [];
+        foreach ($items as $item) {
+            $key = $item['deskripsi'];
+            if (!isset($merged[$key])) {
+                $merged[$key] = [
+                    'deskripsi' => $item['deskripsi'],
+                    'harga' => 0,
+                    'total_biaya' => 0,
+                ];
+            }
+            $merged[$key]['harga'] += (int) $item['harga'];
+            $merged[$key]['total_biaya'] = $merged[$key]['harga'];
+        }
+
+        return array_values($merged);
+    }
+
+    private function attachKontrakBiayaLain($dataDetail, $noQuotation, $periode)
+    {
+        if (!$dataDetail) {
+            return $dataDetail;
+        }
+
+        $header = QuotationKontrakH::where('no_document', $noQuotation)
+            ->where('is_active', true)
+            ->first(['id', 'total_biaya_lain']);
+
+        if (!$header) {
+            $dataDetail->keterangan_biaya = null;
+            return $dataDetail;
+        }
+
+        $detailQuery = QuotationKontrakD::where('id_request_quotation_kontrak_h', $header->id);
+        if ($periode !== 'all' && $periode !== null && $periode !== '' && $periode !== 'null') {
+            $detailQuery->where('periode_kontrak', $periode);
+        }
+
+        $items = [];
+        $detailTotal = 0;
+        foreach ($detailQuery->get(['biaya_lain', 'total_biaya_lain']) as $row) {
+            $rowItems = $this->parseBiayaLainItems($row->biaya_lain);
+            $items = array_merge($items, $rowItems);
+            $rowTotal = is_numeric($row->total_biaya_lain) ? (int) $row->total_biaya_lain : 0;
+            if ($rowTotal <= 0 && $rowItems) {
+                foreach ($rowItems as $rowItem) {
+                    $rowTotal += (int) $rowItem['harga'];
+                }
+            }
+            $detailTotal += $rowTotal;
+        }
+
+        $merged = $this->sumBiayaLainByDeskripsi($items);
+        $dataDetail->keterangan_biaya = $merged ? json_encode($merged) : null;
+
+        $currentTotal = $dataDetail->biaya_lain ?? null;
+        if (!is_numeric($currentTotal) || (float) $currentTotal <= 0) {
+            $headerTotal = is_numeric($header->total_biaya_lain) ? (int) $header->total_biaya_lain : 0;
+            $dataDetail->biaya_lain = $periode === 'all' && $headerTotal > 0 ? $headerTotal : $detailTotal;
+        }
+
+        return $dataDetail;
+    }
+
+    private function biayaLainItems($values): array
+    {
+        if (isset($values->keterangan_biaya)) {
+            $decoded = json_decode($values->keterangan_biaya);
+            if (is_array($decoded)) {
+                return $decoded;
+            }
+        }
+
+        if (isset($values->biaya_lain) && !is_numeric($values->biaya_lain)) {
+            $decoded = json_decode($values->biaya_lain);
+            if (is_array($decoded)) {
+                return $decoded;
+            }
+        }
+
+        return [];
+    }
+
     public function getCustom(Request $request)
     {
         $dataHead = Invoice::with('orderHeaderQuot')->where('is_active', true)
@@ -1045,6 +1180,7 @@ class GenerateInvoiceController extends Controller
                             ->first();
                     }
 
+                    $dataDetail = $this->attachKontrakBiayaLain($dataDetail, $value->no_quotation, $value->periode);
                     array_push($dataDetails, $dataDetail);
                     array_push($hargaDetails, $hargaDetail);
                 } else {
@@ -1151,7 +1287,7 @@ class GenerateInvoiceController extends Controller
                         }
                     }
 
-                    if ($values->biaya_lain != null && $values->biaya_lain > 0) {
+                    if ($values->biaya_lain != null && is_numeric($values->biaya_lain) && $values->biaya_lain > 0) {
                         if (isset($values->keterangan_biaya_lain)) {
                             if (is_array($values->keterangan_biaya_lain)) {
                                 $tambah = $tambah + count($values->keterangan_biaya_lain);
@@ -1179,15 +1315,17 @@ class GenerateInvoiceController extends Controller
                                 array_push($collectionDetail, $invoiceDetails);
                             }
                         } else {
-                            $biayaLainArray = json_decode($values->keterangan_biaya, true);
+                            $keteranganBiaya = isset($values->keterangan_biaya) ? $values->keterangan_biaya : null;
+                            $biayaLainArray = json_decode($keteranganBiaya, true);
                             if (is_array($biayaLainArray)) {
-                                $tambah = $tambah + count(json_decode($values->keterangan_biaya));
+                                $tambah = $tambah + count($biayaLainArray);
                                 foreach ($biayaLainArray as $biayaLain) {
+                                    $totalBiayaLain = is_array($biayaLain) ? ($biayaLain['harga'] ?? ($biayaLain['total_biaya'] ?? 0)) : $biayaLain;
                                     $invoiceDetails = (object) [
-                                        'keterangan' => $biayaLain['deskripsi'],
+                                        'keterangan' => is_array($biayaLain) ? ($biayaLain['deskripsi'] ?? 'Biaya Lain-Lain') : 'Biaya Lain-Lain',
                                         'titk' => 0,
                                         'harga_satuan' => 0,
-                                        'total_harga' => intval(preg_replace('/[^0-9]/', '', $biayaLain)),
+                                        'total_harga' => intval(preg_replace('/[^0-9]/', '', $totalBiayaLain)),
                                     ];
                                     array_push($collectionDetail, $invoiceDetails);
                                 }
@@ -1215,9 +1353,10 @@ class GenerateInvoiceController extends Controller
                         $tambah = $tambah + 1;
                     }
 
-                    if ($values->biaya_lain != null && $values->biaya_lain > 0) {
-                        if (is_array(json_decode($values->keterangan_biaya))) {
-                            $tambah = $tambah + count(json_decode($values->keterangan_biaya));
+                    if ($values->biaya_lain != null && is_numeric($values->biaya_lain) && $values->biaya_lain > 0) {
+                        $keteranganBiaya = isset($values->keterangan_biaya) ? json_decode($values->keterangan_biaya) : null;
+                        if (is_array($keteranganBiaya)) {
+                            $tambah = $tambah + count($keteranganBiaya);
                         } else {
                             $tambah = $tambah + 1;
                         }
@@ -1264,7 +1403,6 @@ class GenerateInvoiceController extends Controller
                                     'harga_satuan' => intval(preg_replace('/[^0-9]/', '', $dataSampling->harga_satuan)),
                                     'total_harga' => intval(preg_replace('/[^0-9]/', '', $total_harga_qtc)),
                                 ];
-                                array_push($collectionDetail, $invoiceDetails);
                             } else {
                                 if (isset($dataSampling->keterangan_pengujian)) {
                                     $ket_qt = $dataSampling->keterangan_pengujian;
@@ -1353,7 +1491,7 @@ class GenerateInvoiceController extends Controller
                                     array_push($collectionDetail, $invoiceDetails);
                                 }
                             }
-                            if ($values->biaya_lain != null && $values->biaya_lain > 0) {
+                            if ($values->biaya_lain != null && is_numeric($values->biaya_lain) && $values->biaya_lain > 0) {
                                 if (isset($values->keterangan_biaya_lain)) {
                                     $invoiceDetails = (object) [
                                         'keterangan' => $values->keterangan_biaya_lain,
@@ -1363,14 +1501,15 @@ class GenerateInvoiceController extends Controller
                                     ];
                                     array_push($collectionDetail, $invoiceDetails);
                                 } else {
-                                    $biayaLainArray = json_decode($values->keterangan_biaya, true);
+                                    $keteranganBiaya = isset($values->keterangan_biaya) ? $values->keterangan_biaya : null;
+                                    $biayaLainArray = json_decode($keteranganBiaya, true);
                                     if (is_array($biayaLainArray)) {
                                         foreach ($biayaLainArray as $biayaLain) {
                                             $invoiceDetails = (object) [
-                                                'keterangan' => $biayaLain['deskripsi'],
+                                                'keterangan' => $biayaLain['deskripsi'] ?? 'Biaya Lain-Lain',
                                                 'titk' => null,
                                                 'harga_satuan' => null,
-                                                'total_harga' => intval(preg_replace('/[^0-9]/', '', $biayaLain['harga'])),
+                                                'total_harga' => intval(preg_replace('/[^0-9]/', '', $biayaLain['harga'] ?? ($biayaLain['total_biaya'] ?? 0))),
                                             ];
                                             array_push($collectionDetail, $invoiceDetails);
                                         }
@@ -1400,8 +1539,11 @@ class GenerateInvoiceController extends Controller
                             $tambah = $tambah + 1;
                         }
 
-                        if ($values->biaya_lain != null) {
-                            $tambah = $tambah + count(json_decode($values->biaya_lain));
+                        $biayaLainItems = $this->biayaLainItems($values);
+                        if ($biayaLainItems) {
+                            $tambah = $tambah + count($biayaLainItems);
+                        } elseif ($values->biaya_lain != null && is_numeric($values->biaya_lain) && $values->biaya_lain > 0) {
+                            $tambah = $tambah + 1;
                         }
 
                         if (isset($values->biaya_preparasi) && $values->biaya_preparasi != "[]") {
@@ -1522,8 +1664,8 @@ class GenerateInvoiceController extends Controller
                                     }
                                 }
 
-                                if ($values->biaya_lain != null) {
-                                    foreach (json_decode($values->biaya_lain) as $b => $biayaL) {
+                                if ($biayaLainItems) {
+                                    foreach ($biayaLainItems as $biayaL) {
                                         $qtyB = isset($biayaL->qty) ? $biayaL->qty : '';
                                         $hargaSatuanB = isset($biayaL->harga_satuan) ? self::rupiah($biayaL->harga_satuan) : '';
                                         $invoiceDetails = (object) [
@@ -1534,6 +1676,14 @@ class GenerateInvoiceController extends Controller
                                         ];
                                         array_push($collectionDetail, $invoiceDetails);
                                     }
+                                } elseif ($values->biaya_lain != null && is_numeric($values->biaya_lain) && $values->biaya_lain > 0) {
+                                    $invoiceDetails = (object) [
+                                        'keterangan' => 'Biaya Lain-Lain',
+                                        'titk' => null,
+                                        'harga_satuan' => null,
+                                        'total_harga' => intval(preg_replace('/[^0-9]/', '', $values->biaya_lain)),
+                                    ];
+                                    array_push($collectionDetail, $invoiceDetails);
                                 }
 
                                 if (isset($values->biaya_preparasi) && $values->biaya_preparasi != "[]") {

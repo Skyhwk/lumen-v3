@@ -81,7 +81,7 @@ class IoPeralatanTimService
      *
      * @return array{byBatch: array<int, IoPeralatanTim>, byPetugas: array<string, IoPeralatanTim>}
      */
-    public static function indexByTanggal(string $tanggal): array
+    public static function indexByTanggal(string $tanggal, string $field = 'peralatan'): array
     {
         $index = ['byBatch' => [], 'byPetugas' => []];
         if (!Schema::hasTable('io_peralatan_tim')) {
@@ -92,7 +92,7 @@ class IoPeralatanTimService
             ->where('is_active', true)
             ->whereDate('tanggal', $tanggal)
             ->orderBy('id')
-            ->get(['id', 'petugas_key', 'batch_ids', 'peralatan']);
+            ->get(['id', 'petugas_key', 'batch_ids', $field]);
 
         foreach ($rows as $row) {
             if ($row->petugas_key !== null && $row->petugas_key !== '') {
