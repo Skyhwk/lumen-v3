@@ -857,9 +857,10 @@ class DraftUlkController extends Controller
         $otherRegulations = [];
         $methodsUsed      = [];
 
-        $query = $savedSamples === null
-            ? OrderDetail::where('cfr', $request->cfr)
-            : $this->readyDraftSamples($request->cfr)->whereNotIn('no_sampel', $savedSamples);
+        $query = $this->readyDraftSamples($request->cfr);
+        if ($savedSamples !== null) {
+            $query->whereNotIn('no_sampel', $savedSamples);
+        }
 
         $validasi = $query->with([
             'udaraLingkungan',
