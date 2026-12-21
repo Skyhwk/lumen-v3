@@ -48,12 +48,14 @@ use App\Models\DetailLingkunganHidup;
 use App\Models\DetailLingkunganKerja;
 use App\Models\DetailSenyawaVolatile;
 use App\Models\DetailMicrobiologi;
+use App\Models\DataLapanganAir;
 
 // SERVICES
 use App\Services\FunctionValue;
 use App\Services\AnalystRender;
 use App\Services\AnalystFormula;
 use App\Services\AutomatedFormula;
+use App\Services\HasilAnalisaAirService;
 
 // UTILS
 use Illuminate\Http\Request;
@@ -876,7 +878,7 @@ class InputParameterController extends Controller
 		// $analyst = TemplateAnalyst::where('unique_id', $request->unique_id)->first();
 		if($stp->name == 'TITRIMETRI' && ($stp->sample->nama_kategori == 'Air' || $stp->sample->nama_kategori == 'Padatan')) {
 			// dd('masuk titri');
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				$result = self::HelperTitrimetri($request, $stp, $repo_quota);
 				if($result->status == 200){
 					return response()->json([
@@ -897,7 +899,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 401);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				$vts = $request->vts;
 				$vtb = $request->vtb;
 				$kt = $request->kt;
@@ -979,7 +982,7 @@ class InputParameterController extends Controller
 		}else if($stp->name == 'GRAVIMETRI' && ($stp->sample->nama_kategori == 'Air' || $stp->sample->nama_kategori == 'Padatan')) {
 		// }else if(($analyst->nama == 'GRAVIMETRI A' || $analyst->nama == 'GRAVIMETRI B' || $analyst->nama == 'GRAVIMETRI') && ($stp->sample->nama_kategori == 'Air' || $stp->sample->nama_kategori == 'Padatan')) {
 			// dd('masuk');
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				$result = self::HelperGravimetri($request, $stp, $repo_quota);
 				if($result->status == 200){
 					return response()->json([
@@ -998,7 +1001,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 401);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				$parame = $request->parameter;
 				$par = Parameter::where('nama_lab', $parame)->where('id_kategori',$stp->category_id)->where('is_active',true)->first();
 
@@ -1086,7 +1090,7 @@ class InputParameterController extends Controller
 			$stp->sample->nama_kategori == 'Air'
 		) {
 
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$result = self::HelperColorimetri($request, $stp, $repo_quota);
 
@@ -1114,7 +1118,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 403);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$hp = $request->hp;
 					$fp = $request->fp;
@@ -1206,7 +1211,7 @@ class InputParameterController extends Controller
 				], 403);
 			}
 		}else if($stp->name == 'KIMIA PANGAN A' && $stp->sample->nama_kategori == 'Pangan'){
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$result = self::HelperKimiaPangan($request, $stp);
 				} else {
@@ -1222,7 +1227,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 403);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$hp = $request->hp;
 					$fp = $request->fp;
@@ -1314,7 +1320,7 @@ class InputParameterController extends Controller
 			&&
 			$stp->sample->nama_kategori == 'Padatan'
 		) {
-			if (isset($request->jenis_pengujian) && $request->jenis_pengujian == 'sample') {
+			if (isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)) {
 				if (isset($request->no_sample) && $request->no_sample != null) {
 					$result = self::HelperColorimetriPadatan($request, $stp);
                     return response()->json([
@@ -1334,7 +1340,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 403);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$hp = $request->hp;
 					$fp = $request->fp;
@@ -1532,7 +1539,7 @@ class InputParameterController extends Controller
 					}
 			}
 		}else if($stp->name == 'DIRECT READING' && $stp->sample->nama_kategori == 'Udara'){
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$po = OrderDetail::where('no_sampel', $request->no_sample)
 						->where('is_active', true)
@@ -1566,7 +1573,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 401);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$po = OrderDetail::where('no_sampel', $request->no_sample)
 						->where('is_active', true)
@@ -1642,8 +1650,8 @@ class InputParameterController extends Controller
 			}
 		}else if($stp->name == 'MIKROBIOLOGI' && $stp->sample->nama_kategori == 'Udara'){
 			if (isset($request->jenis_pengujian)) {
-				// Jenis Pengujian: sample
-				if ($request->jenis_pengujian == 'sample') {
+				// Jenis Pengujian: sample & retest (retest lewat flow yang sama)
+				if (in_array($request->jenis_pengujian, ['sample', 'retest'], true)) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1666,8 +1674,8 @@ class InputParameterController extends Controller
 					], 401);
 				}
 
-				// Jenis Pengujian: retest
-				elseif ($request->jenis_pengujian == 'retest') {
+				// legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir)
+				elseif ($request->jenis_pengujian == 'retest' && false) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1788,8 +1796,8 @@ class InputParameterController extends Controller
 			}
 		}else if($stp->name == 'SWAB TEST' && ($stp->sample->nama_kategori == 'Swab Test')){
 			if (isset($request->jenis_pengujian)) {
-				// Jenis Pengujian: sample
-				if ($request->jenis_pengujian == 'sample') {
+				// Jenis Pengujian: sample & retest (retest lewat flow yang sama)
+				if (in_array($request->jenis_pengujian, ['sample', 'retest'], true)) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1814,8 +1822,8 @@ class InputParameterController extends Controller
 					], 401);
 				}
 
-				// Jenis Pengujian: retest
-				elseif ($request->jenis_pengujian == 'retest') {
+				// legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir)
+				elseif ($request->jenis_pengujian == 'retest' && false) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1917,8 +1925,8 @@ class InputParameterController extends Controller
 			}
 		} else if(in_array($stp->name, ['Other','OTHER']) && in_array($stp->sample->nama_kategori,['Air','Udara','Emisi','Padatan'])){
 			if (isset($request->jenis_pengujian)) {
-				// Jenis Pengujian: sample
-				if ($request->jenis_pengujian == 'sample') {
+				// Jenis Pengujian: sample & retest (retest lewat flow yang sama)
+				if (in_array($request->jenis_pengujian, ['sample', 'retest'], true)) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1934,7 +1942,8 @@ class InputParameterController extends Controller
 							], $result->status);
 						}
 					}
-				} else if ($request->jenis_pengujian == 'retest') {
+				/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+				} else if ($request->jenis_pengujian == 'retest' && false) {
 
 				} else {
 					return response()->json([
@@ -2249,13 +2258,15 @@ class InputParameterController extends Controller
 			// Simpan hasil kalkulasi
 			$data_kalkulasi['id_titrimetri'] = $data->id;
 			$data_kalkulasi['no_sampel'] = $request->no_sample;
-			WsValueAir::create($data_kalkulasi);
+			$wsAir = WsValueAir::create($data_kalkulasi);
+			HasilAnalisaAirService::syncFromWsValueAir($wsAir, $request);
 
             $parameterList = json_decode($check->parameter);
             $filteredParameter = array_map(function ($parameter) {
                 return explode(';', $parameter)[1];
             }, $parameterList);
 
+            // Total Coliform otomatis — logika sama di HelperColorimetri / HelperGravimetri (dokumentasi lengkap di HelperColorimetri).
             $total_coliform = [
                 "BOD","BOD (B-23-NA)","BOD (B-23)",
                 "TSS", "TSS (APHA-D-23-NA)", "TSS (APHA-D-23)", "TSS (IKM-SP-NA)", "TSS (IKM-SP)",
@@ -2285,7 +2296,9 @@ class InputParameterController extends Controller
             }elseif(in_array('Total Coliform (NA)', $filteredParameter)){
                 $parameter_t_coli = 'Total Coliform (NA)';
             }
-            if(!is_null($method_t_coli) && (isset($quota_count[2]) && !in_array($request->no_sample, $quota_count[2][$parameter_t_coli]))){
+            // Kuota harian per parameter coliform (STP id 2); ?? [] hindari undefined key jika nama parameter belum ada di cache.
+            $quotaSamplesTotalColiform = ($quota_count[2] ?? [])[$parameter_t_coli] ?? [];
+            if (!is_null($method_t_coli) && !in_array($request->no_sample, $quotaSamplesTotalColiform)) {
                 if(in_array($request->parameter, $total_coliform) && (in_array('Total Coliform', $filteredParameter) || in_array('Total Coliform (MPN)', $filteredParameter) || in_array('Total Coliform (NA)', $filteredParameter))){
                     $hitung_otomatis = AutomatedFormula::where('parameter', $parameter_t_coli)
                         ->where('required_parameter', $total_coliform)
@@ -2392,7 +2405,8 @@ class InputParameterController extends Controller
 
 				$data_kalkulasi['id_gravimetri'] = $data->id;
 				$data_kalkulasi['no_sampel'] = $request->no_sample;
-				WsValueAir::create($data_kalkulasi);
+				$wsAir = WsValueAir::create($data_kalkulasi);
+				HasilAnalisaAirService::syncFromWsValueAir($wsAir, $request);
 				// if($request->parameter == "TDS"){
 				// 	// $data->metode				= "baru";
 				// 	$data->bk_1 				= $request->bk_1_baru;
@@ -2456,7 +2470,9 @@ class InputParameterController extends Controller
                 }elseif(in_array('Total Coliform (NA)', $filteredParameter)){
                     $parameter_t_coli = 'Total Coliform (NA)';
                 }
-                if(!is_null($method_t_coli) && (isset($quota_count[2]) && !in_array($request->no_sample, $quota_count[2][$parameter_t_coli]))){
+                // Kuota harian per parameter coliform (STP id 2); ?? [] hindari undefined key jika nama parameter belum ada di cache.
+                $quotaSamplesTotalColiform = ($quota_count[2] ?? [])[$parameter_t_coli] ?? [];
+                if (!is_null($method_t_coli) && !in_array($request->no_sample, $quotaSamplesTotalColiform)) {
                     if(in_array($request->parameter, $total_coliform) && (in_array('Total Coliform', $filteredParameter) || in_array('Total Coliform (MPN)', $filteredParameter) || in_array('Total Coliform (NA)', $filteredParameter))){
                         $hitung_otomatis = AutomatedFormula::where('parameter', $parameter_t_coli)
                             ->where('required_parameter', $total_coliform)
@@ -2500,6 +2516,8 @@ class InputParameterController extends Controller
 				->where('is_total',false)
 				->first();
 
+			
+
 			if(isset($cek->id)){
 				return (object)[
 					'message'=> 'No Sample Sudah ada.!!',
@@ -2509,6 +2527,7 @@ class InputParameterController extends Controller
 				$parame = $request->parameter;
 				$data_parameter = Parameter::where('nama_lab', $parame)->where('id_kategori',$stp->category_id)->where('is_active',true)->first();
 				$check = OrderDetail::where('no_sampel',$request->no_sample)->where('is_active',true)->first();
+				$air = DataLapanganAir::where('no_sampel', $request->no_sample)->first();
 
 				if(!isset($check->id)){
 					return (object)[
@@ -2536,6 +2555,8 @@ class InputParameterController extends Controller
 
 				$data_parsing = $request->all();
 				$data_parsing = (object)$data_parsing;
+				$data_parsing->suhu_air = $air->suhu_air ?? null;
+				$data_parsing->ph = $air->ph ?? null;
 				if(isset($data_parsing->nilai_terkecil)) {
 					$hp = empty($data_parsing->nilai_terkecil) ? 'Tidak_Berbau' : $data_parsing->nilai_terkecil;
 					$data_parsing->hp = $hp;
@@ -2584,7 +2605,8 @@ class InputParameterController extends Controller
 				$data_kalkulasi['id_colorimetri'] = $data->id;
 				$data_kalkulasi['no_sampel'] = $request->no_sample;
 				if(isset($data_kalkulasi['hasil_mpn'])) unset($data_kalkulasi['hasil_mpn']);
-				WsValueAir::create($data_kalkulasi);
+				$wsAir = WsValueAir::create($data_kalkulasi);
+				HasilAnalisaAirService::syncFromWsValueAir($wsAir, $request);
 
 				$parameterList = json_decode($check->parameter);
 				$filteredParameter = array_map(function ($parameter) {
@@ -2632,6 +2654,25 @@ class InputParameterController extends Controller
 				// 		->calculate();
 				// }
 
+				/**
+				 * Kalkulasi Total Coliform otomatis (App\AutomatedFormula\Total_Coliform_LD | Total_Coliform_LI).
+				 *
+				 * Sumber kuota: $quota_count dari Repository filtered_quota_sampel (key tanggal di addValueParamApi).
+				 * Index STP hardcoded 2 = template colorimetri (sama field template_stp saat SYSTEM menyimpan hasil).
+				 *
+				 * Syarat memanggil calculate():
+				 * - kategori_3 = 2-Air Limbah Domestik → LD, 3-Air Limbah Industri → LI;
+				 * - no_sampel belum ada di daftar kuota untuk $parameter_t_coli (Total Coliform / MPN / NA);
+				 * - parameter yang baru di-input ada di $total_coliform (turunan BOD, TSS, NH3);
+				 * - order memuat salah satu parameter Total Coliform.
+				 *
+				 * $quotaSamplesTotalColiform pakai ($quota_count[2] ?? [])[$parameter_t_coli] ?? [] supaya key STP
+				 * atau nama parameter yang belum tercatat di cache tidak memicu "Undefined array key" (PHP 8).
+				 * Array kosong = sample dianggap belum masuk kuota → boleh trigger hitung.
+				 *
+				 * Nilai balik calculate() bisa null: Total Coliform sudah ada di colorimetri, atau belum ada
+				 * tiga hasil pemicu (satu BOD + satu TSS + satu NH3) di DB untuk no_sampel yang sama.
+				 */
 				$total_coliform = [
                     "BOD","BOD (B-23-NA)","BOD (B-23)",
                     "TSS", "TSS (APHA-D-23-NA)", "TSS (APHA-D-23)", "TSS (IKM-SP-NA)", "TSS (IKM-SP)",
@@ -2661,7 +2702,9 @@ class InputParameterController extends Controller
                 }elseif(in_array('Total Coliform (NA)', $filteredParameter)){
                     $parameter_t_coli = 'Total Coliform (NA)';
                 }
-                if(!is_null($method_t_coli) && (isset($quota_count[2]) && !in_array($request->no_sample, $quota_count[2][$parameter_t_coli]))){
+
+                $quotaSamplesTotalColiform = ($quota_count[2] ?? [])[$parameter_t_coli] ?? [];
+                if (!is_null($method_t_coli) && !in_array($request->no_sample, $quotaSamplesTotalColiform)) {
                     if(in_array($request->parameter, $total_coliform) && (in_array('Total Coliform', $filteredParameter) || in_array('Total Coliform (MPN)', $filteredParameter) || in_array('Total Coliform (NA)', $filteredParameter))){
                         $hitung_otomatis = AutomatedFormula::where('parameter', $parameter_t_coli)
                             ->where('required_parameter', $total_coliform)
@@ -2697,12 +2740,12 @@ class InputParameterController extends Controller
 					'status' => 200
 				];
 			}
-		}catch (\Exception $th) {
+		}catch (\Exception $e) {
 			DB::rollBack();
 			return (object) [
-				'message' => 'Gagal input parameter: '.$th->getMessage(),
-				'file' => $th->getFile(),
-				'line' => $th->getLine(),
+				'message' => 'Gagal input parameter: '.$e->getMessage(),
+				'file' => $e->getFile(),
+				'line' => $e->getLine(),
 				'status' => 401
 			];
 		}

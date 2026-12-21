@@ -53,21 +53,109 @@ class WsFinalUdaraHigieneSanitasiController extends Controller
 
 	public function index(Request $request)
 	{
-		$data = OrderDetail::where('is_active', $request->is_active)
+		$data = \App\Services\WsFinalApprovalService::appendProgressAndFilter(
+			$this->collectHigieneSanitasiRows($request),
+			$request
+		);
+
+		return Datatables::of($data)->make(true);
+	}
+
+	public function tabCounts(Request $request)
+	{
+		try {
+			$data = \App\Services\WsFinalApprovalService::appendProgressAndFilter(
+				$this->collectHigieneSanitasiRows($request),
+				$request
+			);
+			$data = $this->filterByColumnSearch($data, $request);
+			$tested = 0;
+			$notTested = 0;
+			foreach ($data as $item) {
+				if ($this->isProgressComplete($item->progress ?? '')) {
+					$tested++;
+				} else {
+					$notTested++;
+				}
+			}
+
+			return response()->json([
+				'success' => true,
+				'data' => [
+					'tested' => $tested,
+					'not_tested' => $notTested,
+				],
+			], 200);
+		} catch (\Exception $e) {
+			return response()->json([
+				'success' => false,
+				'message' => $e->getMessage(),
+				'data' => [],
+			], 500);
+		}
+	}
+
+	private function collectHigieneSanitasiRows(Request $request)
+	{
+		return OrderDetail::where('is_active', $request->is_active)
 			->where('kategori_2', '4-Udara')
 			->where('kategori_3', '109-Higiene Sanitasi')
 			->where('status', 0)
 			->whereNotNull('tanggal_terima')
 			->whereJsonDoesntContain('parameter', ["318;Psikologi"])
-            ->when($request->filled('year'), function ($q) use ($request) {
+			->when($request->filled('year'), function ($q) use ($request) {
 				return $q->whereYear('tanggal_sampling', $request->year);
 			})
+			->orderBy('tanggal_sampling')
+			->get();
+	}
 
-			->orderBy('tanggal_sampling');
+	private function isProgressComplete($progress)
+	{
+		$parts = array_map('trim', explode('/', (string) $progress, 2));
+		if (count($parts) !== 2) {
+			return false;
+		}
 
-		$data = $data->get();
-		$data = \App\Services\WsFinalApprovalService::appendProgressAndFilter($data, $request);
-		return Datatables::of($data)->make(true);
+		$tested = (int) $parts[0];
+		$total = (int) $parts[1];
+
+		return $total > 0 && $tested === $total;
+	}
+
+	private function filterByColumnSearch($data, Request $request)
+	{
+		$columns = $request->input('columns', []);
+		if (!is_array($columns)) {
+			return $data;
+		}
+
+		foreach ($columns as $column) {
+			$keyword = $column['search']['value'] ?? '';
+			if (!is_string($keyword) || $keyword === '') {
+				continue;
+			}
+			$searchable = $column['searchable'] ?? true;
+			if ($searchable === false || $searchable === 'false' || $searchable === '0' || $searchable === 0) {
+				continue;
+			}
+			$name = $column['data'] ?? '';
+			if (!is_string($name) || $name === '') {
+				continue;
+			}
+
+			$needle = mb_strtolower($keyword);
+			$data = $data->filter(function ($row) use ($name, $needle) {
+				$value = data_get($row, $name);
+				if ($value === null || is_array($value)) {
+					return false;
+				}
+
+				return mb_strpos(mb_strtolower((string) $value), $needle) !== false;
+			})->values();
+		}
+
+		return $data;
 	}
 
 	public function convertHourToMinute($hour)

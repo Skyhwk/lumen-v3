@@ -178,6 +178,8 @@ class KalkulasiPayrollController extends Controller
                 . ' AND rekap_masuk_kerja.bulan = ? THEN rekap_masuk_kerja.tanggal END as training_attendance_dates',
                 ['Training', $periodePayroll]
             )
+            ->addSelect('master_karyawan.tgl_mulai_kerja as training_join_date', 'master_karyawan.grade as training_grade')
+            ->groupBy('master_karyawan.tgl_mulai_kerja', 'master_karyawan.grade')
             ->leftJoin('rekap_masuk_kerja', function ($join) use ($periodePayroll) {
                 PayrollRecordSyncService::applyJoinRekapMasukKerjaPayrollPreview($join, $periodePayroll);
             })
@@ -288,6 +290,11 @@ class KalkulasiPayrollController extends Controller
             $trainingKaryawanIds = [];
             $trainingWithAttendanceIds = [];
             foreach ($response->data ?? [] as $row) {
+                $row->training_attendance_exempt = PayrollTrainingSpecialLeaveService::applyTenureExemptionToPreviewRow($row, $periodePayroll);
+                unset($row->training_join_date, $row->training_grade);
+                if ($row->training_attendance_exempt) {
+                    continue;
+                }
                 if (($row->status_karyawan ?? '') === 'Training' && empty($row->payroll_id)) {
                     $kid = (int) ($row->karyawan_id ?? $row->id_karyawan ?? 0);
                     $trainingKaryawanIds[] = $kid;
@@ -304,16 +311,27 @@ class KalkulasiPayrollController extends Controller
                 $trainingWithAttendanceIds,
                 $periodePayroll
             );
+            $annualLeaveDatesMap = PayrollTrainingSpecialLeaveService::mapApprovedAnnualLeaveDates(
+                $trainingWithAttendanceIds,
+                $periodePayroll
+            );
             foreach ($response->data ?? [] as $row) {
                 $kid = (int) ($row->karyawan_id ?? $row->id_karyawan ?? 0);
                 $eventDates = $eventLeaveDatesMap[$kid] ?? [];
-                $presentDates = $eventDates !== [] ? json_decode($row->training_attendance_dates ?? '', true) : null;
+                $annualLeaveDates = $annualLeaveDatesMap[$kid] ?? [];
+                $presentDates = $eventDates !== [] || $annualLeaveDates !== []
+                    ? json_decode($row->training_attendance_dates ?? '', true)
+                    : null;
                 unset($row->training_attendance_dates);
+                if ($row->training_attendance_exempt) {
+                    continue;
+                }
                 PayrollTrainingSpecialLeaveService::applyToPreviewRow(
                     $row,
                     $specialLeaveDaysMap[$kid] ?? 0,
                     $eventDates,
-                    is_array($presentDates) ? $presentDates : null
+                    is_array($presentDates) ? $presentDates : null,
+                    $annualLeaveDates
                 );
             }
 
@@ -334,6 +352,7 @@ class KalkulasiPayrollController extends Controller
             ];
             $totals = array_fill_keys(array_keys($totalFieldMap), 0);
             foreach ($response->data ?? [] as $row) {
+                unset($row->training_attendance_exempt);
                 foreach ($totalFieldMap as $outKey => $rowKey) {
                     $totals[$outKey] += (float) ($row->{$rowKey} ?? 0);
                 }

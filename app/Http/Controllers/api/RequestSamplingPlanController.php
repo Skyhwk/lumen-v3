@@ -26,6 +26,8 @@ use Carbon\Carbon;
 
 class RequestSamplingPlanController extends Controller
 {
+    use \App\Http\Controllers\Concerns\EnqueuesPersistJadwal;
+
     private array $targetPenjadwalanCache = [];
 
     public function index(Request $request)
@@ -344,56 +346,56 @@ class RequestSamplingPlanController extends Controller
 
     public function addJadwal(Request $request)
     {
-
-        $ObjectData = (object) [
-            "no_quotation" => $request->no_quotation,
-            "no_document" => $request->no_document,
-            "quotation_id" => $request->quotation_id,
-            "id_sampling" => $request->id_sampling,
-            "nama_perusahaan" => $request->nama_perusahaan,
-            "alamat" => $request->alamat,
-            "tanggal" => $request->tanggal,
-            "id_cabang" => $request->id_cabang,
-            "kategori" => $request->kategori,
-            "jam_mulai" => $request->jam_mulai,
-            "jam_selesai" => $request->jam_selesai,
-            "note" => $request->note,
-            "warna" => $request->warna,
-            "sampler" => $request->sampler,
-            "durasi" => $request->durasi,
-            "status" => $request->status,
-            "kendaraan" => JadwalServices::normalizeKendaraan($request->kendaraan),
-            "tebeng_dengan" => JadwalServices::normalizeTebengDengan($request->tebeng_dengan),
-            "periode" => $request->periode_kontrak != "" ? $request->periode_kontrak : null,
-            "karyawan" => $this->karyawan,
-            'driver' => $request->driver ?? null,
-            "isokinetic" => (int)$request->isokinetic,
-            "pendampingan_k3" => (int)$request->pendampingan_k3,
-            "durasi_personal" => $request->durasi_personal,
-            "tujuan_sampling" => $request->tujuan_sampling,
-            "estimasi_perjalanan" => $request->estimasi_perjalanan,
-            "waktu_berangkat_estimasi" => $request->waktu_berangkat_estimasi,
-            "keterangan_akomodasi" => $request->keterangan_akomodasi,
-            "rute_perjalanan" => $request->rute_perjalanan,
-            "keterangan_operasional" => $request->keterangan_operasional,
-            "peralatan_sampling" => $request->peralatan_sampling,
-        ];
-        
-        $addJadwal = JadwalServices::on('addJadwal', $ObjectData)->addJadwalSP();
-
-        if ($addJadwal) {
-            // Tracking is reconciled atomically inside JadwalServices.
-
-            $type = explode("/", $request->no_quotation)[1];
-            if ($type == 'QTC') {
-                $job = new RenderSamplingPlan($request->quotation_id, 'kontrak');
-            } else if ($type == 'QT') {
-                $job = new RenderSamplingPlan($request->quotation_id, 'non_kontrak');
+        try {
+            if (empty($request->id_sampling) || empty($request->no_quotation) || empty($request->tanggal) || empty($request->sampler) || empty($request->kategori)) {
+                return response()->json(['message' => 'Data jadwal tidak lengkap.', 'status' => 'error'], 422);
             }
 
-            $this->dispatch($job);
+            $ObjectData = (object) [
+                "no_quotation" => $request->no_quotation,
+                "no_document" => $request->no_document,
+                "quotation_id" => $request->quotation_id,
+                "id_sampling" => $request->id_sampling,
+                "nama_perusahaan" => $request->nama_perusahaan,
+                "alamat" => $request->alamat,
+                "tanggal" => $request->tanggal,
+                "id_cabang" => $request->id_cabang,
+                "kategori" => $request->kategori,
+                "jam_mulai" => $request->jam_mulai,
+                "jam_selesai" => $request->jam_selesai,
+                "note" => $request->note,
+                "warna" => $request->warna,
+                "sampler" => $request->sampler,
+                "durasi" => $request->durasi,
+                "status" => $request->status,
+                "kendaraan" => JadwalServices::normalizeKendaraan($request->kendaraan),
+                "tebeng_dengan" => JadwalServices::normalizeTebengDengan($request->tebeng_dengan),
+                "periode" => $request->periode_kontrak != "" ? $request->periode_kontrak : null,
+                "karyawan" => $this->karyawan,
+                'driver' => $request->driver ?? null,
+                "isokinetic" => (int)$request->isokinetic,
+                "pendampingan_k3" => (int)$request->pendampingan_k3,
+                "durasi_personal" => $request->durasi_personal,
+                "tujuan_sampling" => $request->tujuan_sampling,
+                "estimasi_perjalanan" => $request->estimasi_perjalanan,
+                "waktu_berangkat_estimasi" => $request->waktu_berangkat_estimasi,
+                "keterangan_akomodasi" => $request->keterangan_akomodasi,
+                "rute_perjalanan" => $request->rute_perjalanan,
+                "keterangan_operasional" => $request->keterangan_operasional,
+                "peralatan_sampling" => $request->peralatan_sampling,
+            ];
 
-            return response()->json(['message' => 'Berhasil menambah jadwal sampling.', 'status' => 'success'], 200);
+            return $this->enqueuePersistJadwal(
+                \App\Services\PersistJadwalOrchestrator::ACTION_ADD,
+                $ObjectData,
+                $request->no_quotation
+            );
+        } catch (\Throwable $e) {
+            Log::channel('sampling')->error('=== addJadwal enqueue ===', [
+                'message' => $e->getMessage(),
+                'line' => $e->getLine(),
+            ]);
+            return response()->json(['message' => $e->getMessage(), 'status' => 'error'], 400);
         }
     }
 

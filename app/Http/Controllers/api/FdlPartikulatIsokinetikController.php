@@ -781,7 +781,7 @@ class FdlPartikulatIsokinetikController extends Controller
                     $nCO2 = sprintf("%.7f", ($avgCO2 * 10000 * 44 * 1000) / 21500);
                     
                     $combustion = ($nCO2 + $avgCO) == 0 
-                                ? 0 
+                                ? '-' 
                                 : sprintf("%.7f", ($nCO2 / ($nCO2 + $avgCO)) * 100);
 
                     // Asumsi mdMole sama dengan $md (kalau memang kamu ada variabel mdMole sebelumnya, bisa ganti)
@@ -945,7 +945,7 @@ class FdlPartikulatIsokinetikController extends Controller
                     $persenCO2 = $method3->CO2;
                     // $combustion = number_format(($persenCO2 / ($persenCO + $persenCO2)) * 100, 4, '.', '');
                     $combustion = ($persenCO + $persenCO2) == 0
-                        ? "0.0000"
+                        ? "-"
                         : number_format(($persenCO2 / ($persenCO + $persenCO2)) * 100, 4, '.', '');
 
                     $parameterOrder = is_string($order->parameter)

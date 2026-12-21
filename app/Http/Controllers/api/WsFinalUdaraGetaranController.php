@@ -44,6 +44,7 @@ class WsFinalUdaraGetaranController extends Controller
 
 	public function index(Request $request)
 	{
+		$columns = $request->input('columns', []);
 		$data = OrderDetail::select(
 			DB::raw("MAX(id) as max_id"),
 			DB::raw("GROUP_CONCAT(DISTINCT tanggal_sampling SEPARATOR ', ') as tanggal_sampling"),
@@ -60,15 +61,118 @@ class WsFinalUdaraGetaranController extends Controller
 			->whereIn('kategori_3', ["13-Getaran", "14-Getaran (Bangunan)", "15-Getaran (Kejut Bangunan)", "16-Getaran (Kenyamanan & Kesehatan)", "18-Getaran (Lingkungan)", "19-Getaran (Mesin)"])
 			->whereNotNull('tanggal_terima')
 			->when($request->filled('year'), function ($q) use ($request) {
-				return $q->whereYear('tanggal_sampling', $request->year);
+				return $q->whereYear('tanggal_sampling', (int) $request->year);
 			})
 			->groupBy('cfr', 'kategori_2', 'kategori_3', 'nama_perusahaan', 'no_order')
-			->orderBy('tanggal_sampling');
+			->orderBy('tanggal_sampling')
+			->get();
 
-		$data = $data->get();
-		$data = \App\Services\WsFinalApprovalService::appendProgressAndFilter($data, $request);
+		$progressRequest = Request::create('/', 'POST', $request->except('uji_status'));
+		$rows = \App\Services\WsFinalApprovalService::appendProgressAndFilter($data, $progressRequest);
+		$rows = $this->attachCompletion($rows);
+		$rows = $this->applyColumnSearch($rows, is_array($columns) ? $columns : []);
 
-		return Datatables::of($data)->make(true);
+		$tabCounts = [
+			'lengkap' => $rows->filter(function ($row) {
+				return (bool) $row->is_complete;
+			})->count(),
+			'belum_lengkap' => $rows->filter(function ($row) {
+				return !(bool) $row->is_complete;
+			})->count(),
+		];
+
+		$status = $request->input('uji_status');
+		if ($status === 'lengkap' || $status === 'belum_lengkap') {
+			$expectComplete = $status === 'lengkap';
+			$rows = $rows->filter(function ($row) use ($expectComplete) {
+				return (bool) $row->is_complete === $expectComplete;
+			})->values();
+		}
+
+		$rows->each(function ($row) {
+			if (is_object($row) && method_exists($row, 'offsetUnset')) {
+				$row->offsetUnset('is_complete');
+			}
+		});
+
+		$this->clearDataTableSearch($request);
+
+		return Datatables::of($rows)->with(['tab_counts' => $tabCounts])->make(true);
+	}
+
+	private function attachCompletion($rows)
+	{
+		return collect($rows)->each(function ($row) {
+			$tested = 0;
+			$total = 0;
+			if (preg_match('/(\d+)\s*\/\s*(\d+)/', (string) data_get($row, 'progress'), $match)) {
+				$tested = (int) $match[1];
+				$total = (int) $match[2];
+			}
+			$row->is_complete = $total > 0 && $tested === $total;
+		})->values();
+		
+	}
+
+	private function applyColumnSearch($rows, array $columns)
+	{
+		$fields = [
+			2 => 'tanggal_sampling',
+			3 => 'tanggal_terima',
+			4 => 'no_order',
+			5 => 'nama_perusahaan',
+			6 => 'cfr',
+			7 => 'kategori_2',
+			8 => 'kategori_3',
+			9 => 'progress',
+		];
+
+		foreach ($fields as $index => $field) {
+			$searchable = data_get($columns, $index . '.searchable', true);
+			if ($searchable === false || $searchable === 'false' || $searchable === 0 || $searchable === '0') {
+				continue;
+			}
+
+			$keyword = trim((string) data_get($columns, $index . '.search.value', ''));
+			if ($keyword === '') {
+				continue;
+			}
+
+			$needle = mb_strtolower($keyword);
+			$rows = $rows->filter(function ($row) use ($field, $needle) {
+				$value = data_get($row, $field);
+				if (is_array($value)) {
+					$value = implode(', ', $value);
+				}
+
+				return mb_strpos(mb_strtolower((string) $value), $needle) !== false;
+			})->values();
+		}
+
+		return $rows;
+	}
+
+	private function clearDataTableSearch(Request $request): void
+	{
+		$columns = $request->input('columns', []);
+		if (is_array($columns)) {
+			foreach ($columns as $index => $column) {
+				if (isset($columns[$index]['search']) && is_array($columns[$index]['search'])) {
+					$columns[$index]['search']['value'] = '';
+				}
+			}
+		}
+
+		$search = $request->input('search', []);
+		if (!is_array($search)) {
+			$search = [];
+		}
+		$search['value'] = '';
+
+		$request->merge([
+			'columns' => $columns,
+			'search' => $search,
+		]);
 	}
 
 	public function convertHourToMinute($hour)

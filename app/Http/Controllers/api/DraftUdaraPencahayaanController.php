@@ -544,7 +544,12 @@ class DraftUdaraPencahayaanController extends Controller
             $mainData = [];
             $otherRegulations = [];
 
-            $data = PencahayaanHeader::with('ws_udara', 'lapangan_cahaya', 'master_parameter')
+            $data = PencahayaanHeader::with([
+                'ws_udara',
+                'lapangan_cahaya',
+                'master_parameter',
+                'orderDetail' => fn ($query) => $query->where('is_active', true),
+            ])
                 ->whereIn('no_sampel', $noSampel)
                 ->where('is_approved', 1)
                 ->where('is_active', true)
@@ -598,7 +603,14 @@ class DraftUdaraPencahayaanController extends Controller
         if (in_array($val->parameter, ["Pencahayaan"])) {
             $cahaya = isset($val->lapangan_cahaya) ? $val->lapangan_cahaya : null;
             $wsUdara = isset($val->ws_udara) ? $val->ws_udara : null;
-            $tanggal_sampling = OrderDetail::where('no_sampel', $val->no_sampel)->where('is_active', 1)->first()->tanggal_sampling;
+            $keteranganOrder = '';
+            if ($val->relationLoaded('orderDetail')) {
+                $orderDetail = $val->orderDetail;
+                $keteranganOrder = trim((string) ($orderDetail->keterangan_1 ?? ''));
+                $tanggal_sampling = $orderDetail->tanggal_sampling ?? null;
+            } else {
+                $tanggal_sampling = OrderDetail::where('no_sampel', $val->no_sampel)->where('is_active', 1)->first()->tanggal_sampling;
+            }
 
             return array_merge($entry, [
                 'hasil_uji' => ($wsUdara && $wsUdara->hasil1)
@@ -610,7 +622,9 @@ class DraftUdaraPencahayaanController extends Controller
                 'no_sampel' => $cahaya ? $cahaya->no_sampel : null,
                 'sumber_cahaya' => $cahaya ? $cahaya->jenis_cahaya : null,
                 'jenis_pengukuran' => $cahaya->kategori == 'Pencahayaan Umum' ? 'Umum' : 'Lokal',
-                'lokasi_keterangan' => trim((($cahaya && $cahaya->keterangan) ? $cahaya->keterangan : '')),
+                'lokasi_keterangan' => $keteranganOrder !== ''
+                    ? $keteranganOrder
+                    : trim((($cahaya && $cahaya->keterangan) ? $cahaya->keterangan : '')),
                 'nab' => $wsUdara ? $wsUdara->nab : null,
                 'tanggal_sampling' => $tanggal_sampling
             ]);

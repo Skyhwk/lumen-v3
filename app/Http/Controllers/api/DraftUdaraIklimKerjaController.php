@@ -552,7 +552,12 @@ class DraftUdaraIklimKerjaController extends Controller
                     ->where('kategori_3', $request->kategori_3)
                     ->where('status', 2)
                     ->pluck('no_sampel');
-                $data = IklimHeader::with('ws_udara', 'iklim_panas', 'iklim_dingin')
+                $data = IklimHeader::with([
+                    'ws_udara',
+                    'iklim_panas',
+                    'iklim_dingin',
+                    'orderDetail' => fn ($query) => $query->where('is_active', true),
+                ])
                     ->whereIn('no_sampel', $orders)
                     ->where('is_approve', 1)
                     ->where('is_active', true)
@@ -562,7 +567,9 @@ class DraftUdaraIklimKerjaController extends Controller
                 $i = 0;
                 if ($data->isNotEmpty()) {
                     foreach ($data as $key => $val) {
-                        $tanggal_sampling = OrderDetail::where('no_sampel', $val->no_sampel)->where('is_active', 1)->first()->tanggal_sampling;
+                        $orderDetail = $val->orderDetail;
+                        $tanggal_sampling = $orderDetail->tanggal_sampling ?? null;
+                        $keteranganOrder = trim((string) ($orderDetail->keterangan_1 ?? ''));
 
                         $data1[$i]['id'] = $val->id;
                         $data1[$i]['no_sampel'] = $val->no_sampel;
@@ -573,11 +580,11 @@ class DraftUdaraIklimKerjaController extends Controller
                         $data1[$i]['suhu_temperatur'] = $val->rata_suhu;
 
                         if ($val->parameter == "IKD (CS)") {
-                            $data1[$i]['keterangan'] = $val->iklim_dingin->keterangan;
+                            $data1[$i]['keterangan'] = $keteranganOrder !== '' ? $keteranganOrder : $val->iklim_dingin->keterangan;
                             $data1[$i]['aktivitas_pekerjaan'] = $val->iklim_dingin->aktifitas_kerja;
                             $data1[$i]['kondisi'] = $val->ws_udara->interpretasi;
                         } else {
-                            $data1[$i]['keterangan'] = $val->iklim_panas->keterangan;
+                            $data1[$i]['keterangan'] = $keteranganOrder !== '' ? $keteranganOrder : $val->iklim_panas->keterangan;
                             $data1[$i]['indeks_suhu_basah'] = $val->iklim_panas->keterangan;
                             $data1[$i]['aktivitas_pekerjaan'] = $val->iklim_panas->aktifitas;
                             $data1[$i]['durasi_paparan'] = $val->iklim_panas->akumulasi_waktu_paparan;

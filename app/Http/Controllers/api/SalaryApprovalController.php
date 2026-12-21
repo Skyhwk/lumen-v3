@@ -339,7 +339,7 @@ class SalaryApprovalController extends Controller
                 SendEmail::where('to', $recruitment->email)
                     ->where('subject', 'Informasi Proses Rekrutmen - PT Inti Surya Laboratorium')
                     ->where('body', $this->rejectionEmail($recruitment))
-                    ->where('cc', [])
+                    ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())
                     ->where('bcc', [])
                     ->where('karyawan', 'Recruitment System')
                     ->noReply('PT Inti Surya Laboratorium')

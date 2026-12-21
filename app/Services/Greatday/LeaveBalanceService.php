@@ -673,7 +673,7 @@ class LeaveBalanceService
     }
 
     /**
-     * Semua hari kerja cuti tahunan (pending + approved pasca cutover) pada periode aktif.
+     * Hari kerja cuti tahunan yang masuk batas pengajuan pada periode aktif.
      *
      * @return list<string>
      */
@@ -685,14 +685,14 @@ class LeaveBalanceService
         $period = $this->ensureActivePeriod($employee);
         $dates = [];
 
-        foreach ($this->approvedAnnualLeaveRows($employee, $period) as $row) {
+        foreach ($this->approvedAnnualLeaveRows($employee, $period, false) as $row) {
             if ($excludeHrRequestId !== null && (int) ($row['id'] ?? 0) === $excludeHrRequestId) {
                 continue;
             }
             $dates = array_merge($dates, $this->expandWeekdayDates($row['start_date'] ?? null, $row['end_date'] ?? null));
         }
 
-        foreach ($this->reservedAnnualLeaveRows($employee, $period, $excludeHrRequestId, $excludeLegacyId) as $row) {
+        foreach ($this->reservedAnnualLeaveRows($employee, $period, $excludeHrRequestId, $excludeLegacyId, false) as $row) {
             $dates = array_merge($dates, $this->expandWeekdayDates($row['start_date'] ?? null, $row['end_date'] ?? null));
         }
 
@@ -871,7 +871,8 @@ class LeaveBalanceService
         MasterKaryawan $employee,
         HrLeaveBalancePeriod $period,
         ?int $excludeHrRequestId = null,
-        ?int $excludeLegacyId = null
+        ?int $excludeLegacyId = null,
+        bool $includeUrgent = true
     ): array {
         $periodStart = $this->periodStartAt($period);
         $periodEnd = $this->periodEndAt($period);
@@ -880,7 +881,7 @@ class LeaveBalanceService
         if (HrTableMode::usesLegacyHrTables()) {
             $query = LeaveRequest::where('employee_id', $employee->id)
                 ->where('is_active', true)
-                ->whereIn('type', ['Annual Leave', 'Urgent Leave'])
+                ->whereIn('type', $includeUrgent ? ['Annual Leave', 'Urgent Leave'] : ['Annual Leave'])
                 ->whereBetween('created_at', [$periodStart, $periodEnd]);
 
             if ($excludeLegacyId !== null) {
@@ -920,7 +921,8 @@ class LeaveBalanceService
         $out = [];
         foreach ($rows as $row) {
             $detail = $row->leaveDetail;
-            if (!$detail || !self::countsTowardAnnualBalance($detail->leave_kind ?? null)) {
+            $kind = $detail->leave_kind ?? 'annual';
+            if (!$detail || !self::countsTowardAnnualBalance($kind) || (!$includeUrgent && $kind === 'urgent')) {
                 continue;
             }
             $out[] = [
@@ -1007,7 +1009,7 @@ class LeaveBalanceService
     /**
      * @return list<array<string, mixed>>
      */
-    private function approvedAnnualLeaveRows(MasterKaryawan $employee, HrLeaveBalancePeriod $period): array
+    private function approvedAnnualLeaveRows(MasterKaryawan $employee, HrLeaveBalancePeriod $period, bool $includeUrgent = true): array
     {
         $cutover = $this->cutoverAt();
         $periodStart = $this->periodStartAt($period);
@@ -1016,7 +1018,7 @@ class LeaveBalanceService
         if (HrTableMode::usesLegacyHrTables()) {
             $models = LeaveRequest::where('employee_id', $employee->id)
                 ->where('is_active', true)
-                ->whereIn('type', ['Annual Leave', 'Urgent Leave'])
+                ->whereIn('type', $includeUrgent ? ['Annual Leave', 'Urgent Leave'] : ['Annual Leave'])
                 ->whereBetween('created_at', [$periodStart, $periodEnd])
                 ->where('created_at', '>=', $cutover)
                 ->orderByDesc('id')
@@ -1054,7 +1056,8 @@ class LeaveBalanceService
         $out = [];
         foreach ($rows as $row) {
             $detail = $row->leaveDetail;
-            if (!$detail || !self::countsTowardAnnualBalance($detail->leave_kind ?? null)) {
+            $kind = $detail->leave_kind ?? 'annual';
+            if (!$detail || !self::countsTowardAnnualBalance($kind) || (!$includeUrgent && $kind === 'urgent')) {
                 continue;
             }
             $out[] = [

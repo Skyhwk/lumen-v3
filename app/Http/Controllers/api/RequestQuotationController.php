@@ -7,7 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\{QuotationKontrakH, QuotationKontrakD, QuotationNonKontrak};
 use App\Models\{KontakPelanggan, AlamatPelanggan, PicPelanggan};
 use App\Models\{OrderHeader, OrderDetail};
-use App\Models\{SamplingPlan, Jadwal};
+use App\Models\{SamplingPlan, Jadwal, TicketSkK3};
 use App\Models\{Ftc, FtcT, QrPsikologi};
 use App\Models\{
     MasterCabang,
@@ -2429,6 +2429,14 @@ class RequestQuotationController extends Controller
             // if ($orderConfirmation)
             //     $orderConfirmation->update(['no_quotation' => $data->no_document]);
             // ===========================================
+
+            // Sync Ticket SK K3 ke nomor/ID quotation hasil revisi (termasuk tiket tanpa SP).
+            $this->syncTicketSkK3OnQuotationRevisi(
+                $dataOld->no_document,
+                $data->no_document,
+                $data->id
+            );
+
             JobTask::insert([
                 'job' => 'RenderPdfPenawaran',
                 'status' => 'processing',
@@ -5594,6 +5602,15 @@ class RequestQuotationController extends Controller
                     }
                 }
 
+                // Sync Ticket SK K3 ke nomor/ID quotation hasil revisi + remap periode kontrak bila ada.
+                $periodeMapTicket = $this->buildPeriodeMapFromPendukung($payload->data_pendukung ?? []);
+                $this->syncTicketSkK3OnQuotationRevisi(
+                    $dataOld->no_document,
+                    $dataH->no_document,
+                    $dataH->id,
+                    $periodeMapTicket
+                );
+
                 JobTask::insert([
                     'job' => 'RenderPdfPenawaran',
                     'status' => 'processing',
@@ -6438,5 +6455,81 @@ class RequestQuotationController extends Controller
                 'file' => $e->getFile()
             ], 500);
         }
+    }
+
+    /**
+     * Update tiket SK K3 aktif saat quotation direvisi.
+     * Mempertahankan status, nomor tiket, approval, dan field lain.
+     *
+     * @param array<string, string> $periodeMap map periode lama => periode baru (kontrak)
+     */
+    private function syncTicketSkK3OnQuotationRevisi(
+        string $oldNoQuotation,
+        string $newNoQuotation,
+        $newQuotationId,
+        array $periodeMap = []
+    ): void {
+        if ($oldNoQuotation === '' || $newNoQuotation === '') {
+            return;
+        }
+
+        $tickets = TicketSkK3::query()
+            ->where('no_quotation', $oldNoQuotation)
+            ->where('is_active', true)
+            ->get();
+
+        if ($tickets->isEmpty()) {
+            return;
+        }
+
+        $now = Carbon::now()->format('Y-m-d H:i:s');
+
+        foreach ($tickets as $ticket) {
+            $ticket->no_quotation = $newNoQuotation;
+            $ticket->quotation_id = $newQuotationId;
+
+            if ($periodeMap !== [] && $ticket->periode !== null && $ticket->periode !== '') {
+                $oldPeriode = (string) $ticket->periode;
+                if (isset($periodeMap[$oldPeriode])) {
+                    $ticket->periode = $periodeMap[$oldPeriode];
+                }
+            }
+
+            $ticket->updated_by = $this->karyawan;
+            $ticket->updated_at = $now;
+            $ticket->save();
+        }
+    }
+
+    /**
+     * Bangun map perubahan periode dari data pendukung revisi kontrak.
+     * Mendukung key old/new maupun before/after.
+     *
+     * @return array<string, string>
+     */
+    private function buildPeriodeMapFromPendukung($dataPendukung): array
+    {
+        $map = [];
+        if ($dataPendukung === null) {
+            return $map;
+        }
+
+        foreach ((array) $dataPendukung as $item) {
+            $item = (object) $item;
+            if (!isset($item->perubahan_periode)) {
+                continue;
+            }
+
+            $pp = (object) $item->perubahan_periode;
+            $old = $pp->old ?? $pp->before ?? null;
+            $new = $pp->new ?? $pp->after ?? null;
+            if ($old === null || $old === '' || $new === null || $new === '') {
+                continue;
+            }
+
+            $map[(string) $old] = (string) $new;
+        }
+
+        return $map;
     }
 }

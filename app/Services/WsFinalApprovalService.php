@@ -6,6 +6,7 @@ use App\Helpers\HelperSatuan;
 use App\Models\Colorimetri;
 use App\Models\DataLapanganAir;
 use App\Models\Gravimetri;
+use App\Models\HasilAnalisaAir;
 use App\Models\MasterBakumutu;
 use App\Models\OrderDetail;
 use App\Models\Parameter;
@@ -909,64 +910,18 @@ class WsFinalApprovalService
             })
             ->values();
 
-        $noSampel = $orderDetails->pluck('no_sampel')->unique()->values();
-        $approvedBySample = collect();
-
-        $isLingkunganKerja = $orderDetails->contains(function ($od) {
-            return $od->kategori_3 && (
-                str_contains(strtolower($od->kategori_3), 'lingkungan kerja') || 
-                str_contains(strtolower($od->kategori_3), 'lingkungan hidup') || 
-                str_contains(strtolower($od->kategori_3), 'ambient') || 
-                str_contains(strtolower($od->kategori_3), 'tidak bergerak') ||
-                str_contains(strtolower($od->kategori_3), 'isokinetik')
-            );
-        });
-
-        $categories = $orderDetails->map(function ($od) {
-            return self::categoryName($od->kategori_2);
-        })->filter()->unique()->values();
-
-        $sources = collect();
-        if ($categories->isEmpty()) {
-            $sources = collect(self::PARAMETER_SOURCES);
-        } else {
-            foreach ($categories as $cat) {
-                $sources = $sources->concat(self::parameterSources($cat));
-            }
-            $sources = $sources->unique()->values();
+        if ($orderDetails->isEmpty()) {
+            return [];
         }
 
-        foreach ($sources as $modelClass) {
-            if (!class_exists($modelClass)) {
-                continue;
-            }
+        $approvedBySample = collect();
+        $onlyKpgi = $orderDetails->every(function ($orderDetail) {
+            return self::kpgiCategoryId($orderDetail) !== null;
+        });
 
-            $model = new $modelClass();
-            $table = $model->getTable();
-
-            if (!self::hasColumnCached($table, 'no_sampel') || !self::hasColumnCached($table, 'parameter')) {
-                continue;
-            }
-
-            $approvalColumn = self::approvalColumn($table, $isLingkunganKerja);
-            if ($approvalColumn === null) {
-                continue;
-            }
-
-            $query = $modelClass::whereIn('no_sampel', $noSampel)
-                ->where($approvalColumn, 1);
-
-            if (self::hasColumnCached($table, 'is_active')) {
-                $query->where('is_active', true);
-            }
-
-            $query->get(['no_sampel', 'parameter'])
-                ->each(function (Model $source) use ($approvedBySample) {
-                    $sample = $source->getAttribute('no_sampel');
-                    $parameters = $approvedBySample->get($sample, []);
-                    $parameters[] = $source->getAttribute('parameter');
-                    $approvedBySample->put($sample, $parameters);
-                });
+        if (!$onlyKpgi) {
+            $thisSources = self::progressParameterSources($orderDetails);
+            self::fillApprovedParameters($orderDetails, $thisSources, $approvedBySample);
         }
 
         $fieldSamples = self::kpgiFieldSamples($orderDetails);
@@ -1016,43 +971,123 @@ class WsFinalApprovalService
         })->all();
     }
 
+    private static function progressParameterSources($orderDetails)
+    {
+        $isLingkunganKerja = $orderDetails->contains(function ($orderDetail) {
+            return $orderDetail->kategori_3 && (
+                str_contains(strtolower($orderDetail->kategori_3), 'lingkungan kerja') ||
+                str_contains(strtolower($orderDetail->kategori_3), 'lingkungan hidup') ||
+                str_contains(strtolower($orderDetail->kategori_3), 'ambient') ||
+                str_contains(strtolower($orderDetail->kategori_3), 'tidak bergerak') ||
+                str_contains(strtolower($orderDetail->kategori_3), 'isokinetik')
+            );
+        });
+
+        $categories = $orderDetails->map(function ($orderDetail) {
+            return self::categoryName($orderDetail->kategori_2);
+        })->filter()->unique()->values();
+
+        $sources = collect();
+        if ($categories->isEmpty()) {
+            $sources = collect(self::PARAMETER_SOURCES);
+        } else {
+            foreach ($categories as $category) {
+                $sources = $sources->concat(self::parameterSources($category));
+            }
+            $sources = $sources->unique()->values();
+        }
+
+        return [$sources, $isLingkunganKerja];
+    }
+
+    private static function fillApprovedParameters($orderDetails, array $sourceMeta, $approvedBySample): void
+    {
+        [$sources, $isLingkunganKerja] = $sourceMeta;
+        $noSampel = $orderDetails->pluck('no_sampel')->unique()->values();
+
+        foreach ($sources as $modelClass) {
+            if (!class_exists($modelClass)) {
+                continue;
+            }
+
+            $model = new $modelClass();
+            $table = $model->getTable();
+
+            if (!self::hasColumnCached($table, 'no_sampel') || !self::hasColumnCached($table, 'parameter')) {
+                continue;
+            }
+
+            $approvalColumn = self::approvalColumn($table, $isLingkunganKerja);
+            if ($approvalColumn === null) {
+                continue;
+            }
+
+            $query = $modelClass::whereIn('no_sampel', $noSampel)
+                ->where($approvalColumn, 1);
+
+            if (self::hasColumnCached($table, 'is_active')) {
+                $query->where('is_active', true);
+            }
+
+            $query->get(['no_sampel', 'parameter'])
+                ->each(function (Model $source) use ($approvedBySample) {
+                    $sample = $source->getAttribute('no_sampel');
+                    $parameters = $approvedBySample->get($sample, []);
+                    $parameters[] = $source->getAttribute('parameter');
+                    $approvedBySample->put($sample, $parameters);
+                });
+        }
+    }
+
     private static function kpgiFieldSamples($orderDetails): array
     {
         $fieldSamples = [];
-        $samplesByCategory = collect($orderDetails)
-            ->mapToGroups(function (OrderDetail $orderDetail) {
-                $categoryId = self::kpgiCategoryId($orderDetail);
+        $pending = [];
 
-                return $categoryId === null
-                    ? []
-                    : [$categoryId => $orderDetail->no_sampel];
-            });
+        foreach ($orderDetails as $orderDetail) {
+            if (!$orderDetail instanceof OrderDetail || !$orderDetail->no_sampel) {
+                continue;
+            }
 
-        foreach ($samplesByCategory as $categoryId => $samples) {
-            $samples = collect($samples)->filter()->unique()->values();
+            $categoryId = self::kpgiCategoryId($orderDetail);
+            if ($categoryId === null) {
+                continue;
+            }
 
             foreach (self::KPGI_FIELD_SOURCES[$categoryId] ?? [] as $modelClass) {
-                if (!class_exists($modelClass)) {
-                    continue;
-                }
+                $pending[$modelClass][$categoryId][$orderDetail->no_sampel] = $orderDetail->no_sampel;
+            }
+        }
 
-                $model = new $modelClass();
-                $table = $model->getTable();
+        foreach ($pending as $modelClass => $samplesByCategory) {
+            if (!class_exists($modelClass)) {
+                continue;
+            }
 
-                if (!self::hasColumnCached($table, 'no_sampel')) {
-                    continue;
-                }
+            $model = new $modelClass();
+            $table = $model->getTable();
 
-                $query = $modelClass::whereIn('no_sampel', $samples);
+            if (!self::hasColumnCached($table, 'no_sampel')) {
+                continue;
+            }
 
-                if (self::hasColumnCached($table, 'is_active')) {
-                    $query->where('is_active', true);
-                }
+            $samples = collect($samplesByCategory)->flatten()->filter()->unique()->values();
+            if ($samples->isEmpty()) {
+                continue;
+            }
 
-                $query->pluck('no_sampel')
-                    ->each(function ($sample) use (&$fieldSamples, $categoryId) {
+            $query = $modelClass::whereIn('no_sampel', $samples);
+            if (self::hasColumnCached($table, 'is_active')) {
+                $query->where('is_active', true);
+            }
+
+            $found = $query->pluck('no_sampel')->flip();
+            foreach ($samplesByCategory as $categoryId => $categorySamples) {
+                foreach ($categorySamples as $sample) {
+                    if ($found->has($sample)) {
                         $fieldSamples[$categoryId . '|' . $sample] = true;
-                    });
+                    }
+                }
             }
         }
 
@@ -1134,7 +1169,18 @@ class WsFinalApprovalService
                 $allOrderDetails = OrderDetail::whereIn('cfr', $cfrs)
                     ->where('is_active', true)
                     ->where('status', 0)
-                    ->get();
+                    ->get([
+                        'id',
+                        'cfr',
+                        'no_order',
+                        'no_sampel',
+                        'nama_perusahaan',
+                        'tanggal_sampling',
+                        'tanggal_terima',
+                        'kategori_2',
+                        'kategori_3',
+                        'parameter',
+                    ]);
 
                 // Kelompokkan order_detail berdasarkan cfr
                 $orderDetailsByCfr = $allOrderDetails->groupBy('cfr');
@@ -2317,6 +2363,12 @@ class WsFinalApprovalService
 
         try {
             $noSampel = is_object($data) ? ($data->no_sampel ?? null) : ($data['no_sampel'] ?? null);
+            $idWs = is_object($data) ? ($data->id_ws ?? null) : ($data['id_ws'] ?? null);
+
+            if (!$noSampel && $idWs) {
+                $hasilRow = HasilAnalisaAir::find($idWs);
+                $noSampel = $hasilRow->no_sampel ?? null;
+            }
 
             $orderDetail = OrderDetail::where('no_sampel', $noSampel)->first();
             if (!$orderDetail) {
@@ -2341,16 +2393,20 @@ class WsFinalApprovalService
             ]);
 
             $parameterLab = is_object($data) ? ($data->parameter ?? null) : ($data['parameter'] ?? null);
-            $templateStp  = is_object($data) ? ($data->template_stp ?? null) : ($data['template_stp'] ?? null);
-            $idSource     = is_object($data) ? ($data->id ?? null) : ($data['id'] ?? null);
+            $templateStp  = is_object($data) ? ($data->id_stp ?? $data->template_stp ?? null) : ($data['id_stp'] ?? $data['template_stp'] ?? null);
+            $idSource     = is_object($data) ? ($data->id_ws ?? $data->id ?? null) : ($data['id_ws'] ?? $data['id'] ?? null);
             $dataType     = is_object($data) ? ($data->data_type ?? $data->type ?? null) : ($data['data_type'] ?? $data['type'] ?? null);
+            $kategoriName = self::categoryName($orderDetail->kategori_2);
+            $isAir = mb_strtolower((string) $kategoriName) === 'air';
 
             if ($parameterLab) {
                 $itemSource = null;
-                $nilaiHasilUjiReq = is_object($data) ? ($data->nilai_uji ?? $data->hasil ?? null) : ($data['nilai_uji'] ?? $data['hasil'] ?? null);
+                $nilaiHasilUjiReq = is_object($data) ? ($data->hasil ?? $data->nilai_uji ?? null) : ($data['hasil'] ?? $data['nilai_uji'] ?? null);
 
                 if ($idSource) {
-                    if ($templateStp == 4) {
+                    if ($isAir || $dataType === 'hasil_analisa_air' || $idWs) {
+                        $itemSource = HasilAnalisaAir::find($idSource);
+                    } elseif ($templateStp == 4) {
                         $itemSource = Titrimetri::where('id', $idSource)->first();
                     } elseif ($templateStp == 3) {
                         $itemSource = Gravimetri::where('id', $idSource)->first();
@@ -2377,10 +2433,22 @@ class WsFinalApprovalService
                     }
                 }
 
-                $lhpsStatus = $itemSource ? (int)($itemSource->lhps ?? 1) : 1;
+                if ($itemSource instanceof HasilAnalisaAir) {
+                    $lhpsStatus = $itemSource->approved_tc_at ? 1 : 0;
+                    if (!$parameterLab && $itemSource->nama_parameter) {
+                        $parameterLab = $itemSource->nama_parameter;
+                    }
+                } else {
+                    $lhpsStatus = $itemSource ? (int) ($itemSource->lhps ?? 1) : 1;
+                }
 
+                // baca apakah sudah di approve atau belum
                 if ($lhpsStatus === 1) {
                     $nilaiHasilUji = $nilaiHasilUjiReq;
+                    if ($nilaiHasilUji === null && $itemSource instanceof HasilAnalisaAir) {
+                        $input = is_array($itemSource->input_analis) ? $itemSource->input_analis : [];
+                        $nilaiHasilUji = $input['faktor_koreksi'] ?? $itemSource->hasil_analisa;
+                    }
                     if ($nilaiHasilUji === null && $itemSource instanceof Model) {
                         $nilaiHasilUji = self::extractResult($itemSource, $orderDetail);
                     }
@@ -2406,8 +2474,11 @@ class WsFinalApprovalService
                     ], [
                         'parameter_regulasi'          => self::limit($parameterRegulasi, 100),
                         'hasil'                       => self::limit((string)$nilaiHasilUji, 50),
+                        'snapshot'                    => self::jsonValue($data),
+                        'approved_by'                 => self::limit($karyawan, 100),
+                        'approved_at'                 => Carbon::now(),
                     ]);
-                } else {
+                } elseif (!$itemSource instanceof HasilAnalisaAir) {
                     WsFinalApprovalDetail::where('ws_final_approval_header_id', $headerId)
                         ->where('no_sampel', $orderDetail->no_sampel)
                         ->where('parameter_lab', self::limit($parameterLab, 70))

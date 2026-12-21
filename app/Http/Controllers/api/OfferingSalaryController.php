@@ -344,6 +344,7 @@ class OfferingSalaryController extends Controller
                     ->where('body', $bodi1)
                     ->where('karyawan', $this->karyawan)
                     ->noReply()
+                    ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())
                     ->send();
                 // ============================== END EMAIL KANDIDAT ===================
 
@@ -411,6 +412,7 @@ class OfferingSalaryController extends Controller
                 ->where('body', $bodi)
                 ->where('karyawan', $this->karyawan)
                 ->noReply()
+                ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())
                 ->send();
 
             // DISABLED: WhatsApp rejection info (kebijakan HRD — notifikasi rejection via email saja)
@@ -493,6 +495,7 @@ class OfferingSalaryController extends Controller
                     ->where('body', $bodi1)
                     ->where('karyawan', $this->karyawan)
                     ->noReply()
+                    ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())
                     ->send();
                 // ============================== END EMAIL KANDIDAT ===================
 
