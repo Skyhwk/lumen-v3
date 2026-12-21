@@ -1594,6 +1594,39 @@ class SamplerTrackingSyncTest extends TestCase
     }
 
 
+    public function testExpiredTakeOutDepartureDoesNotStartOrBlockNewAssignment(): void
+    {
+        $date = '2026-12-21';
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse($date . ' 08:00:00', 'Asia/Jakarta'));
+        [$old, $person] = $this->troubleAssignment('old', '2026-12-09', 0);
+        $this->recordTroubleJourneyEvent($old, $person, 'departure', '2026-12-09 07:30:00');
+        $person->update(['is_active' => false]);
+        $old->update(['is_active' => false]);
+        $this->schedule(['tanggal' => $date, 'durasi' => 0]);
+        $this->prepare($date);
+        $today = $this->service->listByDate($date, 10)->first();
+        $member = $today->activeMembers->first();
+        $this->assertFalse($member->events->contains('event_type', 'departure'));
+        $this->service->storeEvent(['member_id' => $member->id, 'event_type' => 'departure', 'vehicle_plate' => 'B NEW']);
+        $this->assertSame('B NEW', $member->events()->where('event_type', 'departure')->value('vehicle_plate'));
+        $this->assertSame(1, $person->events()->count());
+    }
+
+    public function testOnlyTimelyCheckinsExtendDepartureToAnotherAssignment(): void
+    {
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-12-24 12:00:00', 'Asia/Jakarta'));
+        [$start, $a] = $this->troubleAssignment('start', '2026-12-20', 2);
+        [$stop, $b] = $this->troubleAssignment('stop', '2026-12-21', 3);
+        [$next, $c] = $this->troubleAssignment('next', '2026-12-23', 2);
+        $this->recordTroubleJourneyEvent($start, $a, 'departure', '2026-12-20 07:30:00');
+        $this->assertNotNull($this->service->departureForMember($b->fresh(), '2026-12-21'));
+        $this->assertNull($this->service->departureForMember($c->fresh(), '2026-12-23'));
+        $this->recordTroubleJourneyEvent($stop, $b, 'checkin', '2026-12-21 08:00:00');
+        $this->assertNotNull($this->service->departureForMember($c->fresh(), '2026-12-23'));
+        $b->events()->update(['event_at' => '2026-12-22 08:00:00']);
+        $this->assertNull($this->service->departureForMember($c->fresh(), '2026-12-23'));
+    }
+
     public function testJourneyDepartureReferenceRespectsSamplerReturnAndCheckinTime(): void
     {
         \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-09-21 12:00:00', 'Asia/Jakarta'));
