@@ -867,6 +867,15 @@ class DraftEmisiSumberTidakBergerakController extends Controller
             $data->status = 1;
             $data->save();
 
+            // Nonaktifkan approval TQC Emisi STB aktif agar approval ulang jadi record baru
+            if (!empty($data->cfr) && (int) explode('-', (string) $data->kategori_3)[0] === 34) {
+                \App\Models\TqcApproval::deactivateActive(
+                    $data->cfr,
+                    \App\Models\TqcApproval::MENU_EMISI_STB,
+                    $this->karyawan
+                );
+            }
+
             DB::commit();
             return response()->json([
                 'status'  => 'success',
