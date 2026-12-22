@@ -116,10 +116,6 @@ class PortalLeaveDatatableQuery
             ->where('leave_requests.request_type', HrRequest::TYPE_LEAVE)
             ->where('leave_requests.is_active', true)
             ->whereYear('lrd.start_date', $year)
-            ->where(function ($q) {
-                $q->WhereNull('karyawan.atasan_langsung');
-                // ->where('karyawan.atasan_langsung', 'NOT LIKE', '%"1"%')
-            })
             ->select(
                 DB::raw('COALESCE(legacy_map.old_id, leave_requests.id) as id'),
                 'leave_requests.id as hr_request_id',
