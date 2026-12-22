@@ -35,6 +35,11 @@ trait LegacyFormAtasanQueueLogic
      */
     public function resolveAtasanSteps(object $row, string $hrRequestType, int $legacyRowId): array
     {
+        $employee = $this->legacySubmitterEmployee($row);
+        if (!$employee || $this->legacyFormApproverIdsFor($employee, $hrRequestType) === []) {
+            return [];
+        }
+
         $legacySteps = $this->legacyAtasanStepsForGenericRow($row, $hrRequestType);
 
         $hrRequest = HrRequestResolver::findMappedFromLegacyRow($hrRequestType, $legacyRowId);
@@ -159,8 +164,9 @@ trait LegacyFormAtasanQueueLogic
     {
         $employee = $this->legacySubmitterEmployee($row);
         $ids = $employee ? $this->legacyFormApproverIdsFor($employee, $hrRequestType) : [];
+        // Tanpa atasan di hirarki (mis. Manager tanpa Senior Manager) — tidak ada step atasan, langsung HRD.
         if ($ids === []) {
-            return [$this->singleAtasanStepForRow($row)];
+            return [];
         }
 
         $names = MasterKaryawan::query()->whereIn('id', $ids)->pluck('nama_lengkap', 'id');
