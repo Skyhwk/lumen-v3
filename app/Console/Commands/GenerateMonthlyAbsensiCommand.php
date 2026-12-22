@@ -120,13 +120,12 @@ class GenerateMonthlyAbsensiCommand extends Command
                 $this->newLine();
                 $this->info('Preview rekap (hari kerja vs masuk):');
                 $this->table(
-                    ['ID', 'NIK', 'Nama', 'Pola', 'Hari kerja', 'Masuk', 'Tidak hadir'],
+                    ['ID', 'NIK', 'Nama', 'Hari kerja', 'Masuk', 'Tidak hadir'],
                     array_map(static function (array $detail): array {
                         return [
                             $detail['karyawan_id'],
                             $detail['nik'] ?? '-',
                             $detail['nama'] ?? '-',
-                            $detail['pola_hari_kerja_label'] ?? '-',
                             $detail['hari_kerja'] ?? '-',
                             $detail['masuk_kerja'] ?? '-',
                             $detail['tidak_hadir'] ?? '-',
