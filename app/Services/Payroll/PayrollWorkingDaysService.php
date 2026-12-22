@@ -22,7 +22,7 @@ class PayrollWorkingDaysService
     }
 
     /**
-     * Ambil seluruh pengaturan pola hari kerja aktif yang berlaku pada periode (YYYY-MM).
+     * Ambil seluruh pola hari kerja yang berlaku pada periode tertentu.
      *
      * @return array<int, string> map id_jabatan => pola_hari_kerja
      */
@@ -58,7 +58,7 @@ class PayrollWorkingDaysService
     }
 
     /**
-     * Baca pola hari kerja berlaku dari pengaturan HRD (default: senin_jumat bila belum diatur).
+     * Ambil pola hari kerja berdasarkan jabatan dan periode tertentu.
      */
     public static function resolvePolaHariKerja(?int $idJabatan, ?string $periodeYm = null): string
     {
@@ -84,7 +84,7 @@ class PayrollWorkingDaysService
         return PengaturanHariKerjaAbsensi::awalBulan($trimmed)->format('Y-m');
     }
 
-    /** @return list<int> id_jabatan berpola Senin–Sabtu pada periode dari pengaturan HRD. */
+    /** @return list<int> Untuk ambil id-id jabatan yang masuk kerja nya Senin–Sabtu. */
     public static function jabatanIncludeSaturday(?string $periodeYm = null): array
     {
         $map = self::polaMapForPeriod($periodeYm);
@@ -266,7 +266,7 @@ class PayrollWorkingDaysService
     }
 
     /**
-     * Apakah jabatan pada periode tertentu menggunakan pola Berdasarkan Shift dari pengaturan HRD.
+     * Cek apakah suatu jabatan pakenya Shift. Return-nya boolean true/false.
      */
     public static function usesAssignedShifts(?int $idJabatan = null, ?string $periodeYm = null): bool
     {
