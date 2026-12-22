@@ -130,7 +130,18 @@ class DraftAirController extends Controller
             // === 3. Persiapan data header ===
             $parameter_uji = !empty($request->parameter) ? explode(', ', $request->parameter) : [];
             $keterangan    = array_values(array_filter($request->keterangan ?? []));
-            $table_header  = array_slice(array_filter($request->name_header_bakumutu ?? []), 0, 4);
+            // Simpan seluruh header baku mutu sesuai index halaman yang dikirim frontend.
+            // Index yang kosong atau halaman yang dihapus diisi null agar posisi halaman berikutnya tidak bergeser.
+            $headerInput = is_array($request->name_header_bakumutu) ? $request->name_header_bakumutu : [];
+            $table_header = [];
+            if ($headerInput !== []) {
+                $numericKeys = array_filter(array_keys($headerInput), 'is_numeric');
+                $maxIndex = $numericKeys !== [] ? max(array_map('intval', $numericKeys)) : -1;
+                for ($i = 0; $i <= $maxIndex; $i++) {
+                    $value = array_key_exists($i, $headerInput) ? $headerInput[$i] : null;
+                    $table_header[$i] = ($value === null || $value === '') ? null : $value;
+                }
+            }
 
             $regulasi_custom = collect($request->regulasi_custom ?? [])->map(function ($item, $page) {
                 return ['page' => (int)$page, 'regulasi' => $item];
