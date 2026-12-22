@@ -65,6 +65,7 @@ class CopyKontrakJob extends Job
             $newQuery->no_quotation = $no_quotation;
             $newQuery->no_document = $no_document;
             $newQuery->konsultan = $query->konsultan;
+            $newQuery->status_quotation = null;
             $newQuery->flag_status = null;
             $newQuery->tanggal_penawaran = Carbon::now()->format('Y-m-d');
             $newQuery->created_by = $this->karyawan;
