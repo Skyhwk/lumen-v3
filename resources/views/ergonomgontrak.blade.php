@@ -182,55 +182,71 @@
                                                     return $data;
                                                 }
                                             }
+
+                                            // Keluhan_Bagian_Tubuh bernilai null jika Rasa Sakit = Tidak.
+                                            $keluhanBagianTubuh = (isset($pengukuran->keluhan_bagian_tubuh) && is_object($pengukuran->keluhan_bagian_tubuh))
+                                                ? $pengukuran->keluhan_bagian_tubuh
+                                                : (object) [];
+
+                                            if (!function_exists('skorKeluhanGotrak')) {
+                                                function skorKeluhanGotrak($keluhan)
+                                                {
+                                                    if ($keluhan === null || $keluhan === 'Tidak' || !is_object($keluhan)) {
+                                                        return 1;
+                                                    }
+
+                                                    return $keluhan->poin ?? 1;
+                                                }
+                                            }
                                         @endphp
                                         <tr>
                                             <td style="text-align: left;" >1. Leher</td>
-                                            <td class="text-center">{{ formatBagianTubuh($pengukuran->keluhan_bagian_tubuh->sakit_leher->bagian_tubuh ?? null) }}</td>
-                                            <td class="text-center">{{ ($pengukuran->keluhan_bagian_tubuh->sakit_leher !== 'Tidak') ? $pengukuran->keluhan_bagian_tubuh->sakit_leher->poin : 1 }}</td></tr>
+                                            <td class="text-center">{{ formatBagianTubuh($keluhanBagianTubuh->sakit_leher->bagian_tubuh ?? null) }}</td>
+                                            <td class="text-center">{{ skorKeluhanGotrak($keluhanBagianTubuh->sakit_leher ?? null) }}</td></tr>
                                         <tr>
                                             <td style="text-align: left;" >2. Bahu</td>
-                                            <td class="text-center">{{ formatBagianTubuh($pengukuran->keluhan_bagian_tubuh->sakit_bahu->bagian_tubuh ?? null) }}</td>
-                                            <td class="text-center">{{ ($pengukuran->keluhan_bagian_tubuh->sakit_bahu !== 'Tidak') ? $pengukuran->keluhan_bagian_tubuh->sakit_bahu->poin : 1 }}</td></tr>
+                                            <td class="text-center">{{ formatBagianTubuh($keluhanBagianTubuh->sakit_bahu->bagian_tubuh ?? null) }}</td>
+                                            <td class="text-center">{{ skorKeluhanGotrak($keluhanBagianTubuh->sakit_bahu ?? null) }}</td></tr>
                                         <tr>
                                             <td style="text-align: left;" >3. Punggung Atas</td>
-                                            <td class="text-center">{{ formatBagianTubuh($pengukuran->keluhan_bagian_tubuh->sakit_punggung_atas->bagian_tubuh ?? null) }}</td>
-                                            <td class="text-center">{{ ($pengukuran->keluhan_bagian_tubuh->sakit_punggung_atas !== 'Tidak') ? $pengukuran->keluhan_bagian_tubuh->sakit_punggung_atas->poin : 1 }}</td></tr>
+                                            <td class="text-center">{{ formatBagianTubuh($keluhanBagianTubuh->sakit_punggung_atas->bagian_tubuh ?? null) }}</td>
+                                            <td class="text-center">{{ skorKeluhanGotrak($keluhanBagianTubuh->sakit_punggung_atas ?? null) }}</td></tr>
                                         <tr>
                                             <td style="text-align: left;" >4. Lengan</td>
-                                            <td class="text-center">{{ formatBagianTubuh($pengukuran->keluhan_bagian_tubuh->sakit_lengan->bagian_tubuh ?? null) }}</td>
-                                            <td class="text-center">{{ ($pengukuran->keluhan_bagian_tubuh->sakit_lengan !== 'Tidak') ? $pengukuran->keluhan_bagian_tubuh->sakit_lengan->poin : 1 }}</td></tr>
+                                            <td class="text-center">{{ formatBagianTubuh($keluhanBagianTubuh->sakit_lengan->bagian_tubuh ?? null) }}</td>
+                                            <td class="text-center">{{ skorKeluhanGotrak($keluhanBagianTubuh->sakit_lengan ?? null) }}</td></tr>
                                         <tr>
                                             <td style="text-align: left;" >5. Siku</td>
-                                            <td class="text-center">{{ formatBagianTubuh($pengukuran->keluhan_bagian_tubuh->sakit_siku->bagian_tubuh ?? null) }}</td>
-                                            <td class="text-center">{{ ($pengukuran->keluhan_bagian_tubuh->sakit_siku !== 'Tidak') ? $pengukuran->keluhan_bagian_tubuh->sakit_siku->poin : 1 }}</td></tr>
+                                            <td class="text-center">{{ formatBagianTubuh($keluhanBagianTubuh->sakit_siku->bagian_tubuh ?? null) }}</td>
+                                            <td class="text-center">{{ skorKeluhanGotrak($keluhanBagianTubuh->sakit_siku ?? null) }}</td></tr>
                                         <tr>
                                             <td style="text-align: left;" >6. Punggung Bawah</td>
-                                            <td class="text-center">{{ formatBagianTubuh($pengukuran->keluhan_bagian_tubuh->sakit_punggung_bawah->bagian_tubuh ?? null) }}</td>
-                                            <td class="text-center">{{ ($pengukuran->keluhan_bagian_tubuh->sakit_punggung_bawah !== 'Tidak') ? $pengukuran->keluhan_bagian_tubuh->sakit_punggung_bawah->poin : 1 }}</td></tr>
+                                            <td class="text-center">{{ formatBagianTubuh($keluhanBagianTubuh->sakit_punggung_bawah->bagian_tubuh ?? null) }}</td>
+                                            <td class="text-center">{{ skorKeluhanGotrak($keluhanBagianTubuh->sakit_punggung_bawah ?? null) }}</td></tr>
                                         <tr>
                                             <td style="text-align: left;" >7. Tangan</td>
-                                            <td class="text-center">{{ formatBagianTubuh($pengukuran->keluhan_bagian_tubuh->sakit_tangan->bagian_tubuh ?? null) }}</td>
-                                            <td class="text-center">{{ ($pengukuran->keluhan_bagian_tubuh->sakit_tangan !== 'Tidak') ? $pengukuran->keluhan_bagian_tubuh->sakit_tangan->poin : 1 }}</td></tr>
+                                            <td class="text-center">{{ formatBagianTubuh($keluhanBagianTubuh->sakit_tangan->bagian_tubuh ?? null) }}</td>
+                                            <td class="text-center">{{ skorKeluhanGotrak($keluhanBagianTubuh->sakit_tangan ?? null) }}</td></tr>
                                         <tr>
                                             <td style="text-align: left;" >8. Pinggul</td>
-                                            <td class="text-center">{{ formatBagianTubuh($pengukuran->keluhan_bagian_tubuh->sakit_pinggul->bagian_tubuh ?? null) }}</td>
-                                            <td class="text-center">{{ ($pengukuran->keluhan_bagian_tubuh->sakit_pinggul !== 'Tidak') ? $pengukuran->keluhan_bagian_tubuh->sakit_pinggul->poin : 1 }}</td></tr>
+                                            <td class="text-center">{{ formatBagianTubuh($keluhanBagianTubuh->sakit_pinggul->bagian_tubuh ?? null) }}</td>
+                                            <td class="text-center">{{ skorKeluhanGotrak($keluhanBagianTubuh->sakit_pinggul ?? null) }}</td></tr>
                                         <tr>
                                             <td style="text-align: left;" >9. Paha</td>
-                                            <td class="text-center">{{ formatBagianTubuh($pengukuran->keluhan_bagian_tubuh->sakit_paha->bagian_tubuh ?? null) }}</td>
-                                            <td class="text-center">{{ ($pengukuran->keluhan_bagian_tubuh->sakit_paha !== 'Tidak') ? $pengukuran->keluhan_bagian_tubuh->sakit_paha->poin : 1 }}</td></tr>
+                                            <td class="text-center">{{ formatBagianTubuh($keluhanBagianTubuh->sakit_paha->bagian_tubuh ?? null) }}</td>
+                                            <td class="text-center">{{ skorKeluhanGotrak($keluhanBagianTubuh->sakit_paha ?? null) }}</td></tr>
                                         <tr>
                                             <td style="text-align: left;" >10. Lutut</td>
-                                            <td class="text-center">{{ formatBagianTubuh($pengukuran->keluhan_bagian_tubuh->sakit_lutut->bagian_tubuh ?? null) }}</td>
-                                            <td class="text-center">{{ ($pengukuran->keluhan_bagian_tubuh->sakit_lutut !== 'Tidak') ? $pengukuran->keluhan_bagian_tubuh->sakit_lutut->poin : 1 }}</td></tr>
+                                            <td class="text-center">{{ formatBagianTubuh($keluhanBagianTubuh->sakit_lutut->bagian_tubuh ?? null) }}</td>
+                                            <td class="text-center">{{ skorKeluhanGotrak($keluhanBagianTubuh->sakit_lutut ?? null) }}</td></tr>
                                         <tr>
                                             <td style="text-align: left;" >11. Betis</td>
-                                            <td class="text-center">{{ formatBagianTubuh($pengukuran->keluhan_bagian_tubuh->sakit_betis->bagian_tubuh ?? null) }}</td>
-                                            <td class="text-center">{{ ($pengukuran->keluhan_bagian_tubuh->sakit_betis !== 'Tidak') ? $pengukuran->keluhan_bagian_tubuh->sakit_betis->poin : 1 }}</td></tr>
+                                            <td class="text-center">{{ formatBagianTubuh($keluhanBagianTubuh->sakit_betis->bagian_tubuh ?? null) }}</td>
+                                            <td class="text-center">{{ skorKeluhanGotrak($keluhanBagianTubuh->sakit_betis ?? null) }}</td></tr>
                                         <tr>
                                             <td style="text-align: left;" >12. Kaki</td>
-                                            <td class="text-center">{{ formatBagianTubuh($pengukuran->keluhan_bagian_tubuh->sakit_kaki->bagian_tubuh ?? null) }}</td>
-                                            <td class="text-center">{{ ($pengukuran->keluhan_bagian_tubuh->sakit_kaki !== 'Tidak') ? $pengukuran->keluhan_bagian_tubuh->sakit_kaki->poin : 1 }}</td></tr>
+                                            <td class="text-center">{{ formatBagianTubuh($keluhanBagianTubuh->sakit_kaki->bagian_tubuh ?? null) }}</td>
+                                            <td class="text-center">{{ skorKeluhanGotrak($keluhanBagianTubuh->sakit_kaki ?? null) }}</td></tr>
                                     </tbody>
                                 </table>
                             </td>
@@ -238,18 +254,18 @@
                     </table>
                     @php
                     $keluhanData = [
-                        ["Leher", $pengukuran->keluhan_bagian_tubuh->sakit_leher],
-                        ["Bahu", $pengukuran->keluhan_bagian_tubuh->sakit_bahu],
-                        ["Punggung Atas", $pengukuran->keluhan_bagian_tubuh->sakit_punggung_atas],
-                        ["Lengan", $pengukuran->keluhan_bagian_tubuh->sakit_lengan],
-                        ["Siku", $pengukuran->keluhan_bagian_tubuh->sakit_siku],
-                        ["Punggung Bawah", $pengukuran->keluhan_bagian_tubuh->sakit_punggung_bawah],
-                        ["Tangan", $pengukuran->keluhan_bagian_tubuh->sakit_tangan],
-                        ["Pinggul", $pengukuran->keluhan_bagian_tubuh->sakit_pinggul],
-                        ["Paha", $pengukuran->keluhan_bagian_tubuh->sakit_paha],
-                        ["Lutut", $pengukuran->keluhan_bagian_tubuh->sakit_lutut],
-                        ["Betis", $pengukuran->keluhan_bagian_tubuh->sakit_betis],
-                        ["Kaki", $pengukuran->keluhan_bagian_tubuh->sakit_kaki],
+                        ["Leher", $keluhanBagianTubuh->sakit_leher ?? null],
+                        ["Bahu", $keluhanBagianTubuh->sakit_bahu ?? null],
+                        ["Punggung Atas", $keluhanBagianTubuh->sakit_punggung_atas ?? null],
+                        ["Lengan", $keluhanBagianTubuh->sakit_lengan ?? null],
+                        ["Siku", $keluhanBagianTubuh->sakit_siku ?? null],
+                        ["Punggung Bawah", $keluhanBagianTubuh->sakit_punggung_bawah ?? null],
+                        ["Tangan", $keluhanBagianTubuh->sakit_tangan ?? null],
+                        ["Pinggul", $keluhanBagianTubuh->sakit_pinggul ?? null],
+                        ["Paha", $keluhanBagianTubuh->sakit_paha ?? null],
+                        ["Lutut", $keluhanBagianTubuh->sakit_lutut ?? null],
+                        ["Betis", $keluhanBagianTubuh->sakit_betis ?? null],
+                        ["Kaki", $keluhanBagianTubuh->sakit_kaki ?? null],
                     ];
 
                     $higherNumber = 0;
@@ -287,9 +303,13 @@
                                 <tr>
                                     <td style="text-align: justify !important; border: solid 1px #000; padding: 5px; margin-top: 5px;">
                                         Pengukuran ergonomi pada pekerja tersebut memiliki skor keluhan tertinggi pada bagian: 
-                                        @foreach($returnKeluhan as $index => $item)
-                                            {{ $index === 0 ? $item : ( $index > 0 ? ', ' . $item : '' )}}
-                                        @endforeach
+                                        @if (count($returnKeluhan) === 0)
+                                            -
+                                        @else
+                                            @foreach($returnKeluhan as $index => $item)
+                                                {{ $index === 0 ? $item : ( $index > 0 ? ', ' . $item : '' )}}
+                                            @endforeach
+                                        @endif
                                     </td>
                                 </tr>
                             </table>
