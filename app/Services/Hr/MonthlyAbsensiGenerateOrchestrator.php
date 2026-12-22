@@ -4,6 +4,7 @@ namespace App\Services\Hr;
 
 use App\Models\Absensi;
 use App\Models\MasterKaryawan;
+use App\Models\PengaturanHariKerjaAbsensi;
 use App\Models\RekapLiburKalender;
 use App\Models\RekapMasukKerja;
 use App\Services\Payroll\PayrollWorkingDaysService;
@@ -158,14 +159,15 @@ class MonthlyAbsensiGenerateOrchestrator
      * Preview hari kerja vs masuk tanpa menulis database.
      *
      * @param  array<int, mixed>  $rekapRows
-     * @return array{hari_kerja: int, masuk_kerja: int, tidak_hadir: int}
+     * @return array{hari_kerja: int, masuk_kerja: int, tidak_hadir: int, pola_hari_kerja: string, pola_hari_kerja_label: string}
      */
     public function previewRekapMetrics(int $karyawanId, string $bulanYm, array $rekapRows): array
     {
         $karyawanMeta = MasterKaryawan::select('id_jabatan', 'id_department', 'grade')->find($karyawanId);
-        $idJabatan = $karyawanMeta ? (int) $karyawanMeta->id_jabatan : null;
+        $idJabatan = $karyawanMeta && $karyawanMeta->id_jabatan !== null ? (int) $karyawanMeta->id_jabatan : null;
         $idDepartment = $karyawanMeta ? (int) $karyawanMeta->id_department : null;
         $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
+        $pola = PayrollWorkingDaysService::resolvePolaHariKerja($idJabatan, $bulanYm);
 
         $masukKerja = PayrollWorkingDaysService::collectMasukKerjaDates(
             $rekapRows,
@@ -188,6 +190,8 @@ class MonthlyAbsensiGenerateOrchestrator
             'hari_kerja' => $hariKerjaExpected,
             'masuk_kerja' => $masukCount,
             'tidak_hadir' => max(0, $hariKerjaExpected - $masukCount),
+            'pola_hari_kerja' => $pola,
+            'pola_hari_kerja_label' => PengaturanHariKerjaAbsensi::POLA_LABELS[$pola] ?? $pola,
         ];
     }
 
@@ -294,6 +298,8 @@ class MonthlyAbsensiGenerateOrchestrator
                         'nama' => $employee->nama_lengkap,
                         'status' => 'would_generate',
                         'message' => 'Simulasi — tidak disimpan.',
+                        'pola_hari_kerja' => $metrics['pola_hari_kerja'],
+                        'pola_hari_kerja_label' => $metrics['pola_hari_kerja_label'],
                         'hari_kerja' => $metrics['hari_kerja'],
                         'masuk_kerja' => $metrics['masuk_kerja'],
                         'tidak_hadir' => $metrics['tidak_hadir'],
