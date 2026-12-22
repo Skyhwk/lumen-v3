@@ -217,7 +217,8 @@ class SamplerTrackingController extends Controller
         (new \App\Services\SamplerTrackingTroubleService())->assertAllowed($member->sampler_id, $member->session->tanggal_sampling, $member->sampler_tracking_session_id);
         $this->validate($request, [
             'member_id' => 'required',
-            'event_type' => 'required|in:departure,checkin,checkout,return,meet_pic,start_sampling',
+            'event_type' => 'required|in:departure,checkin,checkout,return,meet_pic,start_sampling,checkpoint',
+            'checkpoint_key' => 'required_if:event_type,checkpoint|nullable|string|max:32',
             'latitude' => 'nullable',
             'longitude' => 'nullable',
             'photo' => 'nullable',
@@ -739,6 +740,7 @@ class SamplerTrackingController extends Controller
             ? (($this->trackingRowEventField($lastEvent, 'event_type') ?: '-') . ' - ' . ($this->trackingRowEventField($lastEvent, 'event_at') ?: '-'))
             : '-';
 
+        $row['checkpoints'] = \App\Services\SamplerTrackingCheckpoint::forTrackingRow($row);
         $row['tracking_status'] = 'overdue';
         if (!empty($row['trouble']['reopened_at'] ?? null)) {
             $row['tracking_status'] = $this->service->resolveTrackingStatus(

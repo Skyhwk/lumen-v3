@@ -811,10 +811,18 @@ class SamplerTrackingService
                         $sessionDate
                     );
                 });
-            })->sortBy('id')->sortBy('event_at')->unique('event_type');
+            })->sortBy('id')->sortBy('event_at')->unique(function ($event) {
+                return $event->event_type === SamplerTrackingCheckpoint::EVENT_TYPE
+                    ? 'checkpoint:' . (string) ($event->checkpoint_key ?: $event->event_at)
+                    : $event->event_type;
+            });
 
             foreach ($events as $event) {
-                $existing = $member->events()->where('event_type', $event->event_type)->first();
+                $existingQuery = $member->events()->where('event_type', $event->event_type);
+                if ($event->event_type === SamplerTrackingCheckpoint::EVENT_TYPE) {
+                    $existingQuery->where('checkpoint_key', $event->checkpoint_key);
+                }
+                $existing = $existingQuery->first();
                 if ($existing) {
                     if ((int) $existing->is_auto === 1
                         && strpos((string) $existing->note, 'sumber event #' . $event->id) === false) {
@@ -1756,21 +1764,20 @@ class SamplerTrackingService
         };
 
         $dates = [$date];
-        if ($hasSamplerFilter) {
-            // Read only duration metadata for older work, not its full photo/event history.
-            $ongoing = SamplerTrackingMember::with('session')->where('is_active', true)->where($memberFilter)
-                ->whereHas('session', function ($query) use ($date) {
-                    $query->where('is_active', true)
-                        ->where(function ($q) {
-                            $q->whereNull('nama_perusahaan')
-                                ->orWhereRaw('LOWER(TRIM(nama_perusahaan)) != ?', ['cuti']);
-                        })
-                        ->whereDate('tanggal_sampling', '<', $date);
-                })->get();
-            foreach ($ongoing as $member) {
-                if (Carbon::parse($member->session->tanggal_sampling)->addDays(max(0, SamplerTrackingActivity::duration($member) - 1))->toDateString() >= $date) {
-                    $dates[] = $member->session->tanggal_sampling;
-                }
+        // Read only duration metadata for older work, not its full photo/event history.
+        $ongoing = SamplerTrackingMember::with('session')->where('is_active', true)
+            ->when($hasSamplerFilter, $memberFilter)
+            ->whereHas('session', function ($query) use ($date) {
+                $query->where('is_active', true)
+                    ->where(function ($q) {
+                        $q->whereNull('nama_perusahaan')
+                            ->orWhereRaw('LOWER(TRIM(nama_perusahaan)) != ?', ['cuti']);
+                    })
+                    ->whereDate('tanggal_sampling', '<', $date);
+            })->get();
+        foreach ($ongoing as $member) {
+            if (Carbon::parse($member->session->tanggal_sampling)->addDays(max(0, SamplerTrackingActivity::duration($member) - 1))->toDateString() >= $date) {
+                $dates[] = $member->session->tanggal_sampling;
             }
         }
 
@@ -1828,20 +1835,27 @@ class SamplerTrackingService
         }
 
         // Consolidate first so shorter orders at the same stop are not dropped during multi-day work.
-        return $this->attachSessionActivityOpenFlags(
-            $this->attachSessionStartSampling($this->attachSessionPicContacts(
-                $this->consolidateActivities($this->applyRouteOverrides($sessions, $date, $samplerId, $samplerName))
-                    ->filter(function ($session) use ($date, $samplerId, $samplerName) {
-                        if ($session->tanggal_sampling === $date) return true;
-                        return $session->activeMembers->contains(function ($member) use ($session, $date, $samplerId, $samplerName) {
-                            $own = $samplerId ? (string) $member->sampler_id === (string) $samplerId : $member->sampler_name === $samplerName;
-                            return $own && !SamplerTrackingActivity::hasEvent($member, 'return')
-                                && Carbon::parse($session->tanggal_sampling)->addDays(max(0, SamplerTrackingActivity::duration($member) - 1))->toDateString() >= $date;
-                        });
-                    })->values()
-            )),
-            $samplerId,
-            $samplerName
+        return SamplerTrackingCheckpoint::attachToSessions(
+            $this->attachSessionActivityOpenFlags(
+                $this->attachSessionStartSampling($this->attachSessionPicContacts(
+                    $this->consolidateActivities($this->applyRouteOverrides($sessions, $date, $samplerId, $samplerName))
+                        ->filter(function ($session) use ($date, $samplerId, $samplerName, $hasSamplerFilter) {
+                            if ($session->tanggal_sampling === $date) return true;
+                            return $session->activeMembers->contains(function ($member) use ($session, $date, $samplerId, $samplerName, $hasSamplerFilter) {
+                                if ($hasSamplerFilter) {
+                                    $own = $samplerId ? (string) $member->sampler_id === (string) $samplerId : $member->sampler_name === $samplerName;
+                                    if (!$own) {
+                                        return false;
+                                    }
+                                }
+                                return !SamplerTrackingActivity::hasEvent($member, 'return')
+                                    && Carbon::parse($session->tanggal_sampling)->addDays(max(0, SamplerTrackingActivity::duration($member) - 1))->toDateString() >= $date;
+                            });
+                        })->values()
+                )),
+                $samplerId,
+                $samplerName
+            )
         );
     }
 
@@ -2237,6 +2251,12 @@ public function buildTrackingRows($sessions)
                 $row['jam_selesai'],
                 $row['duration_values']->max()
             ),
+            'checkpoints' => SamplerTrackingCheckpoint::forTrackingRow([
+                'tanggal_sampling' => $row['date'],
+                'members' => $row['members']->unique('id')->values(),
+                'events' => $row['events']->values(),
+                'durasi' => $row['duration_values']->max(),
+            ]),
         ];
     })->filter(function ($row) {
         if (strtolower(trim($row['nama_perusahaan'] ?? '')) === 'cuti') {
@@ -3422,6 +3442,9 @@ public function buildTrackingRows($sessions)
             }
 
             $eventType = $payload['event_type'];
+            if ($eventType === SamplerTrackingCheckpoint::EVENT_TYPE) {
+                return $this->storeCheckpointEvent($member, $session, $payload);
+            }
             if ($eventType === 'meet_pic') {
                 return collect([$this->storeMeetPicEvent($member, $session, $payload)]);
             }
@@ -3567,6 +3590,155 @@ public function buildTrackingRows($sessions)
         $this->notifyTeamLockAfterFanout($source, $lockedTeammates);
 
         return $events;
+    }
+
+    protected function storeCheckpointEvent(SamplerTrackingMember $member, SamplerTrackingSession $session, array $payload)
+    {
+        $member->setRelation('events', SamplerTrackingEvent::where('sampler_tracking_member_id', $member->id)->get());
+        $duration = SamplerTrackingActivity::duration($member);
+        if (!SamplerTrackingCheckpoint::requiresCheckpoint($duration)) {
+            throw ValidationException::withMessages([
+                'event_type' => ['Checkpoint hanya untuk pekerjaan 24 jam atau lebih.'],
+            ]);
+        }
+        if (!SamplerTrackingActivity::hasEvent($member, 'checkin')) {
+            throw ValidationException::withMessages([
+                'event_type' => ['Check in dulu sebelum isi checkpoint.'],
+            ]);
+        }
+        if (SamplerTrackingActivity::hasEvent($member, 'checkout')) {
+            throw ValidationException::withMessages([
+                'event_type' => ['Checkpoint tidak bisa diisi setelah check out.'],
+            ]);
+        }
+
+        $checkpointKey = trim((string) ($payload['checkpoint_key'] ?? ''));
+        $slot = SamplerTrackingCheckpoint::slotByKey($session->tanggal_sampling, $duration, $checkpointKey);
+        if (!$slot) {
+            throw ValidationException::withMessages([
+                'checkpoint_key' => ['Slot checkpoint tidak valid untuk pekerjaan ini.'],
+            ]);
+        }
+
+        $eventAt = $payload['event_at'] ?? $this->now();
+        $windowStatus = SamplerTrackingCheckpoint::statusForSlot($slot, null, $eventAt);
+        $existing = SamplerTrackingCheckpoint::firstEventForSlot($member->events, $checkpointKey);
+        if ($existing && empty($windowStatus['can_submit'])) {
+            return collect([$existing]);
+        }
+
+        $activities = $this->eventActivities($member);
+        $activity = $activities->first(function ($item) use ($member) {
+            return in_array((int) $member->sampler_tracking_session_id, array_map('intval', $item->activity_session_ids ?? [$item->id]), true);
+        });
+        $teamMembers = SamplerTrackingMember::whereIn('sampler_tracking_session_id', $activity->activity_session_ids ?? [$member->sampler_tracking_session_id])
+            ->where('is_active', true)
+            ->get();
+        $teamEvents = SamplerTrackingEvent::whereIn('sampler_tracking_member_id', $teamMembers->pluck('id')->all())->get();
+        $teamFirst = SamplerTrackingCheckpoint::firstEventForSlot($teamEvents, $checkpointKey);
+        if ($teamFirst && !$existing) {
+            return $this->copyTeamCheckpointToMembers($member, $teamMembers, $teamFirst, $slot, $checkpointKey);
+        }
+
+        $photos = $this->storePhotos($payload['photos'] ?? null);
+        if (count($photos) === 0 && !empty($payload['photo'])) {
+            $singlePhoto = $this->storePhoto($payload['photo']);
+            if ($singlePhoto) {
+                $photos[] = $singlePhoto;
+            }
+        }
+        if (count($photos) === 0) {
+            throw ValidationException::withMessages([
+                'photo' => ['Selfie checkpoint wajib diambil.'],
+            ]);
+        }
+
+        $status = $windowStatus;
+        if (empty($status['can_submit'])) {
+            $open = Carbon::parse($slot['scheduled_at'], 'Asia/Jakarta');
+            $close = Carbon::parse($slot['closes_at'], 'Asia/Jakarta');
+            $at = Carbon::parse($eventAt, 'Asia/Jakarta');
+            $message = 'Isi checkpoint sebelumnya dulu.';
+            if ($at->lt($open)) {
+                $message = 'Checkpoint ini belum waktunya.';
+            } elseif ($at->gte($close)) {
+                $message = 'Checkpoint ini sudah lewat waktunya. Slot dibiarkan kosong.';
+            }
+            throw ValidationException::withMessages([
+                'event_type' => [$message],
+            ]);
+        }
+
+        $members = $teamMembers
+            ->filter(function ($target) use ($checkpointKey, $member) {
+                $logicalDuration = SamplerTrackingActivity::duration($target);
+                if (!SamplerTrackingCheckpoint::requiresCheckpoint($logicalDuration)) {
+                    return false;
+                }
+                $events = SamplerTrackingEvent::where('sampler_tracking_member_id', $target->id)->get();
+                if ($events->contains('event_type', 'checkout')) {
+                    return false;
+                }
+                if ((int) $target->id === (int) $member->id) {
+                    return true;
+                }
+                return !SamplerTrackingCheckpoint::firstEventForSlot($events, $checkpointKey);
+            })
+            ->values();
+
+        $photo = $photos[0] ?? null;
+        $latitude = $this->normalizeCoordinate($payload['latitude'] ?? $payload['lat'] ?? null);
+        $longitude = $this->normalizeCoordinate($payload['longitude'] ?? $payload['longi'] ?? $payload['long'] ?? null);
+        $movementGroup = $member->current_movement_group ?: $this->makeMovementGroupCode($member->session);
+        $eventModel = new SamplerTrackingEvent();
+        $events = [];
+
+        foreach ($members as $targetMember) {
+            $events[] = SamplerTrackingEvent::create($this->onlyExistingColumns($eventModel->getTable(), [
+                'sampler_tracking_session_id' => $targetMember->sampler_tracking_session_id,
+                'sampler_tracking_member_id' => $targetMember->id,
+                'triggered_by_member_id' => $member->id,
+                'event_type' => SamplerTrackingCheckpoint::EVENT_TYPE,
+                'checkpoint_key' => $checkpointKey,
+                'checkpoint_scheduled_at' => $slot['scheduled_at'],
+                'movement_group' => $movementGroup,
+                'latitude' => $latitude,
+                'longitude' => $longitude,
+                'photo' => $photo,
+                'photos' => count($photos) > 0 ? json_encode($photos) : null,
+                'note' => $payload['note'] ?? $slot['label'],
+                'is_auto' => $targetMember->id !== $member->id,
+                'sequence_no' => $this->nextSequence($targetMember->id),
+                'event_at' => $eventAt,
+            ]));
+        }
+
+        foreach (collect($events)->groupBy('sampler_tracking_session_id') as $sessionId => $sessionEvents) {
+            SamplerTrackingHistory::append((int) $sessionId, 'activity_recorded', [
+                'event_type' => SamplerTrackingCheckpoint::EVENT_TYPE,
+                'checkpoint_key' => $checkpointKey,
+                'event_at' => (string) ($sessionEvents->first()->event_at ?? $this->now()),
+                'triggered_by' => [
+                    'member_id' => (int) $member->id,
+                    'sampler_id' => $member->sampler_id,
+                    'name' => $member->sampler_name,
+                    'effective_duration' => $member->effective_duration,
+                ],
+                'state' => SamplerTrackingHistory::snapshot(SamplerTrackingSession::findOrFail($sessionId)),
+                'affected' => $sessionEvents->map(function ($event) {
+                    $target = SamplerTrackingMember::find($event->sampler_tracking_member_id);
+                    return [
+                        'event_id' => (int) $event->id,
+                        'member_id' => (int) $event->sampler_tracking_member_id,
+                        'sampler_id' => $target ? $target->sampler_id : null,
+                        'name' => $target ? $target->sampler_name : null,
+                        'automatic' => (bool) $event->is_auto,
+                    ];
+                })->values()->all(),
+            ]);
+        }
+
+        return collect($events);
     }
 
     protected function storeMeetPicEvent(SamplerTrackingMember $member, SamplerTrackingSession $session, array $payload)
@@ -4382,8 +4554,12 @@ public function buildTrackingRows($sessions)
         $eventAt = null,
         $sessionDate = null
     ): bool {
-        if (!$this->eventMatchesSessionDate($eventAt, $sessionDate)) {
+        if ($eventType !== SamplerTrackingCheckpoint::EVENT_TYPE && !$this->eventMatchesSessionDate($eventAt, $sessionDate)) {
             return false;
+        }
+
+        if ($eventType === SamplerTrackingCheckpoint::EVENT_TYPE) {
+            return true;
         }
 
         if (in_array($eventType, ['departure', 'checkin'], true)) {
@@ -4417,6 +4593,77 @@ public function buildTrackingRows($sessions)
         return trim(($sourceEvent->note ?: '') . "\n" . $reason . '; sumber event #' . $sourceEvent->id . '.');
     }
 
+    protected function copyTeamCheckpointToMembers(
+        SamplerTrackingMember $member,
+        $teamMembers,
+        $sourceEvent,
+        array $slot,
+        string $checkpointKey
+    ) {
+        $copiedForMember = null;
+        $eventModel = new SamplerTrackingEvent();
+
+        foreach ($teamMembers as $target) {
+            if (!SamplerTrackingCheckpoint::requiresCheckpoint(SamplerTrackingActivity::duration($target))) {
+                continue;
+            }
+            $events = SamplerTrackingEvent::where('sampler_tracking_member_id', $target->id)->get();
+            if ($events->contains('event_type', 'checkout')) {
+                continue;
+            }
+            $existing = SamplerTrackingCheckpoint::firstEventForSlot($events, $checkpointKey);
+            if ($existing) {
+                if ((int) $target->id === (int) $member->id) {
+                    $copiedForMember = $existing;
+                }
+                continue;
+            }
+
+            $copied = SamplerTrackingEvent::create($this->onlyExistingColumns($eventModel->getTable(), [
+                'sampler_tracking_session_id' => $target->sampler_tracking_session_id,
+                'sampler_tracking_member_id' => $target->id,
+                'triggered_by_member_id' => $sourceEvent->triggered_by_member_id ?: $sourceEvent->sampler_tracking_member_id,
+                'event_type' => SamplerTrackingCheckpoint::EVENT_TYPE,
+                'checkpoint_key' => $checkpointKey,
+                'checkpoint_scheduled_at' => $sourceEvent->checkpoint_scheduled_at ?: $slot['scheduled_at'],
+                'movement_group' => $target->current_movement_group ?: $sourceEvent->movement_group,
+                'latitude' => $sourceEvent->latitude,
+                'longitude' => $sourceEvent->longitude,
+                'photo' => $sourceEvent->photo,
+                'photos' => $sourceEvent->photos,
+                'note' => $this->inheritedTeamEventNote($sourceEvent, 'Salinan otomatis tim'),
+                'is_auto' => true,
+                'sequence_no' => $this->nextSequence($target->id),
+                'event_at' => $sourceEvent->event_at,
+            ]));
+            SamplerTrackingHistory::append((int) $target->sampler_tracking_session_id, 'activity_inherited', [
+                'event_id' => (int) $copied->id,
+                'source_event_id' => (int) $sourceEvent->id,
+                'event_type' => $copied->event_type,
+                'event_at' => $copied->event_at,
+                'triggered_by_member_id' => $copied->triggered_by_member_id,
+                'affected' => [[
+                    'member_id' => (int) $target->id,
+                    'sampler_id' => $target->sampler_id,
+                    'name' => $target->sampler_name,
+                    'effective_duration' => $target->effective_duration,
+                ]],
+            ]);
+            if ((int) $target->id === (int) $member->id) {
+                $copiedForMember = $copied;
+            }
+        }
+
+        if (!$copiedForMember) {
+            $copiedForMember = SamplerTrackingCheckpoint::firstEventForSlot(
+                SamplerTrackingEvent::where('sampler_tracking_member_id', $member->id)->get(),
+                $checkpointKey
+            );
+        }
+
+        return collect($copiedForMember ? [$copiedForMember] : []);
+    }
+
     /**
      * Copy each already-completed milestone in a session to a member who was
      * assigned later. The original event stays untouched and remains the
@@ -4438,23 +4685,38 @@ public function buildTrackingRows($sessions)
             return;
         }
 
-        $existingTypes = SamplerTrackingEvent::where('sampler_tracking_member_id', $member->id)
+        $existingEvents = SamplerTrackingEvent::where('sampler_tracking_member_id', $member->id)->get();
+        $existingTypes = $existingEvents
             ->pluck('event_type')
+            ->filter()
+            ->unique()
+            ->values();
+        $existingCheckpointKeys = $existingEvents
+            ->where('event_type', SamplerTrackingCheckpoint::EVENT_TYPE)
+            ->pluck('checkpoint_key')
             ->filter()
             ->unique()
             ->values();
 
         $sourceEvents = SamplerTrackingEvent::where('sampler_tracking_session_id', $member->sampler_tracking_session_id)
             ->whereIn('sampler_tracking_member_id', $teammateIds->all())
-            ->when($existingTypes->isNotEmpty(), function ($query) use ($existingTypes) {
-                $query->whereNotIn('event_type', $existingTypes->all());
-            })
             ->orderBy('event_type')
             ->orderBy('is_auto')
             ->orderBy('event_at')
             ->orderBy('id')
             ->get()
-            ->groupBy('event_type')
+            ->filter(function ($event) use ($existingTypes, $existingCheckpointKeys) {
+                if ($event->event_type === SamplerTrackingCheckpoint::EVENT_TYPE) {
+                    return !$existingCheckpointKeys->contains((string) $event->checkpoint_key);
+                }
+
+                return !$existingTypes->contains($event->event_type);
+            })
+            ->groupBy(function ($event) {
+                return $event->event_type === SamplerTrackingCheckpoint::EVENT_TYPE
+                    ? 'checkpoint:' . (string) ($event->checkpoint_key ?: $event->event_at)
+                    : $event->event_type;
+            })
             ->map(function ($events) {
                 // Prefer the manually recorded event over its automatic team copies.
                 return $events->first();
@@ -4489,6 +4751,8 @@ public function buildTrackingRows($sessions)
                 'sampler_tracking_member_id' => $member->id,
                 'triggered_by_member_id' => $sourceEvent->triggered_by_member_id ?: $sourceEvent->sampler_tracking_member_id,
                 'event_type' => $sourceEvent->event_type,
+                'checkpoint_key' => $sourceEvent->checkpoint_key,
+                'checkpoint_scheduled_at' => $sourceEvent->checkpoint_scheduled_at,
                 'movement_group' => $member->current_movement_group ?: $sourceEvent->movement_group,
                 'latitude' => $sourceEvent->latitude,
                 'longitude' => $sourceEvent->longitude,
@@ -5196,19 +5460,22 @@ public function buildTrackingRows($sessions)
                     if (!$this->memberMatchesJadwalSampler($member, $jadwalRows)) {
                         $removedEvents = SamplerTrackingEvent::where('sampler_tracking_member_id', $member->id)
                             ->where('is_auto', 1)->get();
-                        if ($removedEvents->isNotEmpty()) {
+                        $eventsToDelete = $removedEvents->reject(function ($event) use ($member) {
+                            return $this->departureIsUsedByActiveCheckin($event, $member);
+                        });
+                        if ($eventsToDelete->isNotEmpty()) {
                             SamplerTrackingHistory::append((int) $session->id, 'automatic_events_removed', [
                                 'reason' => 'member_no_longer_in_schedule',
                                 'member_id' => (int) $member->id, 'sampler_name' => $member->sampler_name,
-                                'events' => $removedEvents->map(function ($event) {
+                                'events' => $eventsToDelete->map(function ($event) {
                                     return ['event_id' => (int) $event->id, 'event_type' => $event->event_type,
                                         'event_at' => $event->event_at, 'triggered_by_member_id' => $event->triggered_by_member_id];
                                 })->all(),
                             ]);
                         }
-                        SamplerTrackingEvent::where('sampler_tracking_member_id', $member->id)
-                            ->where('is_auto', 1)
-                            ->delete();
+                        if ($eventsToDelete->isNotEmpty()) {
+                            SamplerTrackingEvent::whereIn('id', $eventsToDelete->pluck('id'))->delete();
+                        }
                         continue;
                     }
 
@@ -5223,6 +5490,9 @@ public function buildTrackingRows($sessions)
                             : null;
                         if ($triggerMember
                             && !$this->membersShareSessionJadwalTeam($session, $member, $triggerMember)) {
+                            if ($this->departureIsUsedByActiveCheckin($event, $member)) {
+                                continue;
+                            }
                             SamplerTrackingHistory::append((int) $session->id, 'automatic_events_removed', [
                                 'reason' => 'different_schedule_team',
                                 'member_id' => (int) $member->id, 'sampler_name' => $member->sampler_name,
@@ -5292,6 +5562,48 @@ public function buildTrackingRows($sessions)
                 )['kendaraan_display'];
             }
         }
+    }
+
+    protected function departureIsUsedByActiveCheckin(SamplerTrackingEvent $departure, SamplerTrackingMember $member): bool
+    {
+        if ($departure->event_type !== 'departure' || !$member->sampler_id || !$departure->event_at) {
+            return false;
+        }
+
+        $checkins = SamplerTrackingEvent::with('member.session')
+            ->where('event_type', 'checkin')
+            ->where('event_at', '>=', $departure->event_at)
+            ->whereHas('member', function ($query) use ($member) {
+                $query->where('sampler_id', $member->sampler_id)
+                    ->where('is_active', true)
+                    ->whereHas('session', function ($sessionQuery) {
+                        $sessionQuery->where('is_active', true);
+                    });
+            })
+            ->orderBy('event_at')
+            ->orderBy('id')
+            ->get();
+
+        foreach ($checkins as $checkin) {
+            $checkinMember = $checkin->member;
+            $checkinSession = $checkinMember ? $checkinMember->session : null;
+            if (!$checkinMember || !$checkinSession) {
+                continue;
+            }
+
+            $checkinJadwalRows = $this->jadwalRowsForSessionTeam($checkinSession);
+            if (!$this->memberMatchesJadwalSampler($checkinMember, $checkinJadwalRows)) {
+                continue;
+            }
+
+            $checkinMember->setRelation('events', collect([$checkin]));
+            $usedDeparture = $this->departureForMember($checkinMember, $checkinSession->tanggal_sampling);
+            if ($usedDeparture && (int) $usedDeparture->id === (int) $departure->id) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     protected function jadwalRowsForSessionTeam(SamplerTrackingSession $session)
