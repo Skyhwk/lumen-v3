@@ -11,6 +11,7 @@ use App\Models\OrderDetail;
 use App\Models\Invoice;
 use App\Http\Controllers\Controller;
 use App\Services\DateColumnFilterService;
+use App\Services\InvoiceMetaHistoryService;
 use App\Services\InvoiceNumber;
 use App\Services\RenderInvoice;
 use Illuminate\Http\Request;
@@ -40,6 +41,18 @@ class CreateInvoiceController extends Controller
                 'error' => $e->getMessage(),
             ];
         }
+    }
+
+    public function metaHistory(Request $request)
+    {
+        $noInvoice = trim((string) $request->input('no_invoice', ''));
+        if ($noInvoice === '') {
+            return response()->json(['message' => 'No. Invoice wajib diisi', 'data' => []], 422);
+        }
+
+        return response()->json([
+            'data' => InvoiceMetaHistoryService::get($noInvoice),
+        ], 200);
     }
 
     public function forceGenerate(Request $request)
@@ -226,6 +239,8 @@ class CreateInvoiceController extends Controller
             Invoice::where('no_invoice', $noInvoice)
                 ->where('is_active', true)
                 ->update(['is_proforma_invoice' => 1]);
+
+            InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_SWITCH_PROFORMA, $this->karyawan);
 
             $invoice->refresh();
 
@@ -497,6 +512,7 @@ class CreateInvoiceController extends Controller
                     ], $proformaFields);
                 }
                 DB::table('invoice')->insert($insert);
+                InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_CREATE);
 
                 app(RenderInvoice::class)->renderInvoicePair($noInvoice);
 

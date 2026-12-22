@@ -6,6 +6,7 @@ use SimpleSoftwareIO\QrCode\Facades\QrCode;
 use App\Models\Invoice;
 use App\Models\RecordPembayaranInvoice;
 use App\Http\Controllers\Controller;
+use App\Services\InvoiceMetaHistoryService;
 use App\Models\SummaryInvoice;
 use App\Services\DateColumnFilterService;
 use App\Services\RenderInvoice;
@@ -139,6 +140,18 @@ class InvoiceController extends Controller
         ;
     }
 
+    public function metaHistory(Request $request)
+    {
+        $noInvoice = trim((string) $request->input('no_invoice', ''));
+        if ($noInvoice === '') {
+            return response()->json(['message' => 'No. Invoice wajib diisi', 'data' => []], 422);
+        }
+
+        return response()->json([
+            'data' => InvoiceMetaHistoryService::get($noInvoice),
+        ], 200);
+    }
+
     public function pelunasan(Request $request)
     {
         DB::beginTransaction();
@@ -192,6 +205,11 @@ class InvoiceController extends Controller
                 'keterangan_pelunasan' => $request->keterangan_pelunasan,
             ];
 
+            $wasProforma = Invoice::where('no_invoice', $request->no_invoice)
+                ->where('is_active', true)
+                ->where('is_proforma_invoice', 1)
+                ->exists();
+
             // Lunas / kelebihan → keluar dari status proforma
             if ((float) $sisaPembayaran <= 0) {
                 $update['is_proforma_invoice'] = 0;
@@ -199,6 +217,24 @@ class InvoiceController extends Controller
 
             Invoice::where('no_invoice', $request->no_invoice)
                 ->update($update);
+
+            $tglInvoiceLama = InvoiceMetaHistoryService::applyInvoiceDateOnPelunasan(
+                $request->no_invoice,
+                $request->tgl_pelunasan
+            );
+            InvoiceMetaHistoryService::append(
+                $request->no_invoice,
+                InvoiceMetaHistoryService::ACTION_PELUNASAN,
+                $this->karyawan,
+                $tglInvoiceLama ? ['tgl_invoice_lama' => $tglInvoiceLama] : []
+            );
+            if ((float) $sisaPembayaran <= 0 && $wasProforma) {
+                InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_SWITCH_INVOICE, $this->karyawan);
+            }
+
+            if ($tglInvoiceLama) {
+                (new RenderInvoice())->renderInvoice($request->no_invoice);
+            }
 
             // Token link tetap; fileName_pdf diganti ke PDF final saat lunas.
             if ((float) $sisaPembayaran <= 0) {
@@ -241,6 +277,8 @@ class InvoiceController extends Controller
                 ]
             );
 
+        InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_VOID, $this->karyawan);
+
         return response()->json([
             'message' => "Invoice " . $request->no_invoice . " Has Been Rejected."
         ]);
@@ -254,6 +292,8 @@ class InvoiceController extends Controller
                     'tgl_jatuh_tempo' => $request->tgl_jatuh_tempo,
                 ]
             );
+
+        InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_EDIT, $this->karyawan);
 
         return response()->json([
             'message' => "Invoice " . $request->no_invoice . " Has Been Updated."

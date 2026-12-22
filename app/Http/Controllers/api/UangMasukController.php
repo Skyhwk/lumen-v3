@@ -13,7 +13,9 @@ use App\Models\Withdraw;
 use App\Models\OrderHeader;
 use App\Models\SalesInDetail;
 use App\Models\RecordPembayaranInvoice;
+use App\Services\InvoiceMetaHistoryService;
 use App\Services\PpiNotification;
+use App\Services\RenderInvoice;
 use Illuminate\Support\Facades\Log;
 
 class UangMasukController extends Controller
@@ -107,6 +109,7 @@ class UangMasukController extends Controller
             $salesIn = SalesIn::where('id', $request->id)->first();
 
             foreach ($request->nilai_pelunasan as $no_invoice => $nilai_pelunasan) {
+                $wasProforma = false;
                 $listPenawaran = null;
                 if (!$request->no_penawaran) { // mode invoice
                     $listPenawaran = Invoice::where(['no_invoice' => $no_invoice, 'is_active' => true])->get();
@@ -220,11 +223,42 @@ class UangMasukController extends Controller
                         ->where('is_active', true)
                         ->get(['pelanggan_id', 'no_proforma_invoice', 'is_proforma_invoice']);
 
+                    $wasProforma = $aktifInvoice->contains(fn ($row) => (int) ($row->is_proforma_invoice ?? 0) === 1);
+
                     Invoice::where('no_invoice', $no_invoice)
                         ->where('is_active', true)
                         ->update(['is_proforma_invoice' => 0]);
 
-                    // Sync link portal ke PDF Invoice final (token tetap sama).
+                    $pelangganId = $aktifInvoice->pluck('pelanggan_id')->filter()->first();
+                    if ($pelangganId) {
+                        $lunasForNotify[$no_invoice] = [
+                            'no_invoice' => $no_invoice,
+                            'no_proforma_invoice' => $aktifInvoice->pluck('no_proforma_invoice')->filter()->first(),
+                            'pelanggan_id' => $pelangganId,
+                        ];
+                    }
+                }
+
+                $tglInvoiceLama = InvoiceMetaHistoryService::applyInvoiceDateOnPelunasan(
+                    $no_invoice,
+                    $salesIn->tanggal_masuk
+                );
+                InvoiceMetaHistoryService::append(
+                    $no_invoice,
+                    InvoiceMetaHistoryService::ACTION_PELUNASAN,
+                    $this->karyawan,
+                    $tglInvoiceLama ? ['tgl_invoice_lama' => $tglInvoiceLama] : []
+                );
+                if (!empty($wasProforma)) {
+                    InvoiceMetaHistoryService::append($no_invoice, InvoiceMetaHistoryService::ACTION_SWITCH_INVOICE, $this->karyawan);
+                }
+
+                if ($tglInvoiceLama) {
+                    (new RenderInvoice())->renderInvoice($no_invoice);
+                }
+
+                // Sync link portal ke PDF Invoice final (token tetap sama).
+                if ((float) $sisaPembayaran <= 0) {
                     $finalRow = Invoice::where('no_invoice', $no_invoice)
                         ->where('is_active', true)
                         ->first(['id_token', 'upload_file', 'filename']);
@@ -236,15 +270,6 @@ class UangMasukController extends Controller
                             ->where('id', $finalRow->id_token)
                             ->where('quotation_status', 'INVOICE')
                             ->update(['fileName_pdf' => $finalPdf]);
-                    }
-
-                    $pelangganId = $aktifInvoice->pluck('pelanggan_id')->filter()->first();
-                    if ($pelangganId) {
-                        $lunasForNotify[$no_invoice] = [
-                            'no_invoice' => $no_invoice,
-                            'no_proforma_invoice' => $aktifInvoice->pluck('no_proforma_invoice')->filter()->first(),
-                            'pelanggan_id' => $pelangganId,
-                        ];
                     }
                 }
 
@@ -370,10 +395,13 @@ class UangMasukController extends Controller
                 return (float) ($row->nilai_pelunasan ?? 0);
             });
             $masihBelumLunas = $tagihan <= 0 || $pelunasan <= 0 || ($tagihan - $pelunasan) > 10;
-            if ($masihBelumLunas && $aktifRows->contains(fn ($row) => !empty($row->no_proforma_invoice))) {
+            $wasFinal = $aktifRows->contains(fn ($row) => (int) ($row->is_proforma_invoice ?? 0) !== 1);
+            InvoiceMetaHistoryService::append($noInvoiceKey, InvoiceMetaHistoryService::ACTION_HAPUS_PEMBAYARAN, $this->karyawan);
+            if ($masihBelumLunas && $wasFinal && $aktifRows->contains(fn ($row) => !empty($row->no_proforma_invoice))) {
                 Invoice::where('no_invoice', $noInvoiceKey)
                     ->where('is_active', true)
                     ->update(['is_proforma_invoice' => 1]);
+                InvoiceMetaHistoryService::append($noInvoiceKey, InvoiceMetaHistoryService::ACTION_SWITCH_PROFORMA, $this->karyawan);
             }
 
             // UPDATE SALES IN
