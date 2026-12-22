@@ -201,14 +201,12 @@ class UpdateAbsensiController extends Controller
                     ]);
             }
 
-            $karyawanMeta = MasterKaryawan::select('id_jabatan', 'grade')->find($request->id_karyawan);
-            $idJabatan = $karyawanMeta && $karyawanMeta->id_jabatan !== null ? (int) $karyawanMeta->id_jabatan : null;
+            $karyawan_id = $request->id_karyawan;
+            $bulan = explode("-", $request->bulan);
+            $karyawanMeta = MasterKaryawan::select('id_jabatan', 'id_department', 'grade')->find($request->id_karyawan);
+            $idJabatan = $karyawanMeta ? (int) $karyawanMeta->id_jabatan : null;
+            $idDepartment = $karyawanMeta ? (int) $karyawanMeta->id_department : null;
             $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
-
-            if (!PayrollWorkingDaysService::usesAssignedShifts($idJabatan, (string) $request->bulan)
-                && !RekapLiburKalender::where('tahun', $bulan[0])->where('is_active', true)->exists()) {
-                throw new \RuntimeException('Kalender hari kerja belum di set untuk tahun ' . $bulan[0] . '.');
-            }
 
             $rekapRows = [];
             foreach ($request->tanggal as $key => $value) {
@@ -224,14 +222,16 @@ class UpdateAbsensiController extends Controller
                 $idJabatan,
                 $request->bulan,
                 (int) $request->id_karyawan,
-                $grade
+                $grade,
+                $idDepartment
             );
 
             $hariKerjaExpected = PayrollWorkingDaysService::expectedHariKerjaForKaryawan(
                 (int) $request->id_karyawan,
                 $idJabatan,
                 $request->bulan,
-                $grade
+                $grade,
+                $idDepartment
             );
 
             RekapMasukKerja::insert([
