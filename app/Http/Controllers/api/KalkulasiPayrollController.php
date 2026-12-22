@@ -17,6 +17,7 @@ use App\Services\PayrollRecordSyncService;
 use App\Services\Payroll\MaternityLeavePayrollService;
 use App\Services\Payroll\PayrollTrainingSpecialLeaveService;
 use App\Services\Payroll\PayrollWorkingDaysService;
+use App\Services\Payroll\PayrollHeaderGeneratorService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
@@ -557,46 +558,12 @@ class KalkulasiPayrollController extends Controller
                 ], 403);
             }
 
-            $conn_latestPayroll = new PayrollHeader;
-            $latestPayroll = PayrollHeader::orderBy('id', 'desc')->first();
-            
-            $currentYear = date('y');
-            $currentMonth = date('m');
-            
-            $romanMonth = [
-                '01' => 'I', '02' => 'II', '03' => 'III', '04' => 'IV',
-                '05' => 'V', '06' => 'VI', '07' => 'VII', '08' => 'VIII',
-                '09' => 'IX', '10' => 'X', '11' => 'XI', '12' => 'XII'
-            ];
-            
-            if ($latestPayroll) {
-                $lastKodePayroll = $latestPayroll->no_document;
-                $lastYear = substr($lastKodePayroll, 8, 2);
-                $lastNumber = intval(substr($lastKodePayroll, -3));
-                
-                if ($lastYear == $currentYear) {
-                    $newNumber = $lastNumber + 1;
-                } else {
-                    $newNumber = 1;
-                }
-            } else {
-                $newNumber = 1;
-            }
-            
-            $no_document = sprintf("ISL/PRL/%s-%s/%03d", 
-            $currentYear, 
-            $romanMonth[$currentMonth], 
-            $newNumber
-        );
-        
-        $payrollHeader = new PayrollHeader();
-        $payrollHeader->periode_payroll = $request->periode_payroll;
-        $payrollHeader->status_karyawan = $request->status_karyawan;
-        $payrollHeader->keterangan = $request->keterangan;
-        $payrollHeader->no_document = $no_document;
-        $payrollHeader->created_by = $this->karyawan;
-        $payrollHeader->created_at = DATE('Y-m-d H:i:s');
-        $payrollHeader->save();
+            (new PayrollHeaderGeneratorService(DB::connection()))->createManual(
+                $request->periode_payroll,
+                $request->status_karyawan,
+                $request->keterangan,
+                $this->karyawan
+            );
 
             $message = 'Generate Payroll data successfully';
 
