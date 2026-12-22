@@ -76,7 +76,8 @@ class InformasiOperasionalController extends Controller
                 DB::raw('MAX(sp.approved_at) as approved_at'),
                 DB::raw('MAX(sp.approved_by) as approved_by'),
                 DB::raw('MAX(sp.created_by) as created_by_sp'),
-                DB::raw('MAX(sp.google_maps_url) as google_maps_url')
+                DB::raw('MAX(sp.google_maps_url) as google_maps_url'),
+                DB::raw("(SELECT COALESCE(MAX(oh.is_revisi), 0) FROM order_header oh WHERE oh.no_document = {$jadwalTable}.no_quotation AND oh.is_active = 1) as is_revisi")
             )
             ->where($jadwalTable . '.is_active', true)
             ->where($jadwalTable . '.status', 1) // Fixed saja; Booking (0) tidak tampil di IO
@@ -112,7 +113,31 @@ class InformasiOperasionalController extends Controller
 
         $timIndex = IoPeralatanTimService::indexByTanggal($tanggal);
 
+        // Revisi membuat nomor quotation baru (akhiran R berikutnya), sedangkan
+        // order_header yang ditandai is_revisi tetap memakai nomor sebelumnya.
+        // Cocokkan berdasarkan nomor dasar quotation agar jadwal revisi ikut tertandai.
+        $revisionBases = [];
+        foreach (
+            DB::table('order_header')
+                ->where('is_active', 1)
+                ->where('is_revisi', 1)
+                ->pluck('no_document') as $document
+        ) {
+            $base = preg_replace('/R\d+$/i', '', trim((string) $document));
+            if ($base !== '') {
+                $revisionBases[$base] = true;
+            }
+        }
+
         return Datatables::of($query)
+            ->editColumn('is_revisi', function ($row) use ($revisionBases) {
+                if ((int) ($row->is_revisi ?? 0) === 1) {
+                    return 1;
+                }
+                $base = preg_replace('/R\d+$/i', '', trim((string) ($row->no_quotation ?? '')));
+
+                return $base !== '' && isset($revisionBases[$base]) ? 1 : 0;
+            })
             ->addColumn('lokasi_penempatan', function ($row) {
                 return $row->nama_cabang ?: 'HEAD OFFICE (Default)';
             })
