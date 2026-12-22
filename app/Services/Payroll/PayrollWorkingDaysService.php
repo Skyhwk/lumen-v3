@@ -279,21 +279,17 @@ class PayrollWorkingDaysService
         ?int $idJabatan,
         string $periodeYm,
         ?string $grade = null,
-        ?int $idDepartment = null
+        ?int $idDepartment = null,
+        ?iterable $rekapRows = null
     ): int {
-        $pola = self::resolvePolaHariKerja($idJabatan, $periodeYm);
-
-        if ($pola === PengaturanHariKerjaAbsensi::POLA_SHIFT) {
-            return count(self::assignedWorkDateIndex($karyawanId, $periodeYm, $grade));
-        }
-
-        if ($pola === PengaturanHariKerjaAbsensi::POLA_SENIN_SABTU) {
-            return count(self::eligibleWorkDateIndexForKaryawan($karyawanId, $periodeYm, $idJabatan, null, $grade));
-        }
-
-        $counts = self::calendarCountsForPeriod($periodeYm, $grade);
-
-        return $counts['mon_fri'];
+        return count(self::eligibleWorkDateIndexForKaryawan(
+            $karyawanId,
+            $periodeYm,
+            $idJabatan,
+            $rekapRows,
+            $grade,
+            $idDepartment
+        ));
     }
 
     /**
@@ -365,7 +361,7 @@ class PayrollWorkingDaysService
             return self::assignedWorkDateIndex($karyawanId, $periodeYm, $grade);
         }
 
-        $index = self::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade);
+        $index = self::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade, true);
 
         if ($pola !== PengaturanHariKerjaAbsensi::POLA_SENIN_SABTU) {
             return $index;
@@ -530,6 +526,7 @@ class PayrollWorkingDaysService
 
     /**
      * @param  iterable<int, array<string, mixed>>  $rekapRows
+     * @param  array<string, true>|null  $eligibleWorkDates
      * @return list<string>
      */
     public static function collectMasukKerjaDates(
@@ -538,11 +535,12 @@ class PayrollWorkingDaysService
         string $periodeYm,
         ?int $karyawanId = null,
         ?string $grade = null,
-        ?int $idDepartment = null
+        ?int $idDepartment = null,
+        ?array $eligibleWorkDates = null
     ): array {
-        $eligible = $karyawanId !== null
+        $eligible = $eligibleWorkDates ?? ($karyawanId !== null
             ? self::eligibleWorkDateIndexForKaryawan($karyawanId, $periodeYm, $idJabatan, $rekapRows, $grade, $idDepartment)
-            : self::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade);
+            : self::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade, true));
         $usesAssignedShifts = self::usesAssignedShifts($idJabatan, $periodeYm);
         $dates = [];
 

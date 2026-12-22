@@ -99,6 +99,51 @@ class MonthlyAbsensiGenerateOrchestrator
         $bulan = explode('-', $bulanYm);
         $tahun = $bulan[0] ?? '';
 
+        $karyawanMeta = MasterKaryawan::select('id_jabatan', 'id_department', 'grade')
+            ->lockForUpdate()
+            ->find($karyawanId);
+        $idJabatan = $karyawanMeta && $karyawanMeta->id_jabatan !== null ? (int) $karyawanMeta->id_jabatan : null;
+        $idDepartment = $karyawanMeta ? (int) $karyawanMeta->id_department : null;
+        $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
+
+        // Cek di kalender, terkait tahun2 di absensi nya sudah di-set atau belum
+        if (!PayrollWorkingDaysService::usesAssignedShifts($idJabatan, $bulanYm)) {
+            $requiredYears = [$tahun];
+            if (preg_match('/^\d{4}-\d{2}$/', $bulanYm)) {
+                $range = AbsensiPeriodeService::resolveRange($bulanYm, $grade);
+                $requiredYears = array_values(array_unique([
+                    substr($range['start_ymd'], 0, 4),
+                    substr($range['end_ymd'], 0, 4),
+                ]));
+            }
+
+            foreach ($requiredYears as $requiredYear) {
+                if (!RekapLiburKalender::where('tahun', $requiredYear)->where('is_active', true)->exists()) {
+                    throw new \RuntimeException('Kalender hari kerja belum di set untuk tahun ' . $requiredYear . '.');
+                }
+            }
+        }
+
+        $eligibleDates = PayrollWorkingDaysService::eligibleWorkDateIndexForKaryawan(
+            $karyawanId,
+            $bulanYm,
+            $idJabatan,
+            $rekapRows,
+            $grade,
+            $idDepartment
+        );
+
+        $hariKerjaExpected = count($eligibleDates);
+        $masukKerja = PayrollWorkingDaysService::collectMasukKerjaDates(
+            $rekapRows,
+            $idJabatan,
+            $bulanYm,
+            $karyawanId,
+            $grade,
+            $idDepartment,
+            $eligibleDates
+        );
+
         $existing = RekapMasukKerja::where('karyawan_id', $karyawanId)
             ->where('tahun', $tahun)
             ->where('bulan', $bulanYm)
@@ -117,33 +162,6 @@ class MonthlyAbsensiGenerateOrchestrator
                 ]);
         }
 
-        $karyawanMeta = MasterKaryawan::select('id_jabatan', 'id_department', 'grade')->find($karyawanId);
-        $idJabatan = $karyawanMeta && $karyawanMeta->id_jabatan !== null ? (int) $karyawanMeta->id_jabatan : null;
-        $idDepartment = $karyawanMeta ? (int) $karyawanMeta->id_department : null;
-        $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
-
-        if (!PayrollWorkingDaysService::usesAssignedShifts($idJabatan, $bulanYm)
-            && !RekapLiburKalender::where('tahun', $tahun)->where('is_active', true)->exists()) {
-            throw new \RuntimeException('Kalender hari kerja belum di set untuk tahun ' . $tahun . '.');
-        }
-
-        $masukKerja = PayrollWorkingDaysService::collectMasukKerjaDates(
-            $rekapRows,
-            $idJabatan,
-            $bulanYm,
-            $karyawanId,
-            $grade,
-            $idDepartment
-        );
-
-        $hariKerjaExpected = PayrollWorkingDaysService::expectedHariKerjaForKaryawan(
-            $karyawanId,
-            $idJabatan,
-            $bulanYm,
-            $grade,
-            $idDepartment
-        );
-
         RekapMasukKerja::insert([
             'karyawan_id' => $karyawanId,
             'tahun' => $tahun,
@@ -152,6 +170,7 @@ class MonthlyAbsensiGenerateOrchestrator
             'hari_kerja' => $hariKerjaExpected,
             'added_by' => $actorKaryawanId,
             'added_at' => date('Y-m-d H:i:s'),
+            'is_active' => true,
         ]);
     }
 
@@ -169,20 +188,24 @@ class MonthlyAbsensiGenerateOrchestrator
         $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
         $pola = PayrollWorkingDaysService::resolvePolaHariKerja($idJabatan, $bulanYm);
 
+        $eligibleDates = PayrollWorkingDaysService::eligibleWorkDateIndexForKaryawan(
+            $karyawanId,
+            $bulanYm,
+            $idJabatan,
+            $rekapRows,
+            $grade,
+            $idDepartment
+        );
+
+        $hariKerjaExpected = count($eligibleDates);
         $masukKerja = PayrollWorkingDaysService::collectMasukKerjaDates(
             $rekapRows,
             $idJabatan,
             $bulanYm,
             $karyawanId,
             $grade,
-            $idDepartment
-        );
-        $hariKerjaExpected = PayrollWorkingDaysService::expectedHariKerjaForKaryawan(
-            $karyawanId,
-            $idJabatan,
-            $bulanYm,
-            $grade,
-            $idDepartment
+            $idDepartment,
+            $eligibleDates
         );
         $masukCount = count($masukKerja);
 
