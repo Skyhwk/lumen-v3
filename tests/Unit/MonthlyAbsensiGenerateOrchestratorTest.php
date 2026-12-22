@@ -38,19 +38,6 @@ class MonthlyAbsensiGenerateOrchestratorTest extends TestCase
         $lockQuery->shouldReceive('lockForUpdate')->once()->andReturnSelf();
         $lockQuery->shouldReceive('first')->once()->andReturn((object) ['id' => 7]);
 
-        $workingDays = Mockery::mock('alias:App\\Services\\Payroll\\PayrollWorkingDaysService');
-        $workingDays->shouldReceive('clearPolaCache')->once();
-
-        if (!$rekapAppeared) {
-            $metaQuery = Mockery::mock();
-            $employees->shouldReceive('select')->with('id_jabatan', 'grade')->once()->andReturn($metaQuery);
-            $metaQuery->shouldReceive('find')->with(7)->once()->andReturn((object) ['id_jabatan' => 55, 'grade' => 'STAFF']);
-
-            $workingDays->shouldReceive('usesAssignedShifts')->with(55, '2026-09')->once()->andReturn(false);
-            $workingDays->shouldReceive('collectMasukKerjaDates')->once()->andReturn(['2026-09-01']);
-            $workingDays->shouldReceive('expectedHariKerjaForKaryawan')->with(7, 55, '2026-09', 'STAFF')->once()->andReturn(22);
-        }
-
         $rekap = Mockery::mock('alias:App\\Models\\RekapMasukKerja');
         $rekapQuery = Mockery::mock();
         $rekap->shouldReceive('where')->with('karyawan_id', 7)->andReturn($rekapQuery);
@@ -74,11 +61,7 @@ class MonthlyAbsensiGenerateOrchestratorTest extends TestCase
         $calendarQuery = Mockery::mock();
         $calendar->shouldReceive('where')->with('tahun', '2026')->andReturn($calendarQuery);
         $calendarQuery->shouldReceive('where')->with('is_active', true)->andReturnSelf();
-        $calendarQuery->shouldReceive('exists')->andReturn(true);
-        $calendarQuery->shouldReceive('first')->andReturn((object) [
-            'tahun' => '2026',
-            'tanggal' => json_encode(['2026-09' => ['2026-09-01', '2026-09-02', '2026-09-03']]),
-        ]);
+        $calendarQuery->shouldReceive('first')->andReturn((object) ['tahun' => '2026']);
 
         $builder = Mockery::mock(MonthlyAbsensiDataBuilder::class);
         $builder->shouldReceive('buildForKaryawan')->with(7, '2026-09')->once()->andReturn([

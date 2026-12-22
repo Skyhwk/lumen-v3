@@ -3,7 +3,7 @@
 namespace App\Http\Controllers\api;
 
 use Illuminate\Http\Request;
-use \App\Models\{Absensi, RekapMasukKerja, RekapLiburKalender, ShiftKaryawan, MasterKaryawan, MasterShiftKaryawan, PengaturanHariKerjaAbsensi};
+use \App\Models\{Absensi, RekapMasukKerja, RekapLiburKalender, ShiftKaryawan, MasterKaryawan, MasterShiftKaryawan};
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
@@ -260,7 +260,7 @@ class UpdateAbsensiController extends Controller
             date_default_timezone_set('Asia/Jakarta');
 
             $karyawanId = (int) $request->id_karyawan;
-            $karyawan = MasterKaryawan::select('id', 'nik_karyawan', 'nama_lengkap', 'id_jabatan', 'grade')->find($karyawanId);
+            $karyawan = MasterKaryawan::select('id', 'nik_karyawan', 'nama_lengkap')->find($karyawanId);
             if (!$karyawan) {
                 return response()->json(['message' => 'Karyawan tidak ditemukan'], 404);
             }
@@ -268,22 +268,15 @@ class UpdateAbsensiController extends Controller
             $builder = new MonthlyAbsensiDataBuilder();
             $bulanYm = (string) $request->tgl;
             $data = $builder->buildForKaryawan($karyawanId, $bulanYm);
-            $grade = (string) ($karyawan->grade ?? '');
-            $hasValidBulan = $bulanYm !== '' && preg_match('/^\d{4}-\d{2}$/', $bulanYm);
-            $periodLabel = $hasValidBulan
+            $grade = (string) (MasterKaryawan::where('id', $karyawanId)->value('grade') ?? '');
+            $periodLabel = $bulanYm !== '' && preg_match('/^\d{4}-\d{2}$/', $bulanYm)
                 ? \App\Services\Hr\AbsensiPeriodeService::periodLabel($bulanYm, $grade)
-                : null;
-            $idJabatan = $karyawan->id_jabatan !== null ? (int) $karyawan->id_jabatan : null;
-            $pola = $hasValidBulan
-                ? PayrollWorkingDaysService::resolvePolaHariKerja($idJabatan, $bulanYm)
                 : null;
 
             return response()->json([
                 'data' => $data,
                 'period_label' => $periodLabel,
                 'grade' => $grade,
-                'pola_hari_kerja' => $pola,
-                'pola_hari_kerja_label' => $pola ? (PengaturanHariKerjaAbsensi::POLA_LABELS[$pola] ?? $pola) : null,
             ], 200);
         } catch (\Exception $e) {
             return response()->json([
