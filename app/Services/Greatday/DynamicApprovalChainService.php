@@ -25,12 +25,6 @@ class DynamicApprovalChainService
      */
     public function orderedApproverIds(MasterKaryawan $submitter, ?array $initialAtasanIds = null): array
     {
-        $submitterGrade = $this->normalizeGrade($submitter->grade ?? '');
-        // Director & setara di atas SM tidak punya approver form HR (SPV/MGR/SM).
-        if ($this->isBlockedGrade($submitterGrade)) {
-            return [];
-        }
-
         $submitterRank = $this->submitterRankForChain($submitter);
         $chain = [];
         $visited = [];

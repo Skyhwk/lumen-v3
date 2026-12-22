@@ -218,21 +218,17 @@ class InvoiceController extends Controller
             Invoice::where('no_invoice', $request->no_invoice)
                 ->update($update);
 
-            $tglInvoiceLama = InvoiceMetaHistoryService::applyInvoiceDateOnPelunasan(
+            $dateChanged = InvoiceMetaHistoryService::recordPayment(
                 $request->no_invoice,
-                $request->tgl_pelunasan
-            );
-            InvoiceMetaHistoryService::append(
-                $request->no_invoice,
-                InvoiceMetaHistoryService::ACTION_PELUNASAN,
-                $this->karyawan,
-                $tglInvoiceLama ? ['tgl_invoice_lama' => $tglInvoiceLama] : []
+                $getNilai ? $getSisa->sisa_pembayaran : null,
+                (float) $sisaPembayaran,
+                $this->karyawan
             );
             if ((float) $sisaPembayaran <= 0 && $wasProforma) {
                 InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_SWITCH_INVOICE, $this->karyawan);
             }
 
-            if ($tglInvoiceLama) {
+            if ($dateChanged) {
                 (new RenderInvoice())->renderInvoice($request->no_invoice);
             }
 

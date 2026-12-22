@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Invoice;
+use App\Models\RecordPembayaranInvoice;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Schema;
 
@@ -23,6 +24,8 @@ class InvoiceMetaHistoryService
     public const ACTION_APPROVE = 'Approve Manager';
     public const ACTION_DELETE = 'Delete';
     public const ACTION_VOID = 'Void';
+    public const ACTION_PARTIAL_PAYMENT = 'Pembayaran Sebagian';
+    public const ACTION_ADDITIONAL_PAYMENT = 'Pembayaran Tambahan';
     public const ACTION_PELUNASAN = 'Pelunasan';
     public const ACTION_HAPUS_PEMBAYARAN = 'Hapus Pembayaran';
     public const ACTION_UPLOAD_FAKTUR = 'Upload Faktur';
@@ -99,10 +102,29 @@ class InvoiceMetaHistoryService
         ]);
     }
 
-    /**
-     * Saat pelunasan: tgl_invoice diganti ke tanggal pelunasan.
-     * Mengembalikan tanggal invoice lama (Y-m-d) jika terjadi perubahan.
-     */
+    public static function recordPayment(string $noInvoice, ?float $previousBalance, float $balance, $by): bool
+    {
+        $alreadyPaid = $previousBalance !== null && $previousBalance <= 0;
+        if ($alreadyPaid || $balance > 0) {
+            self::append($noInvoice, $alreadyPaid ? self::ACTION_ADDITIONAL_PAYMENT : self::ACTION_PARTIAL_PAYMENT, $by);
+            return false;
+        }
+
+        // Gunakan tanggal pembayaran pertama meskipun transaksi diinput tidak berurutan.
+        $firstPayment = RecordPembayaranInvoice::where('no_invoice', $noInvoice)
+            ->where('is_active', true)
+            ->where('nilai_pembayaran', '>', 0)
+            ->min('tgl_pembayaran');
+
+        $oldDate = self::applyInvoiceDateOnPelunasan($noInvoice, $firstPayment);
+        self::append($noInvoice, self::ACTION_PELUNASAN, $by, $oldDate ? [
+            'tgl_invoice_lama' => $oldDate,
+            'tgl_invoice_baru' => Carbon::parse($firstPayment)->toDateString(),
+        ] : []);
+
+        return $oldDate !== null;
+    }
+
     public static function applyInvoiceDateOnPelunasan(string $noInvoice, $tglPelunasan): ?string
     {
         $noInvoice = trim($noInvoice);
@@ -132,9 +154,9 @@ class InvoiceMetaHistoryService
             ? Carbon::parse($newDate)->startOfDay()->format('Y-m-d H:i:s')
             : $newDate;
 
-        Invoice::where('no_invoice', $noInvoice)->update([
-            'tgl_invoice' => $newValue,
-        ]);
+        Invoice::where('no_invoice', $noInvoice)
+            ->where('is_active', true)
+            ->update(['tgl_invoice' => $newValue]);
 
         return $oldDate;
     }

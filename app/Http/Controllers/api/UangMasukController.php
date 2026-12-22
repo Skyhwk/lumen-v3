@@ -239,21 +239,17 @@ class UangMasukController extends Controller
                     }
                 }
 
-                $tglInvoiceLama = InvoiceMetaHistoryService::applyInvoiceDateOnPelunasan(
+                $dateChanged = InvoiceMetaHistoryService::recordPayment(
                     $no_invoice,
-                    $salesIn->tanggal_masuk
-                );
-                InvoiceMetaHistoryService::append(
-                    $no_invoice,
-                    InvoiceMetaHistoryService::ACTION_PELUNASAN,
-                    $this->karyawan,
-                    $tglInvoiceLama ? ['tgl_invoice_lama' => $tglInvoiceLama] : []
+                    $getNilai ? $getSisa->sisa_pembayaran : null,
+                    (float) $sisaPembayaran,
+                    $this->karyawan
                 );
                 if (!empty($wasProforma)) {
                     InvoiceMetaHistoryService::append($no_invoice, InvoiceMetaHistoryService::ACTION_SWITCH_INVOICE, $this->karyawan);
                 }
 
-                if ($tglInvoiceLama) {
+                if ($dateChanged) {
                     (new RenderInvoice())->renderInvoice($no_invoice);
                 }
 
