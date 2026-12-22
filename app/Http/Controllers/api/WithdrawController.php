@@ -196,8 +196,12 @@ class WithdrawController extends Controller
     }
 
     function updateOutstandingData(Request $request) {
-        DB::beginTransaction();
-        try {
+        return DB::transaction(function () use ($request) {
+            $rows = $this->lockInvoiceRows($request->no_invoice);
+            if ($rows->isEmpty()) {
+                return response()->json(['message' => 'Active Invoice Not Found.'], 404);
+            }
+
             Withdraw::Insert([
                 'no_invoice' => $request->no_invoice,
                 'sisa_tagihan' => floatval(preg_replace('/[Rp., ]/', '', $request->sisa_tagihan)),
@@ -208,15 +212,12 @@ class WithdrawController extends Controller
                 'created_at' => Carbon::now(),
             ]);
             
-            DB::commit();
+            $this->syncInvoiceDocument($request->no_invoice, $rows);
 
             return response()->json([
                 'message' => "Invoice " . $request->no_invoice . " Has Been Updated."
             ]);
-        } catch (\Exception $th) {
-            DB::rollback();
-            dd($th);
-        }
+        });
     }
 
     function whiteListOutstandingData(Request $request) {
@@ -240,19 +241,73 @@ class WithdrawController extends Controller
     }
 
     public function deleteWithdraw(Request $request) {
-        $withdraw = Withdraw::find($request->id);
-        if (!$withdraw) return response()->json(['message' => "Withdraw Not Found."], 404);
-        
-        if ($withdraw->id_sales_in_detail) {
-            $salesInDetail = SalesInDetail::find($withdraw->id_sales_in_detail);
-            if (!$salesInDetail) return response()->json(['message' => "Sales In Detail Not Found."], 404);
+        return DB::transaction(function () use ($request) {
+            $withdraw = Withdraw::lockForUpdate()->find($request->id);
+            if (!$withdraw) return response()->json(['message' => "Withdraw Not Found."], 404);
 
-            $salesInDetail->nilai_pengurangan = null;
-            $salesInDetail->save();
+            $rows = $this->lockInvoiceRows($withdraw->no_invoice);
+            if ($withdraw->id_sales_in_detail) {
+                $salesInDetail = SalesInDetail::lockForUpdate()->find($withdraw->id_sales_in_detail);
+                if (!$salesInDetail) return response()->json(['message' => "Sales In Detail Not Found."], 404);
+
+                $salesInDetail->nilai_pengurangan = null;
+                $salesInDetail->save();
+            }
+
+            $withdraw->delete();
+            $this->syncInvoiceDocument($withdraw->no_invoice, $rows, true);
+
+            return response()->json(['message' => "Withdraw Has Been Deleted."]);
+        });
+    }
+
+    private function lockInvoiceRows($noInvoice)
+    {
+        if (!is_string($noInvoice) || trim($noInvoice) === '') {
+            return collect();
         }
 
-        $withdraw->delete();
+        return Invoice::where('no_invoice', $noInvoice)
+            ->where('is_active', true)
+            ->lockForUpdate()
+            ->get(['id', 'is_proforma_invoice', 'no_proforma_invoice', 'id_token',
+                'upload_file', 'filename', 'filename_proforma']);
+    }
 
-        return response()->json(['message' => "Withdraw Has Been Deleted."]);
+    private function syncInvoiceDocument($noInvoice, $rows, bool $deleting = false)
+    {
+        if ($rows->isEmpty() || (!$deleting && !$rows->contains('is_proforma_invoice', 1))) {
+            return;
+        }
+
+        // Hitung semua order aktif, termasuk yang belum menerima pembayaran Sales In.
+        $invoice = Invoice::where('no_invoice', $noInvoice)->where('is_active', true);
+        $withdraw = Withdraw::where('no_invoice', $noInvoice)->sum('nilai_pembayaran');
+        $balance = (clone $invoice)->selectRaw(
+            'FLOOR(SUM(nilai_tagihan)) - COALESCE(SUM(nilai_pelunasan), 0) - ? AS remaining',
+            [$withdraw]
+        )->first();
+        if ($balance->remaining === null) {
+            return;
+        }
+
+        $proforma = $balance->remaining > 0;
+        if ($proforma && (!$deleting || !$rows->contains(fn ($row) => !empty($row->no_proforma_invoice)))) {
+            return;
+        }
+        if ($rows->every(fn ($row) => (int) $row->is_proforma_invoice === (int) $proforma)) {
+            return;
+        }
+
+        $invoice->update(['is_proforma_invoice' => (int) $proforma]);
+        $tokens = $rows->pluck('id_token')->filter()->unique();
+        $pdf = $proforma ? $rows->pluck('filename_proforma')->filter()->first()
+            : ($rows->pluck('upload_file')->filter()->first() ?: $rows->pluck('filename')->filter()->first());
+        if ($tokens->isNotEmpty() && $pdf) {
+            DB::table('generate_link_quotation')
+                ->whereIn('id', $tokens)
+                ->where('quotation_status', 'INVOICE')
+                ->update(['fileName_pdf' => $pdf]);
+        }
     }
 }
