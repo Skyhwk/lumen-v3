@@ -6,6 +6,7 @@ use App\Jobs\CreateInvoiceJob;
 use App\Models\Invoice;
 use App\Models\Jadwal;
 use App\Models\OrderHeader;
+use App\Services\InvoiceMetaHistoryService;
 use Carbon\Carbon;
 use Illuminate\Config\Repository;
 use Illuminate\Container\Container;
@@ -135,6 +136,24 @@ class CreateInvoiceProformaTest extends TestCase
         Facade::setFacadeApplication($this->previousFacade);
         Container::setInstance($this->previousContainer);
         parent::tearDown();
+    }
+
+    public function test_settlement_date_sync_only_updates_active_rows_of_the_same_invoice(): void
+    {
+        Invoice::insert([
+            ['no_invoice' => 'INV-1', 'is_active' => 0, 'tgl_invoice' => '2026-11-15'],
+            ['no_invoice' => 'INV-1', 'is_active' => 1, 'tgl_invoice' => '2026-12-01'],
+            ['no_invoice' => 'INV-1', 'is_active' => 1, 'tgl_invoice' => '2026-12-01'],
+            ['no_invoice' => 'INV-2', 'is_active' => 1, 'tgl_invoice' => '2026-12-02'],
+        ]);
+
+        $oldDate = InvoiceMetaHistoryService::syncInvoiceDate('INV-1', '2026-12-03');
+
+        $this->assertSame('2026-12-01', $oldDate);
+        $this->assertSame(
+            ['2026-11-15', '2026-12-03', '2026-12-03', '2026-12-02'],
+            Invoice::orderBy('id')->pluck('tgl_invoice')->all()
+        );
     }
 
     public function test_ppn_and_non_ppn_share_numeric_segment_with_distinct_prefixes(): void

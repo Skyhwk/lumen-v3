@@ -13,6 +13,8 @@ use App\Models\Withdraw;
 use App\Models\OrderHeader;
 use App\Models\SalesInDetail;
 use App\Models\RecordPembayaranInvoice;
+use App\Services\InvoiceMetaHistoryService;
+use App\Services\InvoiceSettlementService;
 use App\Services\PpiNotification;
 use Illuminate\Support\Facades\Log;
 
@@ -214,43 +216,6 @@ class UangMasukController extends Controller
                         ]);
                 }
 
-                // Lunas / kelebihan → keluar dari status proforma (flag 0). Nomor proforma tetap tersimpan.
-                if ((float) $sisaPembayaran <= 0) {
-                    $aktifInvoice = Invoice::where('no_invoice', $no_invoice)
-                        ->where('is_active', true)
-                        ->get(['pelanggan_id', 'no_proforma_invoice', 'is_proforma_invoice']);
-
-                    Invoice::where('no_invoice', $no_invoice)
-                        ->where('is_active', true)
-                        ->update(['is_proforma_invoice' => 0]);
-
-                    // Sync link portal ke PDF Invoice final (token tetap sama).
-                    $finalRow = Invoice::where('no_invoice', $no_invoice)
-                        ->where('is_active', true)
-                        ->first(['id_token', 'upload_file', 'filename']);
-                    $finalPdf = $finalRow
-                        ? trim((string) ($finalRow->upload_file ?: $finalRow->filename ?: ''))
-                        : '';
-                    if ($finalRow && !empty($finalRow->id_token) && $finalPdf !== '') {
-                        DB::table('generate_link_quotation')
-                            ->where('id', $finalRow->id_token)
-                            ->where('quotation_status', 'INVOICE')
-                            ->update(['fileName_pdf' => $finalPdf]);
-                    }
-
-                    $pelangganId = $aktifInvoice->pluck('pelanggan_id')->filter()->first();
-                    if ($pelangganId) {
-                        $lunasForNotify[$no_invoice] = [
-                            'no_invoice' => $no_invoice,
-                            'no_proforma_invoice' => $aktifInvoice->pluck('no_proforma_invoice')->filter()->first(),
-                            'pelanggan_id' => $pelangganId,
-                        ];
-                    }
-                }
-
-                // Sync summary supaya portal/PPI langsung ikut status lunas + view final.
-                \App\Services\SummaryInvoiceSync::upsertByNoInvoice($no_invoice);
-
                 if (isset($request->jenis_pelunasan[$no_invoice]) && $nilai_pengurangan) {
                     $withdraw = new Withdraw();
                     $withdraw->id_sales_in_detail = $dataDetail->id;
@@ -262,6 +227,32 @@ class UangMasukController extends Controller
                     $withdraw->created_by = $this->karyawan;
                     $withdraw->created_at = Carbon::now()->format('Y-m-d H:i:s');
                     $withdraw->save();
+                }
+
+                $sync = InvoiceSettlementService::syncFromPayments($no_invoice, $this->karyawan, [
+                    'updated_by' => $this->karyawan,
+                ]);
+
+                InvoiceMetaHistoryService::append(
+                    $no_invoice,
+                    InvoiceMetaHistoryService::ACTION_PELUNASAN,
+                    $this->karyawan,
+                    !empty($sync['tgl_invoice_lama']) ? ['tgl_invoice_lama' => $sync['tgl_invoice_lama']] : []
+                );
+                InvoiceSettlementService::appendSwitchHistory($sync, $this->karyawan);
+
+                if (!empty($sync['settled'])) {
+                    $aktifInvoice = Invoice::where('no_invoice', $no_invoice)
+                        ->where('is_active', true)
+                        ->get(['pelanggan_id', 'no_proforma_invoice']);
+                    $pelangganId = $aktifInvoice->pluck('pelanggan_id')->filter()->first();
+                    if ($pelangganId) {
+                        $lunasForNotify[$no_invoice] = [
+                            'no_invoice' => $no_invoice,
+                            'no_proforma_invoice' => $aktifInvoice->pluck('no_proforma_invoice')->filter()->first(),
+                            'pelanggan_id' => $pelangganId,
+                        ];
+                    }
                 }
             }
 
@@ -334,47 +325,24 @@ class UangMasukController extends Controller
         DB::beginTransaction();
         try {
             $salesInDetail = SalesInDetail::find($request->id);
-            if (!$salesInDetail)
+            if (!$salesInDetail) {
+                DB::rollback();
                 return response()->json(['message' => 'Sales In Detail Not Found'], 404);
+            }
 
             $invoice = Invoice::find($salesInDetail->id_invoice);
-            if (!$invoice)
+            if (!$invoice) {
+                DB::rollback();
                 return response()->json(['message' => 'Invoice Not Found'], 404);
+            }
 
             $salesIn = SalesIn::find($salesInDetail->id_header);
-            if (!$salesIn)
+            if (!$salesIn) {
+                DB::rollback();
                 return response()->json(['message' => 'Sales In Not Found'], 404);
-
-            // UPDATE INVOICE
-            $newNilaiPelunasan = (float) $invoice->nilai_pelunasan - (float) $salesInDetail->nominal_pelunasan;
-            if ($newNilaiPelunasan > 0) {
-                $invoice->tgl_pelunasan = $salesIn->tanggal_masuk;
-                $invoice->nilai_pelunasan = $newNilaiPelunasan;
-            } else {
-                $invoice->tgl_pelunasan = null;
-                $invoice->nilai_pelunasan = null;
             }
-            if ($salesInDetail->lebih_bayar)
-                $invoice->lebih_bayar = null;
-            $invoice->updated_by = $this->karyawan;
-            $invoice->updated_at = Carbon::now()->format('Y-m-d H:i:s');
-            $invoice->save();
 
-            // Rollback flag proforma jika setelah hapus detail jadi belum lunas lagi
             $noInvoiceKey = $salesInDetail->no_invoice ?: $invoice->no_invoice;
-            $aktifRows = Invoice::where('no_invoice', $noInvoiceKey)->where('is_active', true)->get();
-            $tagihan = (float) $aktifRows->sum(function ($row) {
-                return (float) ($row->nilai_tagihan ?? $row->total_tagihan ?? 0);
-            });
-            $pelunasan = (float) $aktifRows->sum(function ($row) {
-                return (float) ($row->nilai_pelunasan ?? 0);
-            });
-            $masihBelumLunas = $tagihan <= 0 || $pelunasan <= 0 || ($tagihan - $pelunasan) > 10;
-            if ($masihBelumLunas && $aktifRows->contains(fn ($row) => !empty($row->no_proforma_invoice))) {
-                Invoice::where('no_invoice', $noInvoiceKey)
-                    ->where('is_active', true)
-                    ->update(['is_proforma_invoice' => 1]);
-            }
 
             // UPDATE SALES IN
             $sumPelunasan = SalesInDetail::where('id_header', $salesIn->id)
@@ -403,11 +371,11 @@ class UangMasukController extends Controller
             // DELETE WITHDRAW
             if ($salesInDetail->nilai_pengurangan && $salesInDetail->nilai_pengurangan > 0) {
                 $withdraw = Withdraw::where('id_sales_in_detail', $salesInDetail->id)->first();
-                if (!$withdraw)
+                if (!$withdraw) {
+                    DB::rollback();
                     return response()->json(['message' => 'Withdraw Record Not Found'], 404);
+                }
 
-                // $withdraw->is_active = false;
-                // $withdraw->save();
                 $withdraw->delete();
             }
 
@@ -415,9 +383,11 @@ class UangMasukController extends Controller
             $recordPembayaranInvoice = RecordPembayaranInvoice::where('id_sales_in_detail', $salesInDetail->id)->first();
             if (!$recordPembayaranInvoice) {
                 $recordPembayaranInvoice = RecordPembayaranInvoice::where('no_invoice', $salesInDetail->no_invoice)->where('nilai_pembayaran', $salesInDetail->nominal_pelunasan)->first();
-                if (!$recordPembayaranInvoice)
+                if (!$recordPembayaranInvoice) {
+                    DB::rollback();
                     return response()->json(['message' => 'Record Pembayaran Invoice Not Found'], 404);
-            };
+                }
+            }
 
             $recordPembayaranInvoice->is_active = false;
             $recordPembayaranInvoice->deleted_by = $this->karyawan;
@@ -477,6 +447,20 @@ class UangMasukController extends Controller
 
                 $rec->save();
             }
+
+            InvoiceSettlementService::subtractPelunasan(
+                $noInvoiceKey,
+                (float) $salesInDetail->nominal_pelunasan,
+                $this->karyawan,
+                !empty($salesInDetail->lebih_bayar),
+                $salesInDetail->no_penawaran
+            );
+
+            InvoiceMetaHistoryService::append($noInvoiceKey, InvoiceMetaHistoryService::ACTION_HAPUS_PEMBAYARAN, $this->karyawan);
+            $sync = InvoiceSettlementService::syncFromPayments($noInvoiceKey, $this->karyawan, [
+                'updated_by' => $this->karyawan,
+            ]);
+            InvoiceSettlementService::appendSwitchHistory($sync, $this->karyawan);
 
             DB::commit();
             return response()->json(['message' => 'Sales In Detail has been deleted successfully'], 200);
