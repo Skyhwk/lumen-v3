@@ -9,6 +9,7 @@ use App\Models\OrderHeader;
 use App\Models\QuotationKontrakH;
 use App\Models\QuotationNonKontrak;
 use App\Models\SamplingPlan;
+use App\Services\InvoiceMetaHistoryService;
 use App\Services\QuotationService;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
@@ -381,6 +382,7 @@ class VoidFollowUpInactiveSalesCommand extends Command
             }
 
             $baseQuotation = preg_replace('/R\d+$/', '', $qt->no_document);
+            InvoiceMetaHistoryService::appendByQuotationLike($baseQuotation, InvoiceMetaHistoryService::ACTION_VOID);
             $invoiceCount = Invoice::where('no_quotation', 'like', '%' . $baseQuotation . '%')
                 ->where('is_active', true)
                 ->update([
