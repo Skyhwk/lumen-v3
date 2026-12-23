@@ -5,8 +5,10 @@ namespace App\Http\Controllers\api;
 use SimpleSoftwareIO\QrCode\Facades\QrCode;
 use App\Models\Invoice;
 use App\Models\RecordPembayaranInvoice;
+use App\Models\Withdraw;
 use App\Http\Controllers\Controller;
 use App\Services\InvoiceMetaHistoryService;
+use App\Services\InvoiceSettlementService;
 use App\Models\SummaryInvoice;
 use App\Services\DateColumnFilterService;
 use App\Services\RenderInvoice;
@@ -210,34 +212,44 @@ class InvoiceController extends Controller
                 ->where('is_proforma_invoice', 1)
                 ->exists();
 
+            $withdrawPaid = (float) Withdraw::where('no_invoice', $request->no_invoice)->sum('nilai_pembayaran');
+            $sisaSetelahWithdraw = (float) $sisaPembayaran - $withdrawPaid;
+
             // Lunas / kelebihan → keluar dari status proforma
-            if ((float) $sisaPembayaran <= 0) {
+            if ($sisaSetelahWithdraw <= InvoiceSettlementService::LUNAS_TOLERANCE) {
                 $update['is_proforma_invoice'] = 0;
             }
 
             Invoice::where('no_invoice', $request->no_invoice)
                 ->update($update);
 
-            $tglInvoiceLama = InvoiceMetaHistoryService::applyInvoiceDateOnPelunasan(
-                $request->no_invoice,
-                $request->tgl_pelunasan
-            );
+            $isLunas = $sisaSetelahWithdraw <= InvoiceSettlementService::LUNAS_TOLERANCE;
+            $tglInvoiceAcuan = InvoiceSettlementService::firstActivePaymentDate($request->no_invoice) ?: $request->tgl_pelunasan;
+            if ($isLunas) {
+                Invoice::where('no_invoice', $request->no_invoice)
+                    ->where('is_active', true)
+                    ->update(['tgl_pelunasan' => $tglInvoiceAcuan]);
+            }
+
+            $tglInvoiceLama = $isLunas
+                ? InvoiceMetaHistoryService::applyInvoiceDateOnPelunasan($request->no_invoice, $tglInvoiceAcuan)
+                : null;
             InvoiceMetaHistoryService::append(
                 $request->no_invoice,
                 InvoiceMetaHistoryService::ACTION_PELUNASAN,
                 $this->karyawan,
                 $tglInvoiceLama ? ['tgl_invoice_lama' => $tglInvoiceLama] : []
             );
-            if ((float) $sisaPembayaran <= 0 && $wasProforma) {
+            if ($isLunas && $wasProforma) {
                 InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_SWITCH_INVOICE, $this->karyawan);
             }
 
             if ($tglInvoiceLama) {
-                (new RenderInvoice())->renderInvoice($request->no_invoice);
+                (new RenderInvoice())->renderInvoicePair($request->no_invoice);
             }
 
             // Token link tetap; fileName_pdf diganti ke PDF final saat lunas.
-            if ((float) $sisaPembayaran <= 0) {
+            if ($isLunas) {
                 $finalRow = Invoice::where('no_invoice', $request->no_invoice)
                     ->where('is_active', true)
                     ->first(['id_token', 'upload_file', 'filename']);

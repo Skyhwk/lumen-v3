@@ -105,9 +105,48 @@ class InvoiceMetaHistoryService
      */
     public static function applyInvoiceDateOnPelunasan(string $noInvoice, $tglPelunasan): ?string
     {
+        return self::syncInvoiceDate($noInvoice, $tglPelunasan);
+    }
+
+    /**
+     * Tanggal invoice asli sebelum pelunasan pertama, dari meta_history.
+     */
+    public static function originalInvoiceDate(string $noInvoice): ?string
+    {
+        foreach (self::get($noInvoice) as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $action = (string) ($entry['action'] ?? '');
+            if (!in_array($action, [self::ACTION_PELUNASAN, self::ACTION_WITHDRAW], true)) {
+                continue;
+            }
+            $old = trim((string) ($entry['tgl_invoice_lama'] ?? ''));
+            if ($old !== '') {
+                return Carbon::parse($old)->toDateString();
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Samakan tgl_invoice ke tanggal settlement.
+     * $tglTarget kosong = restore tanggal asli jika tersimpan di meta.
+     * Mengembalikan tanggal sebelumnya (Y-m-d) jika berubah.
+     */
+    public static function syncInvoiceDate(string $noInvoice, $tglTarget = null): ?string
+    {
         $noInvoice = trim($noInvoice);
-        if ($noInvoice === '' || empty($tglPelunasan)) {
+        if ($noInvoice === '') {
             return null;
+        }
+
+        if (empty($tglTarget)) {
+            $tglTarget = self::originalInvoiceDate($noInvoice);
+            if (empty($tglTarget)) {
+                return null;
+            }
         }
 
         $row = Invoice::where('no_invoice', $noInvoice)
@@ -122,7 +161,7 @@ class InvoiceMetaHistoryService
 
         $oldRaw = (string) $row->tgl_invoice;
         $oldDate = Carbon::parse($oldRaw)->toDateString();
-        $newDate = Carbon::parse($tglPelunasan)->toDateString();
+        $newDate = Carbon::parse($tglTarget)->toDateString();
 
         if ($oldDate === $newDate) {
             return null;

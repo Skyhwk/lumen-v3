@@ -7,6 +7,7 @@ use App\Models\Invoice;
 use App\Models\DailyQsd;
 use App\Services\GenerateToken;
 use App\Services\InvoiceMetaHistoryService;
+use App\Services\InvoiceSettlementService;
 use App\Http\Controllers\Controller;
 use App\Models\QuotationKontrakH;
 use App\Models\QuotationNonKontrak;
@@ -393,9 +394,14 @@ class CompareInvoiceController extends Controller
     function updateOutstandingData(Request $request) {
         DB::beginTransaction();
         try {
-            InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_WITHDRAW, $this->karyawan);
+            $noInvoice = trim((string) $request->no_invoice);
+            if ($noInvoice === '') {
+                DB::rollback();
+                return response()->json(['message' => 'No Invoice wajib diisi.'], 422);
+            }
+
             Withdraw::Insert([
-                'no_invoice' => $request->no_invoice,
+                'no_invoice' => $noInvoice,
                 'sisa_tagihan' => floatval(preg_replace('/[Rp., ]/', '', $request->sisa_tagihan)),
                 'nilai_pembayaran' => floatval(preg_replace('/[Rp., ]/', '', $request->jumlah_pembayaran)),
                 'keterangan_tambahan' => $request->reason_additional,
@@ -403,11 +409,22 @@ class CompareInvoiceController extends Controller
                 'created_by' => $this->karyawan,
                 'created_at' => Carbon::now(),
             ]);
+
+            $sync = InvoiceSettlementService::syncFromPayments($noInvoice, $this->karyawan, [
+                'updated_by' => $this->karyawan,
+            ]);
+            InvoiceMetaHistoryService::append(
+                $noInvoice,
+                InvoiceMetaHistoryService::ACTION_WITHDRAW,
+                $this->karyawan,
+                !empty($sync['tgl_invoice_lama']) ? ['tgl_invoice_lama' => $sync['tgl_invoice_lama']] : []
+            );
+            InvoiceSettlementService::appendSwitchHistory($sync, $this->karyawan);
             
             DB::commit();
 
             return response()->json([
-                'message' => "Invoice " . $request->no_invoice . " Has Been Updated."
+                'message' => "Invoice " . $noInvoice . " Has Been Updated."
             ]);
         } catch (\Exception $th) {
             DB::rollback();
@@ -437,19 +454,40 @@ class CompareInvoiceController extends Controller
     }
 
     public function deleteWithdraw(Request $request) {
-        $withdraw = Withdraw::find($request->id);
-        if (!$withdraw) return response()->json(['message' => "Withdraw Not Found."], 404);
-        
-        if ($withdraw->id_sales_in_detail) {
-            $salesInDetail = SalesInDetail::find($withdraw->id_sales_in_detail);
-            if (!$salesInDetail) return response()->json(['message' => "Sales In Detail Not Found."], 404);
+        DB::beginTransaction();
+        try {
+            $withdraw = Withdraw::find($request->id);
+            if (!$withdraw) {
+                DB::rollback();
+                return response()->json(['message' => "Withdraw Not Found."], 404);
+            }
 
-            $salesInDetail->nilai_pengurangan = null;
-            $salesInDetail->save();
+            $noInvoice = $withdraw->no_invoice;
+            
+            if ($withdraw->id_sales_in_detail) {
+                $salesInDetail = SalesInDetail::find($withdraw->id_sales_in_detail);
+                if (!$salesInDetail) {
+                    DB::rollback();
+                    return response()->json(['message' => "Sales In Detail Not Found."], 404);
+                }
+
+                $salesInDetail->nilai_pengurangan = null;
+                $salesInDetail->save();
+            }
+
+            $withdraw->delete();
+
+            $sync = InvoiceSettlementService::syncFromPayments($noInvoice, $this->karyawan, [
+                'updated_by' => $this->karyawan,
+            ]);
+            InvoiceSettlementService::appendSwitchHistory($sync, $this->karyawan);
+
+            DB::commit();
+
+            return response()->json(['message' => "Withdraw Has Been Deleted."]);
+        } catch (\Throwable $th) {
+            DB::rollback();
+            return response()->json(['message' => $th->getMessage()], 500);
         }
-
-        $withdraw->delete();
-
-        return response()->json(['message' => "Withdraw Has Been Deleted."]);
     }
 }
