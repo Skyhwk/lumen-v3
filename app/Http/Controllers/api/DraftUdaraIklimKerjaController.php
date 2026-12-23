@@ -908,6 +908,10 @@ class DraftUdaraIklimKerjaController extends Controller
                     'status' => 1
                 ]);
 
+            if (!empty($request->no_lhp)) {
+                \App\Models\TqcApproval::deactivateActive($request->no_lhp, \App\Models\TqcApproval::MENU_IKLIM_KERJA, $this->karyawan);
+            }
+
             DB::commit();
 
             return response()->json([

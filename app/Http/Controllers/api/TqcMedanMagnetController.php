@@ -16,106 +16,30 @@ use App\Models\Subkontrak;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
+use App\Http\Controllers\api\Concerns\TqcDirectApprovalActions;
 use App\Models\LhpsKebisinganDetail;
 use App\Models\LhpsKebisinganHeader;
 use App\Models\ParameterFdl;
+use App\Models\TqcApproval;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 
 class TqcMedanMagnetController extends Controller
 {
-    public function index(Request $request)
+    use TqcDirectApprovalActions;
+
+    protected function tqcDirectMenu(Request $request = null): string
     {
-        $parameter = ParameterFdl::select('parameters')->where('nama_fdl', 'listrik_dan_magnet')->where('is_active', 1)->first();
-        $parameterList = json_decode($parameter->parameters ?? '[]', true);
-        $parameterList = is_array($parameterList) ? array_values(array_filter($parameterList)) : [];
-
-        $regexPattern = implode('|', array_map(function ($val) {
-            return preg_quote($val, '/');
-        }, $parameterList));
-
-        $data = OrderDetail::select(
-            'cfr',
-            DB::raw('MAX(id) as max_id'),
-            'nama_perusahaan',
-            'no_quotation',
-            'no_order',
-            DB::raw('GROUP_CONCAT(DISTINCT no_sampel SEPARATOR ", ") as no_sampel'),
-            DB::raw('GROUP_CONCAT(DISTINCT kategori_3 SEPARATOR ", ") as kategori_3'),
-            DB::raw('GROUP_CONCAT(DISTINCT tanggal_sampling SEPARATOR ", ") as tanggal_sampling'),
-            DB::raw('GROUP_CONCAT(DISTINCT tanggal_terima SEPARATOR ", ") as tanggal_terima'),
-            'kategori_1',
-            'konsultan',
-            'parameter'
-        )
-            ->where('is_active', true)
-            ->where('status', 1)
-            ->where('kategori_2', '4-Udara')
-            ->where('kategori_3', '27-Udara Lingkungan Kerja')
-            ->when($regexPattern !== '', function ($q) use ($regexPattern) {
-                return $q->whereRaw('parameter REGEXP ?', [$regexPattern]);
-            }, function ($q) {
-                return $q->whereRaw('1 = 0');
-            })
-            ->groupBy('cfr', 'nama_perusahaan', 'no_quotation', 'no_order', 'kategori_1', 'konsultan', 'parameter')
-            ->orderBy('tanggal_terima');
-
-        return Datatables::of($data)->make(true);
-    }
-
-    public function approveData(Request $request)
-    {
-        DB::beginTransaction();
-        try {
-            $data = OrderDetail::where('id', $request->id)->first();
-            if ($data) {
-                $data->status = 2;
-                $data->save();
-                HistoryAppReject::insert([
-                    'no_lhp' => $data->cfr,
-                    'no_sampel' => $data->no_sampel,
-                    'kategori_2' => $data->kategori_2,
-                    'kategori_3' => $data->kategori_3,
-                    'menu' => 'TQC Udara',
-                    'status' => 'approve',
-                    'approved_at' => Carbon::now(),
-                    'approved_by' => $this->karyawan
-                ]);
-                DB::commit();
-                return response()->json([
-                    'status' => 'success',
-                    'message' => 'Data tqc no sample ' . $data->no_sampel . ' berhasil diapprove'
-                ]);
-            }
-        } catch (\Throwable $th) {
-            DB::rollBack();
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Terjadi kesalahan ' . $th->getMessage()
-            ]);
+        $jenis = '';
+        if ($request) {
+            $jenis = strtolower(trim((string) ($request->jenis ?? $request->menu_scope ?? '')));
         }
-    }
-    public function rejectData(Request $request)
-    {
-        DB::beginTransaction();
-        try {
-            $data = OrderDetail::where('cfr', $request->cfr)->where('status', 1)->update([
-                'status' => 0
-            ]);
-            DB::commit();
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Data tqc no lhp ' . $request->cfr . ' berhasil direject'
-            ]);
-
-        } catch (\Throwable $th) {
-            DB::rollBack();
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Terjadi kesalahan ' . $th->getMessage()
-            ]);
+        if ($jenis === 'gelombang' || $jenis === 'gelombang_mikro') {
+            return TqcApproval::MENU_GELOMBANG_MIKRO;
         }
+        return TqcApproval::MENU_MEDAN_MAGNET;
     }
+
 
     public function detail(Request $request)
     {
@@ -161,6 +85,11 @@ class TqcMedanMagnetController extends Controller
 
     public function detailLapangan(Request $request)
     {
+        $data = \App\Models\DataLapanganMedanLM::where('no_sampel', $request->no_sampel)->first();
+        if ($data) {
+            return response()->json(['data' => $data, 'message' => 'Berhasil mendapatkan data', 'success' => true, 'status' => 200]);
+        }
+
         if ($request->kategori == 11) {
             try {
                 $data = DetailLingkunganHidup::where('no_sampel', $request->no_sampel)->first();
@@ -331,54 +260,5 @@ class TqcMedanMagnetController extends Controller
         ], 200);
     }
 
-    public function handleApproveSelected(Request $request)
-    {
-        DB::beginTransaction();
-        try {
-            OrderDetail::whereIn('no_sampel', $request->no_sampel_list)
-                ->update([
-                    'status' => 2,
-                ]);
 
-            DB::commit();
-            return response()->json([
-                'message' => 'Data berhasil diapprove.',
-                'success' => true,
-                'status' => 200,
-            ], 200);
-        } catch (\Throwable $th) {
-            DB::rollBack();
-            return response()->json([
-                'message' => 'Gagal mengapprove data: ' . $th->getMessage(),
-                'success' => false,
-                'status' => 500,
-            ], 500);
-        }
-    }
-
-    public function handleRejectSelected(Request $request)
-    {
-        DB::beginTransaction();
-        try {
-
-            OrderDetail::whereIn('no_sampel', $request->no_sampel_list)
-                ->update([
-                    'status' => 0,
-                ]);
-
-            DB::commit();
-            return response()->json([
-                'message' => 'Data berhasil direject.',
-                'success' => true,
-                'status' => 200,
-            ], 200);
-        } catch (\Throwable $th) {
-            DB::rollBack();
-            return response()->json([
-                'message' => 'Gagal mereject data: ' . $th->getMessage(),
-                'success' => false,
-                'status' => 500,
-            ], 500);
-        }
-    }
 }
