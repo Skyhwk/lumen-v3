@@ -5,6 +5,7 @@ namespace App\Services\Payroll;
 use App\Models\MasterShiftKaryawan;
 use App\Models\PengaturanHariKerjaAbsensi;
 use App\Models\RekapLiburKalender;
+use App\Models\RekapMasukKerja;
 use App\Models\ShiftKaryawan;
 use App\Services\Hr\AbsensiPeriodeService;
 use App\Services\Hr\MonthlyAbsensiDataBuilder;
@@ -379,9 +380,22 @@ class PayrollWorkingDaysService
             return [];
         }
 
-        self::polaMapForPeriod($periodeYm);
-
         $indexes = [];
+        // Leave adjustments must use the same work dates as the active attendance recap.
+        $snapshots = RekapMasukKerja::whereIn('karyawan_id', $employees->pluck('id'))
+            ->where('bulan', $periodeYm)->where('is_active', true)
+            ->whereNotNull('workday_snapshot')->pluck('workday_snapshot', 'karyawan_id');
+        foreach ($snapshots as $employeeId => $json) {
+            $snapshot = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+            if (isset($snapshot['dates']) && is_array($snapshot['dates'])) {
+                $indexes[$employeeId] = array_fill_keys($snapshot['dates'], true);
+            }
+        }
+        $employees = $employees->reject(fn ($employee) => isset($indexes[$employee->id]));
+        if ($employees->isEmpty()) {
+            return $indexes;
+        }
+        self::polaMapForPeriod($periodeYm);
         $byPeriod = $employees->groupBy(fn($employee) => AbsensiPeriodeService::usesSupervisorPeriod($employee->grade)
             ? AbsensiPeriodeService::GRADE_SUPERVISOR : AbsensiPeriodeService::GRADE_STAFF);
         foreach ($byPeriod as $grade => $periodEmployees) {

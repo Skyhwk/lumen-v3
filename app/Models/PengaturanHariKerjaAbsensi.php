@@ -32,6 +32,7 @@ class PengaturanHariKerjaAbsensi extends Sector
         'berlaku_sampai',
         'keterangan',
         'id_pengaturan_sebelumnya',
+        'periode_sebelumnya',
         'is_active',
         'created_by',
         'created_at',
@@ -45,6 +46,7 @@ class PengaturanHariKerjaAbsensi extends Sector
         'berlaku_mulai' => 'date:Y-m-d',
         'berlaku_sampai' => 'date:Y-m-d',
         'is_active' => 'boolean',
+        'periode_sebelumnya' => 'array',
     ];
 
     protected $appends = ['status', 'pola_hari_kerja_label'];
@@ -99,7 +101,7 @@ class PengaturanHariKerjaAbsensi extends Sector
         $sampai = $sampai ? self::awalBulan($sampai)->toDateString() : null;
 
         $query->active()
-            ->where('id_jabatan', $idJabatan)
+            ->whereIn('id_jabatan', (array) $idJabatan)
             ->where(function ($q) use ($mulai) {
                 $q->whereNull('berlaku_sampai')->orWhere('berlaku_sampai', '>=', $mulai);
             });
@@ -109,7 +111,7 @@ class PengaturanHariKerjaAbsensi extends Sector
         }
 
         if ($kecualiId) {
-            $query->where('id', '!=', $kecualiId);
+            $query->whereNotIn('id', (array) $kecualiId);
         }
 
         return $query;

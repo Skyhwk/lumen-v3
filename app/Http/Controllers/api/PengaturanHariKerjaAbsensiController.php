@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\MasterDivisi;
 use App\Models\MasterJabatan;
 use App\Models\PengaturanHariKerjaAbsensi;
+use App\Services\Payroll\PayrollWorkingDaysService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -88,7 +89,7 @@ class PengaturanHariKerjaAbsensiController extends Controller
         $isEdit = $request->id != '';
 
         $pola = $request->pola_hari_kerja;
-        if (!array_key_exists($pola, PengaturanHariKerjaAbsensi::POLA_LABELS)) {
+        if (!is_string($pola) || !array_key_exists($pola, PengaturanHariKerjaAbsensi::POLA_LABELS)) {
             return response()->json(['message' => 'Pola hari kerja tidak valid'], 422);
         }
 
@@ -102,56 +103,71 @@ class PengaturanHariKerjaAbsensiController extends Controller
         $now = date('Y-m-d H:i:s');
 
         if ($isEdit) {
-            $data = PengaturanHariKerjaAbsensi::active()->where('id', $request->id)->first();
-            if (!$data) {
-                return response()->json(['message' => 'Data tidak ditemukan'], 404);
-            }
-            if ($data->status !== PengaturanHariKerjaAbsensi::STATUS_MENDATANG) {
-                return response()->json(['message' => "Pengaturan berstatus {$data->status} tidak dapat diubah. Gunakan Change Rule."], 422);
-            }
+            return $this->withLockedRule($request, function ($data) use ($mulai, $sampai, $pola, $keterangan, $now) {
+                if ($data->status !== PengaturanHariKerjaAbsensi::STATUS_MENDATANG) {
+                    return response()->json(['message' => "Pengaturan berstatus {$data->status} tidak dapat diubah. Gunakan Change Rule."], 422);
+                }
 
-            $bentrok = PengaturanHariKerjaAbsensi::tumpangTindih($data->id_jabatan, $mulai, $sampai, $data->id)->get();
-            if ($bentrok->isNotEmpty()) {
-                return response()->json(['message' => $this->pesanBentrok($bentrok)], 422);
-            }
+                $previous = null;
+                $exclude = [$data->id];
+                $start = $mulai;
+                if ($data->id_pengaturan_sebelumnya && $mulai !== $data->berlaku_mulai->toDateString()) {
+                    $previous = $data->pengaturanSebelumnya()->active()->lockForUpdate()->first();
+                    if (!$previous || !$previous->berlaku_sampai
+                        || $previous->id_jabatan != $data->id_jabatan
+                        || !$previous->berlaku_sampai->copy()->addMonth()->eq($data->berlaku_mulai)
+                        || $mulai <= Carbon::now()->startOfMonth()->toDateString()) {
+                        return response()->json(['message' => 'Periode pengganti tidak valid. Periksa riwayat.'], 422);
+                    }
+                    $exclude[] = $previous->id;
+                    $start = $previous->berlaku_mulai;
+                }
 
-            $data->pola_hari_kerja = $pola;
-            $data->berlaku_mulai = $mulai;
-            $data->berlaku_sampai = $sampai;
-            $data->keterangan = $keterangan;
-            $data->updated_by = $this->karyawan;
-            $data->updated_at = $now;
-            $data->save();
+                $bentrok = PengaturanHariKerjaAbsensi::tumpangTindih($data->id_jabatan, $start, $sampai, $exclude)
+                    ->lockForUpdate()->get();
+                if ($bentrok->isNotEmpty()) {
+                    return response()->json(['message' => $this->pesanBentrok($bentrok)], 422);
+                }
+                if ($previous) {
+                    $previous->berlaku_sampai = Carbon::parse($mulai)->subMonth()->toDateString();
+                    $previous->updated_by = $this->karyawan;
+                    $previous->updated_at = $now;
+                    $previous->save();
+                }
+                $data->pola_hari_kerja = $pola;
+                $data->berlaku_mulai = $mulai;
+                $data->berlaku_sampai = $sampai;
+                $data->keterangan = $keterangan;
+                $data->updated_by = $this->karyawan;
+                $data->updated_at = $now;
+                $data->save();
 
-            return response()->json(['message' => 'Pengaturan hari kerja berhasil diubah'], 200);
+                return response()->json(['message' => 'Pengaturan hari kerja berhasil diubah'], 200);
+            });
         }
 
-        $idDivisi = $request->id_divisi;
+        $idDivisi = filter_var($request->id_divisi, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if (!$idDivisi || !MasterDivisi::active()->where('id', $idDivisi)->exists()) {
             return response()->json(['message' => 'Divisi tidak valid atau tidak aktif'], 422);
         }
 
         $idJabatan = $this->parseIdList($request->id_jabatan);
         if (empty($idJabatan)) {
-            return response()->json(['message' => 'Jabatan wajib dipilih'], 422);
+            return response()->json(['message' => 'Pilih minimal satu jabatan dengan ID yang valid.'], 422);
         }
 
-        $jumlahValid = MasterJabatan::active()
-            ->where('id_divisi', $idDivisi)
-            ->whereIn('id', $idJabatan)
-            ->count();
-        if ($jumlahValid !== count($idJabatan)) {
-            return response()->json(['message' => 'Terdapat jabatan yang tidak aktif atau tidak sesuai dengan divisi yang dipilih'], 422);
-        }
+        return DB::transaction(function () use ($idJabatan, $idDivisi, $pola, $mulai, $sampai, $keterangan, $now) {
+            $locked = MasterJabatan::active()->where('id_divisi', $idDivisi)
+                ->whereIn('id', $idJabatan)->orderBy('id')->lockForUpdate()->get(['id']);
+            if ($locked->count() !== count($idJabatan)) {
+                return response()->json(['message' => 'Terdapat jabatan yang tidak aktif atau tidak sesuai dengan divisi yang dipilih'], 422);
+            }
 
-        $bentrok = collect($idJabatan)->flatMap(function ($id) use ($mulai, $sampai) {
-            return PengaturanHariKerjaAbsensi::tumpangTindih($id, $mulai, $sampai)->get();
-        });
-        if ($bentrok->isNotEmpty()) {
-            return response()->json(['message' => $this->pesanBentrok($bentrok)], 422);
-        }
+            $bentrok = PengaturanHariKerjaAbsensi::tumpangTindih($idJabatan, $mulai, $sampai)->lockForUpdate()->get();
+            if ($bentrok->isNotEmpty()) {
+                return response()->json(['message' => $this->pesanBentrok($bentrok)], 422);
+            }
 
-        DB::transaction(function () use ($idJabatan, $idDivisi, $pola, $mulai, $sampai, $keterangan, $now) {
             foreach ($idJabatan as $id) {
                 PengaturanHariKerjaAbsensi::create([
                     'id_divisi' => $idDivisi,
@@ -165,9 +181,9 @@ class PengaturanHariKerjaAbsensiController extends Controller
                     'created_at' => $now,
                 ]);
             }
+            PayrollWorkingDaysService::clearPolaCache();
+            return response()->json(['message' => 'Pengaturan hari kerja berhasil disimpan untuk ' . count($idJabatan) . ' jabatan'], 201);
         });
-
-        return response()->json(['message' => 'Pengaturan hari kerja berhasil disimpan untuk ' . count($idJabatan) . ' jabatan'], 201);
     }
 
     /**
@@ -176,43 +192,44 @@ class PengaturanHariKerjaAbsensiController extends Controller
      */
     public function changeRule(Request $request)
     {
-        $lama = PengaturanHariKerjaAbsensi::active()->where('id', $request->id)->first();
-        if (!$lama) {
-            return response()->json(['message' => 'Data tidak ditemukan'], 404);
-        }
-        if ($lama->status !== PengaturanHariKerjaAbsensi::STATUS_BERLAKU) {
-            $saran = $lama->status === PengaturanHariKerjaAbsensi::STATUS_MENDATANG ? ' Gunakan Edit.' : '';
-            return response()->json(['message' => "Change Rule hanya untuk pengaturan yang sedang Berlaku.{$saran}"], 422);
-        }
+        return $this->withLockedRule($request, function ($lama) use ($request) {
+            if ($lama->status !== PengaturanHariKerjaAbsensi::STATUS_BERLAKU) {
+                $saran = $lama->status === PengaturanHariKerjaAbsensi::STATUS_MENDATANG ? ' Gunakan Edit.' : '';
+                return response()->json(['message' => "Change Rule hanya untuk pengaturan yang sedang Berlaku.{$saran}"], 422);
+            }
 
-        $pola = $request->pola_hari_kerja;
-        if (!array_key_exists($pola, PengaturanHariKerjaAbsensi::POLA_LABELS)) {
-            return response()->json(['message' => 'Pola hari kerja tidak valid'], 422);
-        }
+            if ($lama->pengaturanPengganti()->lockForUpdate()->first()) {
+                return response()->json(['message' => 'Sudah ada pengaturan pengganti. Edit atau batalkan terlebih dahulu.'], 422);
+            }
 
-        $periode = $this->parsePeriode($request->berlaku_mulai, $request->berlaku_sampai);
-        if (is_string($periode)) {
-            return response()->json(['message' => $periode], 422);
-        }
-        [$mulai, $sampai] = $periode;
+            $pola = $request->pola_hari_kerja;
+            if (!is_string($pola) || !array_key_exists($pola, PengaturanHariKerjaAbsensi::POLA_LABELS)) {
+                return response()->json(['message' => 'Pola hari kerja tidak valid'], 422);
+            }
 
-        $bulanIni = PengaturanHariKerjaAbsensi::awalBulan(date('Y-m-d'))->toDateString();
-        if ($mulai <= $lama->berlaku_mulai->toDateString() || $mulai < $bulanIni) {
-            return response()->json(['message' => 'Mulai Berlaku pengaturan baru harus setelah Mulai Berlaku pengaturan lama dan tidak boleh sebelum bulan berjalan'], 422);
-        }
-        if ($lama->berlaku_sampai && $mulai > $lama->berlaku_sampai->copy()->addMonth()->toDateString()) {
-            return response()->json(['message' => 'Mulai Berlaku pengaturan baru melewati periode pengaturan lama. Gunakan Add.'], 422);
-        }
+            $periode = $this->parsePeriode($request->berlaku_mulai, $request->berlaku_sampai);
+            if (is_string($periode)) {
+                return response()->json(['message' => $periode], 422);
+            }
+            [$mulai, $sampai] = $periode;
 
-        $sampaiLama = PengaturanHariKerjaAbsensi::awalBulan($mulai)->subMonth()->toDateString();
+            $bulanIni = Carbon::now()->startOfMonth()->toDateString();
+            if ($mulai <= $lama->berlaku_mulai->toDateString() || $mulai < $bulanIni) {
+                return response()->json(['message' => 'Mulai Berlaku pengaturan baru harus setelah Mulai Berlaku pengaturan lama dan tidak boleh sebelum bulan berjalan'], 422);
+            }
+            if ($lama->berlaku_sampai && $mulai > $lama->berlaku_sampai->copy()->addMonth()->toDateString()) {
+                return response()->json(['message' => 'Mulai Berlaku pengaturan baru melewati periode pengaturan lama. Gunakan Add.'], 422);
+            }
 
-        $bentrok = PengaturanHariKerjaAbsensi::tumpangTindih($lama->id_jabatan, $mulai, $sampai, $lama->id)->get();
-        if ($bentrok->isNotEmpty()) {
-            return response()->json(['message' => $this->pesanBentrok($bentrok)], 422);
-        }
+            $sampaiLama = PengaturanHariKerjaAbsensi::awalBulan($mulai)->subMonth()->toDateString();
 
-        $now = date('Y-m-d H:i:s');
-        DB::transaction(function () use ($lama, $pola, $mulai, $sampai, $sampaiLama, $request, $now) {
+            $bentrok = PengaturanHariKerjaAbsensi::tumpangTindih($lama->id_jabatan, $mulai, $sampai, $lama->id)->lockForUpdate()->get();
+            if ($bentrok->isNotEmpty()) {
+                return response()->json(['message' => $this->pesanBentrok($bentrok)], 422);
+            }
+
+            $now = date('Y-m-d H:i:s');
+            $originalEnd = $lama->berlaku_sampai ? $lama->berlaku_sampai->toDateString() : null;
             $lama->berlaku_sampai = $sampaiLama;
             $lama->updated_by = $this->karyawan;
             $lama->updated_at = $now;
@@ -226,13 +243,14 @@ class PengaturanHariKerjaAbsensiController extends Controller
                 'berlaku_sampai' => $sampai,
                 'keterangan' => trim((string) $request->keterangan) ?: null,
                 'id_pengaturan_sebelumnya' => $lama->id,
+                'periode_sebelumnya' => ['berlaku_sampai' => $originalEnd],
                 'is_active' => 1,
                 'created_by' => $this->karyawan,
                 'created_at' => $now,
             ]);
-        });
 
-        return response()->json(['message' => 'Pola hari kerja berhasil diganti. Pengaturan sebelumnya berakhir ' . Carbon::parse($sampaiLama)->locale('id')->translatedFormat('F Y')], 201);
+            return response()->json(['message' => 'Pola hari kerja berhasil diganti. Pengaturan sebelumnya berakhir ' . Carbon::parse($sampaiLama)->locale('id')->translatedFormat('F Y')], 201);
+        });
     }
 
     /**
@@ -263,36 +281,63 @@ class PengaturanHariKerjaAbsensiController extends Controller
      */
     public function delete(Request $request)
     {
-        $data = PengaturanHariKerjaAbsensi::active()->where('id', $request->id)->first();
-        if (!$data) {
-            return response()->json(['message' => 'Data tidak ditemukan'], 404);
-        }
-        if ($data->status !== PengaturanHariKerjaAbsensi::STATUS_MENDATANG) {
-            return response()->json(['message' => "Pengaturan berstatus {$data->status} tidak dapat dibatalkan"], 422);
-        }
+        return $this->withLockedRule($request, function ($data) {
+            if ($data->status !== PengaturanHariKerjaAbsensi::STATUS_MENDATANG) {
+                return response()->json(['message' => "Pengaturan berstatus {$data->status} tidak dapat dibatalkan"], 422);
+            }
 
-        $now = date('Y-m-d H:i:s');
-        DB::transaction(function () use ($data, $now) {
+            $now = date('Y-m-d H:i:s');
+            if ($data->id_pengaturan_sebelumnya) {
+                $old = $data->periode_sebelumnya;
+                $previous = $data->pengaturanSebelumnya()->active()->lockForUpdate()->first();
+                // Legacy replacements did not retain the original end (including an open end).
+                if (!$previous || !is_array($old) || !array_key_exists('berlaku_sampai', $old)
+                    || $previous->id_jabatan != $data->id_jabatan
+                    || !$previous->berlaku_sampai
+                    || !$previous->berlaku_sampai->copy()->addMonth()->eq($data->berlaku_mulai)) {
+                    return response()->json(['message' => 'Periode asli tidak dapat dipastikan. Periksa riwayat sebelum membatalkan.'], 422);
+                }
+                $conflicts = PengaturanHariKerjaAbsensi::tumpangTindih(
+                    $data->id_jabatan, $previous->berlaku_mulai, $old['berlaku_sampai'], [$previous->id, $data->id]
+                )->lockForUpdate()->get();
+                if ($conflicts->isNotEmpty()) {
+                    return response()->json(['message' => $this->pesanBentrok($conflicts)], 422);
+                }
+                $previous->berlaku_sampai = $old['berlaku_sampai'];
+                $previous->updated_by = $this->karyawan;
+                $previous->updated_at = $now;
+                $previous->save();
+            }
+
             $data->is_active = 0;
             $data->deleted_by = $this->karyawan;
             $data->deleted_at = $now;
             $data->save();
 
-            $sebelumnya = $data->id_pengaturan_sebelumnya
-                ? PengaturanHariKerjaAbsensi::active()->where('id', $data->id_pengaturan_sebelumnya)->first()
-                : null;
-            $masihBersambung = $sebelumnya && $sebelumnya->berlaku_sampai
-                && $sebelumnya->berlaku_sampai->toDateString() === $data->berlaku_mulai->copy()->subMonth()->toDateString();
-
-            if ($masihBersambung) {
-                $sebelumnya->berlaku_sampai = $data->berlaku_sampai;
-                $sebelumnya->updated_by = $this->karyawan;
-                $sebelumnya->updated_at = $now;
-                $sebelumnya->save();
-            }
+            return response()->json(['message' => 'Pengaturan hari kerja berhasil dibatalkan'], 200);
         });
+    }
 
-        return response()->json(['message' => 'Pengaturan hari kerja berhasil dibatalkan'], 200);
+    private function withLockedRule(Request $request, callable $action)
+    {
+        $id = filter_var($request->input('id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $jobId = $id ? PengaturanHariKerjaAbsensi::active()->whereKey($id)->value('id_jabatan') : null;
+        if (!$jobId) {
+            return response()->json(['message' => 'Data tidak ditemukan'], 404);
+        }
+
+        return DB::transaction(function () use ($id, $jobId, $action) {
+            // Serialize all writes for this job, including additions to an empty period.
+            $job = MasterJabatan::whereKey($jobId)->lockForUpdate()->first();
+            $rule = PengaturanHariKerjaAbsensi::active()->whereKey($id)
+                ->where('id_jabatan', $jobId)->lockForUpdate()->first();
+            if (!$job || !$rule) {
+                return response()->json(['message' => 'Data tidak ditemukan'], 404);
+            }
+            $response = $action($rule);
+            PayrollWorkingDaysService::clearPolaCache();
+            return $response;
+        });
     }
 
     public function getDivisi(Request $request)
@@ -321,19 +366,20 @@ class PengaturanHariKerjaAbsensiController extends Controller
      */
     private function parsePeriode($berlakuMulai, $berlakuSampai)
     {
-        $formatBulan = '/^\d{4}-\d{2}(-\d{2})?$/';
+        $valid = static function ($value) {
+            return is_string($value) && preg_match('/^(\d{4})-(\d{2})(?:-(\d{2}))?$/D', trim($value), $match)
+                && (int) $match[1] >= 1000 && checkdate((int) $match[2], (int) ($match[3] ?? 1), (int) $match[1]);
+        };
 
-        $berlakuMulai = trim((string) $berlakuMulai);
-        if ($berlakuMulai === '' || !preg_match($formatBulan, $berlakuMulai)) {
+        if (!$valid($berlakuMulai)) {
             return 'Mulai Berlaku wajib diisi dengan format bulan yang valid';
         }
         $mulai = PengaturanHariKerjaAbsensi::awalBulan($berlakuMulai);
 
-        $berlakuSampai = trim((string) $berlakuSampai);
-        if ($berlakuSampai === '') {
+        if ($berlakuSampai === null || $berlakuSampai === '') {
             return [$mulai->toDateString(), null];
         }
-        if (!preg_match($formatBulan, $berlakuSampai)) {
+        if (!$valid($berlakuSampai)) {
             return 'Format Sampai Berlaku tidak valid';
         }
 
@@ -352,14 +398,14 @@ class PengaturanHariKerjaAbsensiController extends Controller
             $value = is_array($decoded) ? $decoded : explode(',', $value);
         }
 
-        return collect((array) $value)
-            ->map(function ($id) {
-                return (int) $id;
-            })
-            ->filter()
-            ->unique()
-            ->values()
-            ->all();
+        $ids = [];
+        foreach ((array) $value as $raw) {
+            if ((!is_int($raw) && !is_string($raw)) || !filter_var($raw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+                return [];
+            }
+            $ids[(int) $raw] = (int) $raw;
+        }
+        return array_values($ids);
     }
 
     private function pesanBentrok($bentrok)

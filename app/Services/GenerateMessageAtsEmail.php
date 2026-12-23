@@ -2457,7 +2457,7 @@ class GenerateMessageAtsEmail
     /**
      * Email ke stakeholder (user requester / inspector): kandidat dimigrasikan & akan mulai bekerja.
      *
-     * @param object $data { nama_user, nama_kandidat, no_request, posisi_jabatan, nik_karyawan, tgl_mulai_kerja, status_karyawan, cabang, departemen, processed_by, processed_at }
+     * @param object $data { nama_user, nama_kandidat, no_request, posisi_jabatan, nik_karyawan, tgl_mulai_kerja, status_karyawan, cabang, departemen, gaji_pokok, tunjangan_kerja, potongan_bpjs_kes, potongan_bpjs_tk, pot_pph21, pencadangan_upah, processed_by, processed_at }
      */
     public static function bodyEmailEmployeeMigratedNotifStakeholder($data)
     {
@@ -2470,6 +2470,13 @@ class GenerateMessageAtsEmail
         $cabang = htmlspecialchars($data->cabang ?? '-');
         $departemen = htmlspecialchars($data->departemen ?? '-');
         $processedAt = htmlspecialchars($data->processed_at ?? '-');
+        $gajiPokok = $data->gaji_pokok ?? null;
+        $tunjangan = $data->tunjangan_kerja ?? null;
+        $total = is_numeric($gajiPokok) && is_numeric($tunjangan) ? $gajiPokok + $tunjangan : null;
+        $gajiFormatted = HrdEmailViewData::formatRupiah($gajiPokok);
+        $tunjanganFormatted = HrdEmailViewData::formatRupiah($tunjangan);
+        $totalFormatted = HrdEmailViewData::formatRupiah($total);
+        $deductionRows = self::buildSalaryDeductionEmailRows($data);
         $greeting = self::internalGreetingHtml($data->nama_user ?? 'User');
 
         return "
@@ -2514,6 +2521,17 @@ class GenerateMessageAtsEmail
                                 <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Cabang Penempatan</td><td style='padding: 5px 0; color: #0f172a; font-weight: 600;'>{$cabang}</td></tr>
                                 <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Departemen</td><td style='padding: 5px 0; color: #0f172a; font-weight: 600;'>{$departemen}</td></tr>
                                 <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Waktu Pencatatan Sistem</td><td style='padding: 5px 0; color: #0f172a; font-weight: 600;'>{$processedAt}</td></tr>
+                            </table>
+                        </div>
+                        <div style='background-color: #f1f5f9; border-left: 4px solid #2563eb; border-radius: 4px; padding: 18px; margin: 20px 0;'>
+                            <div style='font-size: 13px; font-weight: 700; color: #1e293b; margin-bottom: 10px; text-transform: uppercase; letter-spacing: 0.5px;'>
+                                Ringkasan Gaji
+                            </div>
+                            <table border='0' cellpadding='0' cellspacing='0' width='100%' style='font-size: 14px;'>
+                                <tr><td style='padding: 5px 0; color: #475569; font-weight: 600; width: 180px;'>Gaji Pokok</td><td style='padding: 5px 0; color: #0f172a;'>{$gajiFormatted}</td></tr>
+                                <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Tunjangan Kerja</td><td style='padding: 5px 0; color: #0f172a;'>{$tunjanganFormatted}</td></tr>
+                                <tr><td style='padding: 8px 0 5px; border-top: 1px solid #cbd5e1; color: #0f172a; font-weight: 700;'>Total Gaji</td><td style='padding: 8px 0 5px; border-top: 1px solid #cbd5e1; color: #0f172a; font-weight: 700;'>{$totalFormatted}</td></tr>
+                                {$deductionRows}
                             </table>
                         </div>
                         <p style='font-size: 14px; line-height: 1.75; color: #64748b; margin-bottom: 0;'>
