@@ -169,6 +169,53 @@ class UangMasukController extends Controller
                     'created_by' => $this->karyawan,
                 ]);
 
+                if ($listPenawaran && $listPenawaran->isNotEmpty()) {
+                    $nilaiPelunasan = $nilaiPembayaran;
+                    $lastInvoice = null;
+
+                    foreach ($listPenawaran as $penawaran) {
+                        if ($nilaiPelunasan <= 0) break;
+
+                        $invoice = Invoice::where('no_invoice', $no_invoice)
+                            ->where('no_quotation', $penawaran->no_quotation)
+                            ->where('is_active', true)
+                            ->first();
+
+                        $lastInvoice = $invoice;
+
+                        $sisaTagihan = $invoice->total_tagihan - ($invoice->nilai_pelunasan ?? 0);
+                        if ($sisaTagihan <= 0) continue;
+
+                        if ($nilaiPelunasan >= $sisaTagihan) {
+                            $bayar = $sisaTagihan;
+                        } else {
+                            $bayar = $nilaiPelunasan;
+                        }
+
+                        $invoice->update([
+                            'tgl_pelunasan' => $salesIn->tanggal_masuk,
+                            'nilai_pelunasan' => ($invoice->nilai_pelunasan ?? 0) + $bayar,
+                            'keterangan_pelunasan' => $request->keterangan,
+                        ]);
+
+                        $nilaiPelunasan -= $bayar;
+                    }
+
+                    $lebihBayar = str_replace(['.', ','], ['', '.'], $request->lebih_bayar[$no_invoice]);
+                    if ($lastInvoice && $lebihBayar > 0) {
+                        $lastInvoice->update(['lebih_bayar' => $lebihBayar]);
+                    }
+                } else {
+                    Invoice::where('no_invoice', $no_invoice)
+                        ->where('is_active', true)
+                        ->update([
+                            'tgl_pelunasan' => $salesIn->tanggal_masuk,
+                            'nilai_pelunasan' => $nilaiPembayaran,
+                            'keterangan_pelunasan' => $request->keterangan,
+                            'lebih_bayar' => str_replace(['.', ','], ['', '.'], $request->lebih_bayar[$no_invoice]),
+                        ]);
+                }
+
                 if (isset($request->jenis_pelunasan[$no_invoice]) && $nilai_pengurangan) {
                     $withdraw = new Withdraw();
                     $withdraw->id_sales_in_detail = $dataDetail->id;
@@ -182,10 +229,7 @@ class UangMasukController extends Controller
                     $withdraw->save();
                 }
 
-                $lebihBayar = str_replace(['.', ','], ['', '.'], $request->lebih_bayar[$no_invoice] ?? 0);
                 $sync = InvoiceSettlementService::syncFromPayments($no_invoice, $this->karyawan, [
-                    'keterangan' => $request->keterangan,
-                    'lebih_bayar' => $lebihBayar,
                     'updated_by' => $this->karyawan,
                 ]);
 
@@ -403,6 +447,14 @@ class UangMasukController extends Controller
 
                 $rec->save();
             }
+
+            InvoiceSettlementService::subtractPelunasan(
+                $noInvoiceKey,
+                (float) $salesInDetail->nominal_pelunasan,
+                $this->karyawan,
+                !empty($salesInDetail->lebih_bayar),
+                $salesInDetail->no_penawaran
+            );
 
             InvoiceMetaHistoryService::append($noInvoiceKey, InvoiceMetaHistoryService::ACTION_HAPUS_PEMBAYARAN, $this->karyawan);
             $sync = InvoiceSettlementService::syncFromPayments($noInvoiceKey, $this->karyawan, [

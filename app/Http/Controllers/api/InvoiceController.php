@@ -199,9 +199,16 @@ class InvoiceController extends Controller
 
             RecordPembayaranInvoice::insert($insert);
 
+            $update = [
+                'tgl_pelunasan' => $request->tgl_pelunasan,
+                'nilai_pelunasan' => $nilaiPembayaran + preg_replace('/[Rp., ]/', '', $request->nilai_pengurangan),
+                'keterangan_pelunasan' => $request->keterangan_pelunasan,
+            ];
+
+            Invoice::where('no_invoice', $request->no_invoice)
+                ->update($update);
+
             $sync = InvoiceSettlementService::syncFromPayments($request->no_invoice, $this->karyawan, [
-                'keterangan' => $request->keterangan_pelunasan ?: $request->keterangan,
-                'lebih_bayar' => preg_replace('/[Rp., ]/', '', $request->lebih_bayar),
                 'updated_by' => $this->karyawan,
             ]);
 
