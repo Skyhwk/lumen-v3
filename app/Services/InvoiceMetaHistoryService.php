@@ -171,9 +171,9 @@ class InvoiceMetaHistoryService
             ? Carbon::parse($newDate)->startOfDay()->format('Y-m-d H:i:s')
             : $newDate;
 
-        Invoice::where('no_invoice', $noInvoice)->update([
-            'tgl_invoice' => $newValue,
-        ]);
+        Invoice::where('no_invoice', $noInvoice)
+            ->where('is_active', true)
+            ->update(['tgl_invoice' => $newValue]);
 
         return $oldDate;
     }
