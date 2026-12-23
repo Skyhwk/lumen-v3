@@ -3,6 +3,7 @@
 namespace App\Services\Payroll;
 
 use App\Models\MasterShiftKaryawan;
+use App\Models\PengaturanHariKerjaAbsensi;
 use App\Models\RekapLiburKalender;
 use App\Models\ShiftKaryawan;
 use App\Services\Hr\AbsensiPeriodeService;
@@ -12,22 +13,89 @@ use Illuminate\Support\Collection;
 
 class PayrollWorkingDaysService
 {
-    /** @return list<int> id_jabatan Senin–Sabtu — dari config/payroll.php (env PAYROLL_JABATAN_INCLUDE_SATURDAY). */
-    public static function jabatanIncludeSaturday(): array
+    /** @var array<string, array<int, string>> Cache map id_jabatan => pola_hari_kerja per periode YYYY-MM. */
+    private static $polaCacheByPeriode = [];
+
+    public static function clearPolaCache(): void
     {
-        static $cached = null;
-        if ($cached !== null) {
-            return $cached;
-        }
-        $ids = config('payroll.jabatan_include_saturday', [35, 36, 94]);
-        if (!is_array($ids)) {
-            $cached = [35, 36, 94];
+        self::$polaCacheByPeriode = [];
+    }
 
-            return $cached;
+    /**
+     * Ambil seluruh pola hari kerja yang berlaku pada periode tertentu.
+     *
+     * @return array<int, string> map id_jabatan => pola_hari_kerja
+     */
+    public static function polaMapForPeriod(?string $periodeYm = null): array
+    {
+        $periodeKey = self::normalizePeriodeYm($periodeYm);
+        if (isset(self::$polaCacheByPeriode[$periodeKey])) {
+            return self::$polaCacheByPeriode[$periodeKey];
         }
-        $cached = array_values(array_map('intval', $ids));
 
-        return $cached;
+        $rows = PengaturanHariKerjaAbsensi::query()
+            ->active()
+            ->berlakuPada($periodeKey)
+            ->orderByDesc('berlaku_mulai')
+            ->orderByDesc('id')
+            ->get(['id_jabatan', 'pola_hari_kerja']);
+
+        $map = [];
+        foreach ($rows as $row) {
+            $idJabatan = (int) $row->id_jabatan;
+            $pola = (string) $row->pola_hari_kerja;
+            if ($idJabatan <= 0 || isset($map[$idJabatan])) {
+                continue;
+            }
+            if (array_key_exists($pola, PengaturanHariKerjaAbsensi::POLA_LABELS)) {
+                $map[$idJabatan] = $pola;
+            }
+        }
+
+        self::$polaCacheByPeriode[$periodeKey] = $map;
+
+        return $map;
+    }
+
+    /**
+     * Ambil pola hari kerja berdasarkan jabatan dan periode tertentu.
+     */
+    public static function resolvePolaHariKerja(?int $idJabatan, ?string $periodeYm = null): string
+    {
+        if ($idJabatan === null || $idJabatan <= 0) {
+            return PengaturanHariKerjaAbsensi::POLA_SENIN_JUMAT;
+        }
+
+        $map = self::polaMapForPeriod($periodeYm);
+
+        return $map[$idJabatan] ?? PengaturanHariKerjaAbsensi::POLA_SENIN_JUMAT;
+    }
+
+    private static function normalizePeriodeYm(?string $periodeYm): string
+    {
+        $trimmed = trim((string) $periodeYm);
+        if ($trimmed === '') {
+            return date('Y-m');
+        }
+        if (preg_match('/^(\d{4}-\d{2})/', $trimmed, $match)) {
+            return $match[1];
+        }
+
+        return PengaturanHariKerjaAbsensi::awalBulan($trimmed)->format('Y-m');
+    }
+
+    /** @return list<int> Untuk ambil id-id jabatan yang masuk kerja nya Senin–Sabtu. */
+    public static function jabatanIncludeSaturday(?string $periodeYm = null): array
+    {
+        $map = self::polaMapForPeriod($periodeYm);
+        $ids = [];
+        foreach ($map as $idJabatan => $pola) {
+            if ($pola === PengaturanHariKerjaAbsensi::POLA_SENIN_SABTU) {
+                $ids[] = (int) $idJabatan;
+            }
+        }
+
+        return $ids;
     }
 
     /** Shift security/24 jam — hari kerja expected = jumlah jadwal shift di bulan. */
@@ -197,9 +265,12 @@ class PayrollWorkingDaysService
             ->count();
     }
 
-    public static function usesAssignedShifts(?int $idDepartment): bool
+    /**
+     * Cek apakah suatu jabatan pakenya Shift. Return-nya boolean true/false.
+     */
+    public static function usesAssignedShifts(?int $idJabatan = null, ?string $periodeYm = null): bool
     {
-        return $idDepartment > 0 && $idDepartment === (int) config('payroll.analyst_department_id', 20);
+        return self::resolvePolaHariKerja($idJabatan, $periodeYm) === PengaturanHariKerjaAbsensi::POLA_SHIFT;
     }
 
     /** Hari kerja expected per karyawan saat generate rekap masuk kerja. */
@@ -208,34 +279,27 @@ class PayrollWorkingDaysService
         ?int $idJabatan,
         string $periodeYm,
         ?string $grade = null,
-        ?int $idDepartment = null
+        ?int $idDepartment = null,
+        ?iterable $rekapRows = null
     ): int {
-        if (self::usesAssignedShifts($idDepartment)) {
-            return count(self::assignedWorkDateIndex($karyawanId, $periodeYm, $grade));
-        }
-
-        $shiftCount = self::scheduledShiftCount($karyawanId, $periodeYm, $grade);
-        if ($shiftCount > 0) {
-            return $shiftCount;
-        }
-
-        if (in_array($idJabatan, self::jabatanIncludeSaturday(), true)) {
-            return count(self::eligibleWorkDateIndexForKaryawan($karyawanId, $periodeYm, $idJabatan, null, $grade));
-        }
-
-        $counts = self::calendarCountsForPeriod($periodeYm, $grade);
-
-        return $counts['mon_fri'];
+        return count(self::eligibleWorkDateIndexForKaryawan(
+            $karyawanId,
+            $periodeYm,
+            $idJabatan,
+            $rekapRows,
+            $grade,
+            $idDepartment
+        ));
     }
 
     /**
-     * Tanggal yang boleh dihitung sebagai hari masuk (selain shift security/24 jam).
+     * Tanggal yang boleh dihitung sebagai hari masuk berdasarkan kalender & pola HRD jabatan.
      *
      * @return array<string, true>
      */
     public static function eligibleWorkDateIndex(string $periodeYm, ?int $idJabatan, ?string $grade = null, bool $fallbackToWeekdays = false): array
     {
-        $includeSaturday = in_array($idJabatan, self::jabatanIncludeSaturday(), true);
+        $includeSaturday = self::resolvePolaHariKerja($idJabatan, $periodeYm) === PengaturanHariKerjaAbsensi::POLA_SENIN_SABTU;
 
         $counts = self::calendarCountsForPeriod($periodeYm, $grade);
         $index = [];
@@ -278,7 +342,7 @@ class PayrollWorkingDaysService
     }
 
     /**
-     * Kalender hari kerja per karyawan (Senin–Sabtu: hari shift off/libur tidak wajib masuk / tidak alpa).
+     * Kalender hari kerja per karyawan mengikuti pola HRD (Shift = jadwal shift; Senin–Sabtu = kalender + Sabtu minus OFF/Libur).
      *
      * @param  iterable<int, array<string, mixed>>|null  $rekapRows
      * @return array<string, true>
@@ -291,13 +355,15 @@ class PayrollWorkingDaysService
         ?string $grade = null,
         ?int $idDepartment = null
     ): array {
-        if (self::usesAssignedShifts($idDepartment)) {
+        $pola = self::resolvePolaHariKerja($idJabatan, $periodeYm);
+
+        if ($pola === PengaturanHariKerjaAbsensi::POLA_SHIFT) {
             return self::assignedWorkDateIndex($karyawanId, $periodeYm, $grade);
         }
 
-        $index = self::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade);
+        $index = self::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade, true);
 
-        if (!in_array($idJabatan, self::jabatanIncludeSaturday(), true)) {
+        if ($pola !== PengaturanHariKerjaAbsensi::POLA_SENIN_SABTU) {
             return $index;
         }
 
@@ -313,9 +379,10 @@ class PayrollWorkingDaysService
             return [];
         }
 
+        self::polaMapForPeriod($periodeYm);
+
         $indexes = [];
-        $perShiftCodes = self::perShiftCodes();
-        $byPeriod = $employees->groupBy(fn ($employee) => AbsensiPeriodeService::usesSupervisorPeriod($employee->grade)
+        $byPeriod = $employees->groupBy(fn($employee) => AbsensiPeriodeService::usesSupervisorPeriod($employee->grade)
             ? AbsensiPeriodeService::GRADE_SUPERVISOR : AbsensiPeriodeService::GRADE_STAFF);
         foreach ($byPeriod as $grade => $periodEmployees) {
             $bounds = self::periodBounds($periodeYm, $grade);
@@ -325,24 +392,22 @@ class PayrollWorkingDaysService
             $calendars = [];
 
             foreach ($periodEmployees as $employee) {
+                $idJabatan = $employee->id_jabatan !== null ? (int) $employee->id_jabatan : null;
+                $pola = self::resolvePolaHariKerja($idJabatan, $periodeYm);
                 $shifts = ($shiftsById->get($employee->id) ?? collect())->keyBy('tanggal');
-                if (self::usesAssignedShifts($employee->id_department)) {
-                    $working = $shifts->filter(fn ($row) => trim((string) $row->shift) !== ''
+
+                if ($pola === PengaturanHariKerjaAbsensi::POLA_SHIFT) {
+                    $working = $shifts->filter(fn($row) => trim((string) $row->shift) !== ''
                         && !MonthlyAbsensiDataBuilder::isRestDayShift($row->shift));
                     $indexes[$employee->id] = array_fill_keys($working->keys()->all(), true);
                     continue;
                 }
 
-                $shiftDates = $shifts->filter(fn ($row) => in_array($row->shift, $perShiftCodes, true));
-                if ($shiftDates->isNotEmpty()) {
-                    $indexes[$employee->id] = array_fill_keys($shiftDates->keys()->all(), true);
-                    continue;
-                }
-
-                $includesSaturday = in_array((int) $employee->id_jabatan, self::jabatanIncludeSaturday(), true);
-                $calendars[$includesSaturday] = $calendars[$includesSaturday]
-                    ?? self::eligibleWorkDateIndex($periodeYm, $employee->id_jabatan, $grade, true);
-                $index = $calendars[$includesSaturday];
+                $includesSaturday = $pola === PengaturanHariKerjaAbsensi::POLA_SENIN_SABTU;
+                $calendarKey = $includesSaturday ? 1 : 0;
+                $calendars[$calendarKey] = $calendars[$calendarKey]
+                    ?? self::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade, true);
+                $index = $calendars[$calendarKey];
                 if ($includesSaturday) {
                     foreach ($shifts as $date => $row) {
                         if (MonthlyAbsensiDataBuilder::isRestDayShift($row->shift ?? null)) {
@@ -381,7 +446,7 @@ class PayrollWorkingDaysService
             ->where('karyawan_id', $karyawanId)
             ->whereBetween('tanggal', [$bounds['start'], $bounds['end']])
             ->get()
-            ->keyBy(fn ($row) => (string) $row->tanggal);
+            ->keyBy(fn($row) => (string) $row->tanggal);
     }
 
     /**
@@ -434,6 +499,7 @@ class PayrollWorkingDaysService
 
     /**
      * Apakah tanggal + shift ini masuk ke rekap masuk kerja (setelah absen lengkap).
+     * Kode shift tidak lagi menimpa aturan hari kerja dari pengaturan HRD.
      *
      * @param  array<string, true>|null  $eligibleWorkDates
      */
@@ -445,12 +511,8 @@ class PayrollWorkingDaysService
         ?array $eligibleWorkDates = null
     ): bool {
         $shift = trim($shift);
-        if ($shift === '' || strcasecmp($shift, 'off') === 0) {
+        if ($shift === '' || MonthlyAbsensiDataBuilder::isRestDayShift($shift)) {
             return false;
-        }
-
-        if (self::isMasukPerShift($shift)) {
-            return true;
         }
 
         if ($tanggal === '') {
@@ -464,6 +526,7 @@ class PayrollWorkingDaysService
 
     /**
      * @param  iterable<int, array<string, mixed>>  $rekapRows
+     * @param  array<string, true>|null  $eligibleWorkDates
      * @return list<string>
      */
     public static function collectMasukKerjaDates(
@@ -472,12 +535,13 @@ class PayrollWorkingDaysService
         string $periodeYm,
         ?int $karyawanId = null,
         ?string $grade = null,
-        ?int $idDepartment = null
+        ?int $idDepartment = null,
+        ?array $eligibleWorkDates = null
     ): array {
-        $eligible = $karyawanId !== null
+        $eligible = $eligibleWorkDates ?? ($karyawanId !== null
             ? self::eligibleWorkDateIndexForKaryawan($karyawanId, $periodeYm, $idJabatan, $rekapRows, $grade, $idDepartment)
-            : self::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade);
-        $usesAssignedShifts = self::usesAssignedShifts($idDepartment);
+            : self::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade, true));
+        $usesAssignedShifts = self::usesAssignedShifts($idJabatan, $periodeYm);
         $dates = [];
 
         foreach ($rekapRows as $data) {
@@ -489,10 +553,10 @@ class PayrollWorkingDaysService
             }
 
             $tanggal = (string) ($row['tanggal'] ?? '');
-            $shift = (string) ($row['shift'] ?? '');
+            $shift = trim((string) ($row['shift'] ?? ''));
 
             $countsAsPresent = $usesAssignedShifts
-                ? isset($eligible[$tanggal])
+                ? ($tanggal !== '' && isset($eligible[$tanggal]) && !MonthlyAbsensiDataBuilder::isRestDayShift($shift))
                 : self::shouldCountMasukKerjaDay($tanggal, $shift, $idJabatan, $periodeYm, $eligible);
 
             if (!$countsAsPresent) {
@@ -506,9 +570,9 @@ class PayrollWorkingDaysService
     }
 
     /** Fallback ringan di payroll bila rekap lama belum punya kolom hari_kerja. */
-    public static function sqlFallbackHariKerjaFromJabatan(int $monFri, int $monSat): string
+    public static function sqlFallbackHariKerjaFromJabatan(int $monFri, int $monSat, ?string $periodeYm = null): string
     {
-        $satIds = self::jabatanIncludeSaturday();
+        $satIds = self::jabatanIncludeSaturday($periodeYm);
         if ($satIds === []) {
             return (string) (int) $monFri;
         }
@@ -524,7 +588,7 @@ class PayrollWorkingDaysService
     }
 
     /**
-     * Hari kerja untuk preview payroll: rekap/payroll dulu, lalu kalender+jamatan bila kolom rekap belum terisi.
+     * Hari kerja untuk preview payroll: rekap/payroll dulu, lalu kalender+jabatan bila kolom rekap belum terisi.
      */
     public static function sqlShowDataHariKerja(?string $periodeYm = null): string
     {
@@ -534,7 +598,7 @@ class PayrollWorkingDaysService
         }
 
         $counts = self::calendarCountsForMonth($periodeYm);
-        $fallback = self::sqlFallbackHariKerjaFromJabatan($counts['mon_fri'], $counts['mon_sat']);
+        $fallback = self::sqlFallbackHariKerjaFromJabatan($counts['mon_fri'], $counts['mon_sat'], $periodeYm);
 
         return 'COALESCE(rekap_masuk_kerja.hari_kerja, payroll.hari_kerja, ' . $fallback . ', 0)';
     }
