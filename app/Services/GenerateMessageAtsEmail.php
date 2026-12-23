@@ -850,7 +850,7 @@ class GenerateMessageAtsEmail
         );
         $photoUrl = self::recruitmentPhotoForEmail($recruitment);
 
-        $escape = fn ($value) => htmlspecialchars((string) ($value ?? '-'), ENT_QUOTES, 'UTF-8');
+        $escape = fn($value) => htmlspecialchars((string) ($value ?? '-'), ENT_QUOTES, 'UTF-8');
         $photo = $photoUrl !== ''
             ? "<img src='" . $escape($photoUrl) . "' alt='Foto kandidat' width='92' height='92' style='display:block; width:92px; height:92px; object-fit:cover; border-radius:12px; border:1px solid #dbeafe;'>"
             : '';
@@ -1167,7 +1167,7 @@ class GenerateMessageAtsEmail
         $greeting = self::candidateGreetingHtml($data, $data->nama_lengkap ?? 'Kandidat');
         $recruitmentEmail = 'recruitment.hrd@intilab.com';
         $waNumber = collect(explode(',', (string) env('NUMBER', '')))
-            ->map(fn ($number) => trim($number))
+            ->map(fn($number) => trim($number))
             ->filter()
             ->first() ?? '';
         $waNumberDisplay = htmlspecialchars($waNumber !== '' ? $waNumber : '-');
@@ -2044,18 +2044,18 @@ class GenerateMessageAtsEmail
     ) {
         try {
             //code...
-           
+
             $profile = \Illuminate\Support\Facades\DB::table('candidate_profiles')
                 ->where('new_recruitment_id', $recruitment->id)->first();
-                
+
             $educations = \Illuminate\Support\Facades\DB::table('candidate_educations')
                 ->where('new_recruitment_id', $recruitment->id)
                 ->where('is_active', 1)->get();
-    
+
             $medicalInfo = \Illuminate\Support\Facades\DB::table('candidate_medical_informations')
                 ->where('new_recruitment_id', $recruitment->id)
                 ->first();
-    
+
             $photoUrl = self::recruitmentPhotoForEmail($recruitment);
 
             $birthDate = $recruitment->tanggal_lahir ?? null;
@@ -2065,7 +2065,7 @@ class GenerateMessageAtsEmail
                 $recruitment->elemen ?? null
             );
 
-            $formatDateId = function($dateStr) {
+            $formatDateId = function ($dateStr) {
                 if (empty($dateStr) || $dateStr === '-' || $dateStr === '0000-00-00') return '-';
                 try {
                     return \Carbon\Carbon::parse($dateStr)->locale('id')->isoFormat('D MMMM YYYY');
@@ -2075,7 +2075,7 @@ class GenerateMessageAtsEmail
             };
 
             $posisiInternal = HrdEmailViewData::getNamaJabatan($recruitment);
-    
+
             $dataCv = (object) array_merge(
                 $recruitment ? $recruitment->toArray() : [],
                 $profile ? (array)$profile : [],
@@ -2097,8 +2097,8 @@ class GenerateMessageAtsEmail
                     'elemen' => $shioElemen['elemen'] ?? null,
                 ]
             );
-    
-            $pendidikan = $educations->map(function($ed) {
+
+            $pendidikan = $educations->map(function ($ed) {
                 return [
                     'jenjang' => $ed->jenjang_pendidikan,
                     'institusi' => $ed->nama_institusi,
@@ -2107,7 +2107,7 @@ class GenerateMessageAtsEmail
                     'tahun_lulus' => $ed->tahun_lulus,
                 ];
             })->toArray();
-    
+
             $pengalamanKerja = is_string($recruitment->pengalaman_kerja) ? json_decode($recruitment->pengalaman_kerja, true) : ($recruitment->pengalaman_kerja ?? []);
             if (is_array($pengalamanKerja)) {
                 foreach ($pengalamanKerja as &$pk) {
@@ -2115,7 +2115,7 @@ class GenerateMessageAtsEmail
                     if (isset($pk['akhir_kerja'])) $pk['akhir_kerja'] = $formatDateId($pk['akhir_kerja']);
                 }
             }
-            
+
             $skill = is_string($recruitment->skill) ? json_decode($recruitment->skill, true) : ($recruitment->skill ?? []);
             $referensiList = \App\Services\HrdEmailViewData::normalizePersonReferenceList($recruitment->referensi ?? null);
             $rekomendasiList = \App\Services\HrdEmailViewData::normalizePersonRekomendasiList($recruitment->rekomendasi ?? null);
@@ -2126,7 +2126,7 @@ class GenerateMessageAtsEmail
                 ->where('is_active', 1)
                 ->orderBy('id', 'desc')
                 ->first();
-    
+
             $cv = [
                 'data' => $dataCv,
                 'profile' => $profile,
@@ -2193,7 +2193,7 @@ class GenerateMessageAtsEmail
                 $candidateDocumentAttachments = app(CandidateDocumentAttachmentService::class)
                     ->listAttachmentLabels((int) $recruitment->id);
             }
-    
+
             return view('TemplateEmail.ats.hasil-interview-user', [
                 'recruitment' => $recruitment,
                 'pr' => $pr,
@@ -2472,6 +2472,32 @@ class GenerateMessageAtsEmail
         $processedAt = htmlspecialchars($data->processed_at ?? '-');
         $greeting = self::internalGreetingHtml($data->nama_user ?? 'User');
 
+        $atasanLangsung = htmlspecialchars($data->atasan_langsung ?? '-');
+
+        $statusAwal = htmlspecialchars($data->status_awal ?? '-');
+        $tanggalMulaiKerja = htmlspecialchars($data->tanggal_mulai_kerja ?? '-');
+        $tanggalBerakhirKontrak = htmlspecialchars($data->tanggal_berakhir_kontrak ?? '-');
+        $durasiKontrak = htmlspecialchars($data->durasi_kontrak ?? '-');
+
+        $gajiPokok = htmlspecialchars($data->gaji_pokok ?? '-');
+        $totalGaji = htmlspecialchars($data->total_gaji ?? '-');
+        $gajiBerlakuMulai = htmlspecialchars($data->gaji_berlaku_mulai ?? '-');
+
+        // Nominal kosong/0 (termasuk "Rp 0") tidak ditampilkan barisnya.
+        $optionalNominalRow = function (string $label, $value): string {
+            $value = htmlspecialchars((string) ($value ?? ''));
+            if ((int) preg_replace('/\D/', '', $value) <= 0) {
+                return '';
+            }
+
+            return "<tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>{$label}</td><td style='padding: 5px 0; color: #0f172a; font-weight: 700;'>{$value}</td></tr>";
+        };
+        $tunjanganKerjaRow = $optionalNominalRow('Tunjangan Kerja', $data->tunjangan_kerja ?? '-');
+        $potonganBpjsKsRow = $optionalNominalRow('Potongan BPJS KS', $data->potongan_bpjs_ks ?? '-');
+        $potonganBpjsTkRow = $optionalNominalRow('Potongan BPJS TK', $data->potongan_bpjs_tk ?? '-');
+        $potonganPph21Row = $optionalNominalRow('Potongan PPH 21', $data->potongan_pph21 ?? '-');
+        $pencadanganUpahRow = $optionalNominalRow('Pencadangan Upah', $data->pencadangan_upah ?? '-');
+
         return "
         <!DOCTYPE html>
         <html>
@@ -2514,6 +2540,33 @@ class GenerateMessageAtsEmail
                                 <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Cabang Penempatan</td><td style='padding: 5px 0; color: #0f172a; font-weight: 600;'>{$cabang}</td></tr>
                                 <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Departemen</td><td style='padding: 5px 0; color: #0f172a; font-weight: 600;'>{$departemen}</td></tr>
                                 <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Waktu Pencatatan Sistem</td><td style='padding: 5px 0; color: #0f172a; font-weight: 600;'>{$processedAt}</td></tr>
+                                <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Atasan Langsung</td><td style='padding: 5px 0; color: #0f172a; font-weight: 600;'>{$atasanLangsung}</td></tr>
+                            </table>
+                        </div>
+                        <div style='background-color: #f1f5f9; border-left: 4px solid #2563eb; border-radius: 4px; padding: 18px; margin: 20px 0;'>
+                            <div style='font-size: 13px; font-weight: 700; color: #1e293b; margin-bottom: 10px; text-transform: uppercase; letter-spacing: 0.5px;'>
+                            Informasi Hubungan Kerja
+                            </div>
+                            <table border='0' cellpadding='0' cellspacing='0' width='100%' style='font-size: 14px;'>
+                                <tr><td style='padding: 5px 0; color: #475569; font-weight: 600; width: 180px;'>Status Awal</td><td style='padding: 5px 0; color: #0f172a; font-weight: 700;'>{$statusAwal}</td></tr>
+                                <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Tanggal Mulai Kerja</td><td style='padding: 5px 0; color: #2563eb; font-weight: 700;'>{$tanggalMulaiKerja}</td></tr>
+                                <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Tanggal Berakhir Kontrak</td><td style='padding: 5px 0; color: #0f172a; font-weight: 600;'>{$tanggalBerakhirKontrak}</td></tr>
+                                <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Durasi Kontrak</td><td style='padding: 5px 0; color: #0f172a; font-weight: 600;'>{$durasiKontrak}</td></tr>
+                            </table>
+                        </div>
+                        <div style='background-color: #f1f5f9; border-left: 4px solid #2563eb; border-radius: 4px; padding: 18px; margin: 20px 0;'>
+                            <div style='font-size: 13px; font-weight: 700; color: #1e293b; margin-bottom: 10px; text-transform: uppercase; letter-spacing: 0.5px;'>
+                            Ringkasan Gaji
+                            </div>
+                            <table border='0' cellpadding='0' cellspacing='0' width='100%' style='font-size: 14px;'>
+                                <tr><td style='padding: 5px 0; color: #475569; font-weight: 600; width: 180px;'>Gaji Pokok</td><td style='padding: 5px 0; color: #0f172a; font-weight: 700;'>{$gajiPokok}</td></tr>
+                                {$tunjanganKerjaRow}
+                                <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Total Gaji</td><td style='padding: 5px 0; color: #0f172a; font-weight: 700;'>{$totalGaji}</td></tr>
+                                <tr><td style='padding: 5px 0; color: #475569; font-weight: 600;'>Gaji Berlaku Mulai</td><td style='padding: 5px 0; color: #0f172a; font-weight: 700;'>{$gajiBerlakuMulai}</td></tr>
+                                {$potonganBpjsKsRow}
+                                {$potonganBpjsTkRow}
+                                {$potonganPph21Row}
+                                {$pencadanganUpahRow}
                             </table>
                         </div>
                         <p style='font-size: 14px; line-height: 1.75; color: #64748b; margin-bottom: 0;'>
