@@ -51,10 +51,13 @@ class InvoiceSettlementService
         $records = RecordPembayaranInvoice::where('no_invoice', $noInvoice)
             ->where('is_active', true)
             ->orderBy('id')
-            ->get(['id', 'tgl_pembayaran', 'nilai_pembayaran', 'lebih_bayar']);
+            ->get(['id', 'tgl_pembayaran', 'nilai_pembayaran', 'nilai_pengurangan', 'lebih_bayar']);
 
         $cashPaid = (float) $records->sum(function ($row) {
             return (float) ($row->nilai_pembayaran ?? 0);
+        });
+        $recordPengurangan = (float) $records->sum(function ($row) {
+            return (float) ($row->nilai_pengurangan ?? 0);
         });
 
         // Data lama bisa punya nilai_pelunasan tanpa record. Jangan dihapus saat sync withdraw.
@@ -65,7 +68,10 @@ class InvoiceSettlementService
         }
 
         $withdrawPaid = (float) Withdraw::where('no_invoice', $noInvoice)->sum('nilai_pembayaran');
-        $totalPaid = $cashPaid + $withdrawPaid;
+        // Sales-in: pengurangan sudah masuk withdraw. Pelunasan manual: pengurangan nempel di record.
+        $adjustPaid = $withdrawPaid > 0 ? $withdrawPaid : $recordPengurangan;
+        $allocatePaid = $cashPaid + ($withdrawPaid > 0 ? 0 : $recordPengurangan);
+        $totalPaid = $cashPaid + $adjustPaid;
         $settled = $totalPaid > 0 && ($totalPaid + self::LUNAS_TOLERANCE) >= $tagihan && $tagihan > 0;
 
         $firstCashDate = null;
@@ -105,35 +111,33 @@ class InvoiceSettlementService
         }
 
         if ($recordCount > 0) {
-            self::allocateCashToRows($rows, $cashPaid, $firstCashDate, $opts);
+            if (!array_key_exists('lebih_bayar', $opts)) {
+                $opts['lebih_bayar'] = max(0, $totalPaid - $tagihan);
+            }
+            self::writeInvoicePelunasan($noInvoice, $allocatePaid, $firstCashDate, $opts);
         }
 
         $wasProforma = $rows->contains(function ($row) {
             return (int) ($row->is_proforma_invoice ?? 0) === 1;
         });
-        $hasProformaNo = $rows->contains(function ($row) {
-            return !empty($row->no_proforma_invoice);
-        });
 
         $becameFinal = false;
         $becameProforma = false;
 
+        // Lunas → invoice biasa. Penghapusan pelunasan/withdraw tidak mengembalikan ke proforma.
         if ($settled && $wasProforma) {
             Invoice::where('no_invoice', $noInvoice)
                 ->where('is_active', true)
                 ->update(['is_proforma_invoice' => 0]);
             $becameFinal = true;
-        } elseif (!$settled && !$wasProforma && $hasProformaNo) {
-            Invoice::where('no_invoice', $noInvoice)
-                ->where('is_active', true)
-                ->update(['is_proforma_invoice' => 1]);
-            $becameProforma = true;
         }
 
-        // Tanggal invoice hanya diganti saat lunas, pakai pembayaran aktif paling awal.
-        // Belum lunas / batal: kembalikan tanggal invoice asli.
-        $dateTarget = $settled ? ($settlementDate ?: $firstCashDate) : null;
-        $tglInvoiceLama = InvoiceMetaHistoryService::syncInvoiceDate($noInvoice, $dateTarget);
+        // Tanggal invoice hanya di-update saat lunas, pakai pembayaran aktif paling awal.
+        $tglInvoiceLama = null;
+        if ($settled) {
+            $dateTarget = $settlementDate ?: $firstCashDate;
+            $tglInvoiceLama = InvoiceMetaHistoryService::syncInvoiceDate($noInvoice, $dateTarget);
+        }
         $dateChanged = $tglInvoiceLama !== null;
 
         if ($dateChanged || $becameFinal || $becameProforma) {
@@ -154,7 +158,7 @@ class InvoiceSettlementService
             'date_changed' => $dateChanged,
             'tgl_invoice_lama' => $tglInvoiceLama,
             'tgl_pelunasan' => $cashPaid > 0 ? $firstCashDate : ($settled ? $settlementDate : null),
-            'cash_paid' => $cashPaid,
+            'cash_paid' => $allocatePaid,
             'withdraw_paid' => $withdrawPaid,
             'tagihan' => $tagihan,
             'by' => $by,
@@ -192,50 +196,37 @@ class InvoiceSettlementService
             InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_SWITCH_INVOICE, $by);
         }
 
-        if (!empty($sync['became_proforma'])) {
-            InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_SWITCH_PROFORMA, $by);
-        }
     }
 
-    private static function allocateCashToRows($rows, float $cashPaid, $tglPelunasan, array $opts): void
+    private static function writeInvoicePelunasan(string $noInvoice, float $cashPaid, $tglPelunasan, array $opts): void
     {
-        $remaining = $cashPaid;
-        $lastIndex = $rows->count() - 1;
         $lebihBayar = array_key_exists('lebih_bayar', $opts) ? (float) $opts['lebih_bayar'] : null;
         $keterangan = array_key_exists('keterangan', $opts) ? $opts['keterangan'] : null;
         $now = Carbon::now()->format('Y-m-d H:i:s');
         $updatedBy = $opts['updated_by'] ?? null;
 
-        foreach ($rows as $index => $row) {
-            $cap = max(0, (float) ($row->nilai_tagihan ?? $row->total_tagihan ?? 0));
-            $bayar = $index === $lastIndex ? $remaining : min($remaining, $cap);
-            if ($bayar < 0) {
-                $bayar = 0;
-            }
+        // Total pelunasan ditulis sama ke semua baris no_invoice.
+        $update = [
+            'nilai_pelunasan' => $cashPaid > 0 ? $cashPaid : null,
+            'tgl_pelunasan' => $cashPaid > 0 ? $tglPelunasan : null,
+            'updated_at' => $now,
+        ];
 
-            $update = [
-                'nilai_pelunasan' => $bayar > 0 ? $bayar : null,
-                'tgl_pelunasan' => $bayar > 0 ? $tglPelunasan : null,
-                'updated_at' => $now,
-            ];
-
-            if ($updatedBy) {
-                $update['updated_by'] = $updatedBy;
-            }
-
-            if ($keterangan !== null) {
-                $update['keterangan_pelunasan'] = $keterangan;
-            }
-
-            if ($cashPaid <= 0) {
-                $update['lebih_bayar'] = null;
-            } elseif ($lebihBayar !== null) {
-                $update['lebih_bayar'] = $index === $lastIndex && $lebihBayar > 0 ? $lebihBayar : null;
-            }
-
-            Invoice::where('id', $row->id)->update($update);
-            $remaining -= $bayar;
+        if ($updatedBy) {
+            $update['updated_by'] = $updatedBy;
         }
+
+        if ($keterangan !== null) {
+            $update['keterangan_pelunasan'] = $keterangan;
+        }
+
+        if ($cashPaid <= 0) {
+            $update['lebih_bayar'] = null;
+        } elseif ($lebihBayar !== null) {
+            $update['lebih_bayar'] = $lebihBayar > 0 ? $lebihBayar : null;
+        }
+
+        Invoice::where('no_invoice', $noInvoice)->update($update);
     }
 
     private static function syncPortalPdf(string $noInvoice): void

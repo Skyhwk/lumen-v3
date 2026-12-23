@@ -5,7 +5,6 @@ namespace App\Http\Controllers\api;
 use SimpleSoftwareIO\QrCode\Facades\QrCode;
 use App\Models\Invoice;
 use App\Models\RecordPembayaranInvoice;
-use App\Models\Withdraw;
 use App\Http\Controllers\Controller;
 use App\Services\InvoiceMetaHistoryService;
 use App\Services\InvoiceSettlementService;
@@ -200,71 +199,19 @@ class InvoiceController extends Controller
 
             RecordPembayaranInvoice::insert($insert);
 
-            //update ke tabel invoice
-            $update = [
-                'tgl_pelunasan' => $request->tgl_pelunasan,
-                'nilai_pelunasan' => $nilaiPembayaran + preg_replace('/[Rp., ]/', '', $request->nilai_pengurangan),
-                'keterangan_pelunasan' => $request->keterangan_pelunasan,
-            ];
+            $sync = InvoiceSettlementService::syncFromPayments($request->no_invoice, $this->karyawan, [
+                'keterangan' => $request->keterangan_pelunasan ?: $request->keterangan,
+                'lebih_bayar' => preg_replace('/[Rp., ]/', '', $request->lebih_bayar),
+                'updated_by' => $this->karyawan,
+            ]);
 
-            $wasProforma = Invoice::where('no_invoice', $request->no_invoice)
-                ->where('is_active', true)
-                ->where('is_proforma_invoice', 1)
-                ->exists();
-
-            $withdrawPaid = (float) Withdraw::where('no_invoice', $request->no_invoice)->sum('nilai_pembayaran');
-            $sisaSetelahWithdraw = (float) $sisaPembayaran - $withdrawPaid;
-
-            // Lunas / kelebihan → keluar dari status proforma
-            if ($sisaSetelahWithdraw <= InvoiceSettlementService::LUNAS_TOLERANCE) {
-                $update['is_proforma_invoice'] = 0;
-            }
-
-            Invoice::where('no_invoice', $request->no_invoice)
-                ->update($update);
-
-            $isLunas = $sisaSetelahWithdraw <= InvoiceSettlementService::LUNAS_TOLERANCE;
-            $tglInvoiceAcuan = InvoiceSettlementService::firstActivePaymentDate($request->no_invoice) ?: $request->tgl_pelunasan;
-            if ($isLunas) {
-                Invoice::where('no_invoice', $request->no_invoice)
-                    ->where('is_active', true)
-                    ->update(['tgl_pelunasan' => $tglInvoiceAcuan]);
-            }
-
-            $tglInvoiceLama = $isLunas
-                ? InvoiceMetaHistoryService::applyInvoiceDateOnPelunasan($request->no_invoice, $tglInvoiceAcuan)
-                : null;
             InvoiceMetaHistoryService::append(
                 $request->no_invoice,
                 InvoiceMetaHistoryService::ACTION_PELUNASAN,
                 $this->karyawan,
-                $tglInvoiceLama ? ['tgl_invoice_lama' => $tglInvoiceLama] : []
+                !empty($sync['tgl_invoice_lama']) ? ['tgl_invoice_lama' => $sync['tgl_invoice_lama']] : []
             );
-            if ($isLunas && $wasProforma) {
-                InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_SWITCH_INVOICE, $this->karyawan);
-            }
-
-            if ($tglInvoiceLama) {
-                (new RenderInvoice())->renderInvoicePair($request->no_invoice);
-            }
-
-            // Token link tetap; fileName_pdf diganti ke PDF final saat lunas.
-            if ($isLunas) {
-                $finalRow = Invoice::where('no_invoice', $request->no_invoice)
-                    ->where('is_active', true)
-                    ->first(['id_token', 'upload_file', 'filename']);
-                $finalPdf = $finalRow
-                    ? trim((string) ($finalRow->upload_file ?: $finalRow->filename ?: ''))
-                    : '';
-                if ($finalRow && !empty($finalRow->id_token) && $finalPdf !== '') {
-                    DB::table('generate_link_quotation')
-                        ->where('id', $finalRow->id_token)
-                        ->where('quotation_status', 'INVOICE')
-                        ->update(['fileName_pdf' => $finalPdf]);
-                }
-            }
-
-            \App\Services\SummaryInvoiceSync::upsertByNoInvoice($request->no_invoice);
+            InvoiceSettlementService::appendSwitchHistory($sync, $this->karyawan);
 
             DB::commit();
             return response()->json(['message' => 'Successfully Create Pelunasan', 'status' => 200], 200);
