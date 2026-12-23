@@ -34,6 +34,10 @@ class AtsStakeholderEmailService
         $posisi = trim((string) ($migrationSummary['posisi_jabatan'] ?? '-'));
         $subject = "[Pemberitahuan ATS] Kandidat Akan Bergabung — {$candidateName}" . ($posisi !== '-' ? " ({$posisi})" : '');
 
+        $rupiah = fn($v) => 'Rp ' . number_format((float) ($v ?? 0), 0, ',', '.');
+        $gaji = (float) ($migrationSummary['gaji_pokok'] ?? 0);
+        $tunjangan = (float) ($migrationSummary['tunjangan_kerja'] ?? 0);
+
         $basePayload = (object) [
             'nama_kandidat' => $candidateName,
             'no_request' => $this->noRequest($personnelRequest),
@@ -45,6 +49,20 @@ class AtsStakeholderEmailService
             'departemen' => trim((string) ($migrationSummary['departemen'] ?? '-')),
             'processed_by' => trim((string) ($migrationSummary['migrated_by'] ?? $sentBy)),
             'processed_at' => trim((string) ($migrationSummary['migrated_at_formatted'] ?? '-')),
+            'atasan_langsung' => $migrationSummary['atasan_langsung'] ?? '-',
+            'status_awal' => trim((string) ($migrationSummary['status_karyawan'] ?? '-')),
+            'tanggal_mulai_kerja' => trim((string) ($migrationSummary['tgl_mulai_kerja_formatted'] ?? '-')),
+            'tanggal_berakhir_kontrak' => $migrationSummary['tgl_berakhir_kontrak_formatted'] ?? '-',
+            'durasi_kontrak' => $migrationSummary['durasi_kontrak'] ?? '-',
+            'gaji_pokok' => $rupiah($gaji),
+            'tunjangan_kerja' => $rupiah($tunjangan),
+            'total_gaji' => $rupiah($gaji + $tunjangan),
+            'gaji_berlaku_mulai' => $this->formatMonthId($migrationSummary['gaji_berlaku_mulai'] ?? null),
+            'potongan_bpjs_ks' => $rupiah($migrationSummary['potongan_bpjs_ks'] ?? 0),
+            'potongan_bpjs_tk' => $rupiah($migrationSummary['potongan_bpjs_tk'] ?? 0),
+            'potongan_pph21' => $rupiah($migrationSummary['potongan_pph21'] ?? 0),
+            'pencadangan_upah' => $rupiah($migrationSummary['pencadangan_upah'] ?? 0),
+
         ];
 
         foreach ($recipients as $recipient) {
@@ -134,6 +152,22 @@ class AtsStakeholderEmailService
                 $migrationSummary['migrated_at_formatted'] = Carbon::parse($rawAt)->format('d M Y, H:i') . ' WIB';
             } catch (\Throwable $e) {
                 $migrationSummary['migrated_at_formatted'] = (string) $rawAt;
+            }
+        }
+
+        $atasanIds = array_filter(array_map('intval', (array) ($migrationSummary['atasan_langsung_ids'] ?? [])));
+        $migrationSummary['atasan_langsung'] = $atasanIds === []
+            ? '-'
+            : (DB::table('master_karyawan')->whereIn('id', $atasanIds)->pluck('nama_lengkap')->implode(', ') ?: '-');
+
+        $rawEnd = $migrationSummary['tgl_berakhir_kontrak'] ?? null;
+        $migrationSummary['tgl_berakhir_kontrak_formatted'] = $rawEnd ? $this->formatDateId($rawEnd) : '-';
+        $migrationSummary['durasi_kontrak'] = '-';
+        if ($rawStart && $rawEnd) {
+            try {
+                $bulan = Carbon::parse($rawStart)->diffInMonths(Carbon::parse($rawEnd));
+                $migrationSummary['durasi_kontrak'] = $bulan . ' bulan';
+            } catch (\Throwable $e) {
             }
         }
 
@@ -378,5 +412,15 @@ class AtsStakeholderEmailService
         } catch (\Throwable $e) {
             return trim((string) $date);
         }
+    }
+
+    private function formatMonthId($month): string
+    {
+        $month = trim((string) $month);
+        if (!preg_match('/^\d{4}-\d{2}$/', $month)) {
+            return $month !== '' ? $month : '-';
+        }
+
+        return Carbon::createFromFormat('Y-m-d', $month . '-01')->format('M Y');
     }
 }
