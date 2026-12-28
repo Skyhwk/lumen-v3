@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1128" width="1280" height="1128" role="img" aria-labelledby="title description" lang="id">
+  <title id="title">Kapan hasil Udara disimpan?</title>
+  <desc id="description">Di jalur analis, Submit mencatat hasil sebelum persetujuan manual atau otomatis. Di jalur FDL Direct, Approve dapat membuat atau memperbarui hasil jika syarat metode terpenuhi. Hasil yang disetujui dapat dievaluasi di WS Final. Bagian bawah menunjukkan usulan perpindahan ke hasil_analisa_udara.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#52667b"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; fill: #142c43; text-anchor: middle; }
+      .left { text-anchor: start; }
+      .kicker { font-size: 15px; font-weight: 700; letter-spacing: 2px; }
+      .title { font-size: 38px; font-weight: 700; }
+      .lane { font-size: 23px; font-weight: 700; }
+      .name { font-size: 19px; font-weight: 700; }
+      .body { font-size: 17px; fill: #3c536a; }
+      .small { font-size: 15px; font-weight: 600; fill: #405970; }
+      .blue { fill: #205f9e; }
+      .teal { fill: #03665f; }
+      .white { fill: #fff; }
+      .card { fill: #fff; stroke: #c9d6e2; stroke-width: 1.5; }
+      .decision { fill: #fff; stroke: #8199ae; stroke-width: 1.8; }
+      .line { fill: none; stroke: #52667b; stroke-width: 2; stroke-linejoin: round; marker-end: url(#arrow); }
+      .join { fill: none; stroke: #52667b; stroke-width: 2; stroke-linejoin: round; }
+    </style>
+  </defs>
+  <rect width="1280" height="1128" fill="#fff"/>
+  <text x="48" y="40" class="kicker left blue">LABORATORIUM  /  UDARA</text>
+  <text x="48" y="89" class="title left">Kapan hasil Udara disimpan?</text>
+  <rect x="934" y="49" width="298" height="43" rx="21.5" fill="#e9f1f6"/>
+  <text x="1083" y="76" class="small">Alur Web  ·  28 Desember 2026</text>
+
+  <rect x="40" y="120" width="588" height="605" rx="22" fill="#eff5fc"/>
+  <rect x="652" y="120" width="588" height="605" rx="22" fill="#eaf7f4"/>
+  <text x="68" y="162" class="lane left blue">01   Input Analyst dan Worksheet</text>
+  <text x="680" y="162" class="lane left teal">02   Approve FDL</text>
+
+  <rect x="76" y="188" width="516" height="82" rx="12" class="card"/>
+  <text x="334" y="220" class="name">Analis menekan Submit</text>
+  <text x="334" y="248" class="body">Validasi sampel dan hitung dengan formula metode</text>
+  <path d="M334 270 V308" class="line"/>
+  <rect x="76" y="310" width="516" height="82" rx="12" fill="#205f9e"/>
+  <text x="334" y="343" class="name white">INSERT ws_value_udara</text>
+  <text x="334" y="370" class="body white">Simpan hasil dengan ID header yang baru dibuat</text>
+  <path d="M334 392 V424" class="line"/>
+  <path d="M334 426 L512 490 L334 554 L156 490 Z" class="decision"/>
+  <text x="334" y="485" class="name">Disetujui otomatis</text>
+  <text x="334" y="509" class="name">saat input?</text>
+  <path d="M156 490 H118 V583" class="line"/>
+  <path d="M512 490 H550 V583" class="line"/>
+  <text x="141" y="553" class="small">Ya</text>
+  <text x="516" y="553" class="small">Tidak</text>
+  <rect x="62" y="585" width="244" height="108" rx="12" class="card"/>
+  <text x="184" y="616" class="name">Sudah approved</text>
+  <text x="184" y="645" class="body">Contohnya penggunaan</text>
+  <text x="184" y="669" class="body">absorbansi lapangan</text>
+  <rect x="326" y="585" width="280" height="108" rx="12" class="card"/>
+  <text x="466" y="616" class="name">Approve Worksheet</text>
+  <text x="466" y="645" class="body">Perbarui status header</text>
+  <text x="466" y="669" class="body">dan riwayat persetujuan</text>
+  <path d="M184 693 V749 H466 V693" class="join"/>
+  <circle cx="640" cy="749" r="4.5" fill="#52667b"/>
+
+  <rect x="688" y="188" width="516" height="82" rx="12" class="card"/>
+  <text x="946" y="220" class="name">Petugas menyetujui data lapangan</text>
+  <text x="946" y="248" class="body">Cari FDL berdasarkan ID, lalu cocokkan order dan parameter</text>
+  <path d="M946 270 V299" class="line"/>
+  <path d="M946 301 L1126 370 L946 439 L766 370 Z" class="decision"/>
+  <text x="946" y="363" class="name">Ada target yang</text>
+  <text x="946" y="387" class="name">siap dihitung?</text>
+  <path d="M766 370 H740 V466" class="line"/>
+  <path d="M1126 370 H1152 V466" class="line"/>
+  <text x="765" y="438" class="small">Ya</text>
+  <text x="1118" y="438" class="small">Tidak</text>
+  <rect x="674" y="468" width="302" height="91" rx="12" class="card"/>
+  <text x="825" y="496" class="name">Hitung per parameter</text>
+  <text x="825" y="522" class="body">Gunakan formula atau rata-rata</text>
+  <text x="825" y="545" class="body">dan simpan header approved</text>
+  <path d="M825 559 V584" class="line"/>
+  <rect x="674" y="586" width="302" height="107" rx="12" fill="#03665f"/>
+  <text x="825" y="616" class="name white">INSERT atau UPDATE</text>
+  <text x="825" y="644" class="name white">ws_value_udara</text>
+  <text x="825" y="670" class="body white">Sesuai kunci tiap metode</text>
+  <rect x="994" y="468" width="224" height="225" rx="12" fill="#fff" stroke="#a3bcb8" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="1106" y="504" class="name">Tanpa hasil baru</text>
+  <text x="1106" y="539" class="body">FDL pendukung lab</text>
+  <text x="1106" y="562" class="body">atau persetujuan</text>
+  <text x="1106" y="585" class="body">parsial yang sah</text>
+  <path d="M1020 606 H1192" stroke="#cbdedc"/>
+  <text x="1106" y="637" class="small">Lanjut saat input lab</text>
+  <text x="1106" y="661" class="small">atau syarat terpenuhi</text>
+
+  <path d="M334 749 H825 V693" class="join"/>
+  <path d="M640 749 V774" class="line"/>
+  <rect x="40" y="776" width="1200" height="138" rx="18" fill="#f4f6f9"/>
+  <text x="640" y="807" class="kicker">SETELAH HASIL DISETUJUI  /  CONTOH AMBIENT</text>
+  <text x="235" y="847" class="name">WS Final</text>
+  <text x="235" y="874" class="body">Evaluasi, koreksi dan pilih LHPS</text>
+  <text x="235" y="896" class="body">Approve sampel → status 1</text>
+  <path d="M427 863 H485" class="line"/>
+  <text x="640" y="847" class="name">TQC</text>
+  <text x="640" y="874" class="body">Approve → status 2</text>
+  <text x="640" y="896" class="body">Reject → status 0</text>
+  <path d="M795 863 H853" class="line"/>
+  <text x="824" y="848" class="small">Status 2</text>
+  <text x="1041" y="847" class="name">Draft LHP</text>
+  <text x="1041" y="874" class="body">Gunakan draft tersimpan atau</text>
+  <text x="1041" y="896" class="body">pilih hasil sesuai satuan</text>
+
+  <text x="48" y="949" class="body left">Beberapa metode juga mengisi ws_value_lingkungan. Lihat dokumen untuk aturan per metode, jalur impor dan penanganan galat.</text>
+  <rect x="40" y="974" width="1200" height="116" rx="18" fill="#142c43"/>
+  <text x="68" y="1010" class="kicker left" style="fill:#96dcca">USULAN MIGRASI</text>
+  <text x="68" y="1054" class="lane left white">hasil_analisa_udara</text>
+  <path d="M358 996 V1068" stroke="#506679" stroke-width="1.5"/>
+  <text x="388" y="1015" class="name left white">Satu baris per order detail, parameter, sumber, referensi dan percobaan.</text>
+  <text x="388" y="1045" class="body left white">Pertahankan waktu penyimpanan tiap metode. Saat Approve Worksheet, perbarui</text>
+  <text x="388" y="1070" class="body left white">baris yang sama. Pisahkan nilai asli, koreksi dan status persetujuan.</text>
+</svg>

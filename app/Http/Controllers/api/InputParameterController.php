@@ -52,6 +52,7 @@ use App\Models\DataLapanganAir;
 
 // SERVICES
 use App\Services\FunctionValue;
+use App\Services\InputAnalystUdaraWriter;
 use App\Services\AnalystRender;
 use App\Services\AnalystFormula;
 use App\Services\AutomatedFormula;
@@ -1615,7 +1616,8 @@ class InputParameterController extends Controller
 								$rumus = new FunctionValue();
 								$result = $rumus->valDustfall($id_po, $request, $par->id, $po->tanggal_terima, $this->karyawan);
 
-								WsValueLingkungan::create($result);
+								$wsLingkungan = WsValueLingkungan::create($result);
+								app(InputAnalystUdaraWriter::class)->copy('dust_fall', $request, $po, $header, $wsLingkungan);
 
 								DB::commit();
 
@@ -1750,7 +1752,11 @@ class InputParameterController extends Controller
 									);
 
 									// Simpan hasil ke tabel ws_value_microbio
-									WsValueMicrobio::create($result);
+									$wsMicrobio = WsValueMicrobio::create($result);
+									app(InputAnalystUdaraWriter::class)->copy('mikrobiologi', $request, $po, $header, $wsMicrobio, [
+										'volume' => $volume, 'flow_rate' => $flowRate, 'durasi' => $durasi,
+										'suhu' => $suhu, 'tekanan' => $tekanan, 'kelembaban' => $kelembaban,
+									]);
 
 									// Commit transaksi jika semua berhasil
 									DB::commit();
@@ -2864,7 +2870,7 @@ class InputParameterController extends Controller
 					$data_kalkulasi['created_by'] = $this->karyawan;
 					$satuan = $data_kalkulasi['satuan'];
 					unset($data_kalkulasi['satuan']);
-					WsValueLingkungan::create($data_kalkulasi);
+					$wsLingkungan = WsValueLingkungan::create($data_kalkulasi);
 
 					$data_udara = array();
 					$data_udara['id_debu_personal_header'] = $header->id;
@@ -2872,7 +2878,13 @@ class InputParameterController extends Controller
 					$data_udara['hasil16'] = $data_kalkulasi['C15'];
 					$data_udara['hasil17'] = $data_kalkulasi['C16'];
 					$data_udara['satuan'] = $satuan;
-					WsValueUdara::create($data_udara);
+					$wsUdara = WsValueUdara::create($data_udara);
+					app(InputAnalystUdaraWriter::class)->copy(
+						'debu_personal', $request, $order_detail, $header, $wsUdara, [
+							'flow_array' => $avgFlow, 'durasi_array' => $avgWaktu,
+							'tekanan_array' => $avgTekananUdara, 'suhu_array' => $avgSuhu,
+						], $wsLingkungan
+					);
 
 					DB::commit();
 					return (object)[
@@ -3377,7 +3389,9 @@ class InputParameterController extends Controller
 				$data_udara['t']					= isset($data_kalkulasi['t']) ? $data_kalkulasi['t'] : null; // ini khusus duftall
 				$data_udara['a']					= isset($data_kalkulasi['a']) ? $data_kalkulasi['a'] : null; // ini khusus duftall
 				
-				WsValueUdara::create($data_udara);
+				$wsUdara = WsValueUdara::create($data_udara);
+				$method = strtolower(str_replace([' ', '-'], '_', $stp->name));
+				app(InputAnalystUdaraWriter::class)->copy($method, $request, $check, $data, $wsUdara, (array) $data_parsing);
 
 				// $data_kalkulasi['lingkungan_header_id'] = $data->id;
 				// $data_kalkulasi['tanggal_terima']       = $tgl_terima;
@@ -3945,14 +3959,17 @@ class InputParameterController extends Controller
 				$data_lingkungan['C5'] = $data_kalkulasi['hasil'];
 				unset($data_lingkungan['satuan']);
 				unset($data_lingkungan['hasil']);
-				WsValueLingkungan::create($data_lingkungan);
+				$wsLingkungan = WsValueLingkungan::create($data_lingkungan);
 
 				$data_udara = array();
 				$data_udara['id_dustfall_header']   = $header->id;
 				$data_udara['no_sampel']            = $request->no_sample;
 				$data_udara['hasil6']               = $data_kalkulasi['hasil'];
 				$data_udara['satuan']               = $data_kalkulasi['satuan'];
-				WsValueUdara::create($data_udara);
+				$wsUdara = WsValueUdara::create($data_udara);
+				app(InputAnalystUdaraWriter::class)->copy(
+					'dust_fall', $request, $order_detail, $header, $wsUdara, (array) $data_parsing, $wsLingkungan
+				);
 
 				DB::commit();
 				return (object)[
@@ -4145,7 +4162,10 @@ class InputParameterController extends Controller
 					$data_udara['hasil14'] = isset($data_kalkulasi['hasil4']) ? $data_kalkulasi['hasil4'] : null;
 					$data_udara['hasil19'] = isset($data_kalkulasi['hasil5']) ? $data_kalkulasi['hasil5'] : null;
 				}
-				WsValueUdara::create($data_udara);
+				$wsUdara = WsValueUdara::create($data_udara);
+				app(InputAnalystUdaraWriter::class)->copy(
+					'mikrobiologi', $request, $order_detail, $header, $wsUdara, (array) $data_parsing
+				);
 
 				// Commit transaksi jika semua berhasil
 				DB::commit();
@@ -4567,6 +4587,7 @@ class InputParameterController extends Controller
 						}
 					}
 					$data_udara->save();
+					app(InputAnalystUdaraWriter::class)->copyOther($request, $check, $data, $data_udara, $data_parameter->id);
 				}else{
 					$data_udara = [];
 					$data_udara['id_subkontrak'] = $data->id;
@@ -4576,6 +4597,7 @@ class InputParameterController extends Controller
 						$data_udara[$key] = $data_kalkulasi['hasil'];
 					}
 					$kalkulasi1 = WsValueUdara::create($data_udara);
+					app(InputAnalystUdaraWriter::class)->copyOther($request, $check, $data, $kalkulasi1, $data_parameter->id);
 				}
 			}else if($stp->sample->nama_kategori == 'Emisi'){
 				$existEmisiCerobong = EmisiCerobongHeader::where('no_sampel', trim($request->no_sample))
