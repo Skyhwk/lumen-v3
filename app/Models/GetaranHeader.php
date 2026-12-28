@@ -23,6 +23,11 @@ class GetaranHeader extends Sector
     public function ws_udara() {
         return $this->belongsTo('App\Models\WsValueUdara', 'no_sampel', 'no_sampel');
     }
+
+    public function orderDetail()
+    {
+        return $this->belongsTo(OrderDetail::class, 'no_sampel', 'no_sampel');
+    }
     
     public function subKontrak() {
         return $this->belongsTo('App\Models\Subkontrak', 'no_sampel', 'no_sampel');

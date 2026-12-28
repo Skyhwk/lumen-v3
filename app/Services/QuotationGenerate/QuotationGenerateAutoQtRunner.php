@@ -32,9 +32,11 @@ class QuotationGenerateAutoQtRunner
         $this->applyTanggalPenawaran($options);
 
         $logs = [];
-        $write = function ($line, $level = 'line') use ($output, &$logs) {
+        $write = function ($line, $level = 'line') use ($output, &$logs, $options) {
             $logs[] = $line;
-            $this->writeChannel($line, $level);
+            if (empty($options['dry_run'])) {
+                $this->writeChannel($line, $level);
+            }
             if (is_callable($output)) {
                 $output($line, $level);
             }
@@ -61,6 +63,9 @@ class QuotationGenerateAutoQtRunner
         $write('Alur               : BUILD → RENDER → EMAIL (--all)', 'info');
         $build = $this->runBuild($options, $write, $logs);
         $promoId = (int) ($build['promo_id'] ?? 0);
+        if ($build['dry_run']) {
+            return $build;
+        }
         if ($promoId < 1) {
             throw new \RuntimeException('promo_id tidak terbentuk setelah generate data.');
         }
@@ -111,39 +116,61 @@ class QuotationGenerateAutoQtRunner
         $dryRun = !empty($options['dry_run']);
         $limit = $this->resolveLimit($options, $test, $write);
 
-        $promo = $this->ensurePromoPengujian($window, $write);
-        $promoId = (int) $promo->id;
+        $timezone = config('quotation_auto.timezone', 'Asia/Jakarta');
+        $since = Carbon::parse(config('quotation_auto.generate.inactivity_since'), $timezone)->startOfDay();
+        $through = Carbon::today($timezone);
+        $promo = $this->ensurePromoPengujian($window, $write, $dryRun);
+        $promoId = $promo ? (int) $promo->id : null;
 
         $discovery = new QuotationGenerateDiscoveryService();
-        $processor = new QuotationGenerateProcessingService();
-        $batchSize = max(1, (int) ($options['batch'] ?? config('quotation_auto.generate.dispatch_chunk_size', 100)));
         $customerFilter = isset($options['customer']) && $options['customer'] !== '' ? (string) $options['customer'] : null;
         $fallbackSalesId = (int) config('quotation_auto.generate.fallback_sales_id', 1068);
         $marker = (string) config('quotation_auto.generate.kode_promo_marker');
 
         $write('Generate Auto QT — BUILD DATA ' . $window->label() . ($dryRun ? ' (DRY RUN)' : '') . ($test ? ' (TEST)' : ''), 'info');
-        $write('Kode promo         : ' . $marker . ' (promo_id ' . $promoId . ')');
+        $write('Kode promo         : ' . $marker . ' (promo_id ' . ($promoId ?? 'belum dibuat') . ')');
         $write('Sales              : master_pelanggan.sales_id, fallback id ' . $fallbackSalesId);
-        $write('QT sumber          : dari Juni ' . $window->sourceJuneEnd()->year . ' ke belakang (s/d ' . $window->sourceJuneEnd()->toDateString() . ')');
-        $write('Syarat             : punya QT di window itu + data pendukung sampling. Order tidak dicek.');
-        $write('Data pendukung     : QT terakhir di window wajib ada; kosong/{} langsung skip');
+        $write('Syarat             : tidak ada QT nonkontrak aktif maupun order aktif dari ' . $since->toDateString() . ' s/d ' . $through->toDateString());
+        $write('QT sumber          : QT nonkontrak terakhir sebelum ' . $since->toDateString() . ' dengan data pendukung sampling');
         $write('Sampling           : dihitung ulang pakai nominal terbaru');
         $write('Diskon QT lama     : dihapus semua');
         $tanggalPenawaran = trim((string) config('quotation_auto.generate.tanggal_penawaran', ''));
         $write('Tanggal penawaran  : ' . ($tanggalPenawaran !== '' ? $tanggalPenawaran : ('hari ini (' . Carbon::now()->toDateString() . ')')));
-        $write('Alur               : copy data saja. Render: php artisan renderAutoQt --promo=' . $promoId);
-        $write('                   Email : php artisan emailAutoQt --promo=' . $promoId);
-        $write('                   Semua : php artisan generateAutoQt --' . $window->token() . ' --all');
+        if (!$dryRun) {
+            $write('Alur               : copy data saja. Render: php artisan renderAutoQt --promo=' . $promoId);
+            $write('                   Email : php artisan emailAutoQt --promo=' . $promoId);
+            $write('                   Semua : php artisan generateAutoQt --' . $window->token() . ' --all');
+        }
 
         $write('=== Mengumpulkan kandidat ===', 'info');
-        $eligible = $discovery->fetchEligibleFromJuneBackwards(
-            $window->sourceUntil(),
-            $limit
-        );
         if ($customerFilter !== null) {
-            $eligible = $eligible->where('customer_id', $customerFilter)->values();
             $write('Filter customer    : ' . $customerFilter);
         }
+        if ($dryRun) {
+            $phase = $options['phase'] ?? QuotationAutoQtJobState::PHASE_BUILD;
+            $all = $phase === QuotationAutoQtJobState::PHASE_ALL;
+            $testEmail = trim((string) ($options['email'] ?? ''));
+            $test = $test || ($all && $testEmail !== '');
+            $useTestEmail = $test || config('quotation_auto.generate.email_test_mode');
+            if ($useTestEmail) {
+                $this->assertTestEmails($test
+                    ? ($testEmail !== '' ? $testEmail : 'harold@intilab.com')
+                    : (string) config('quotation_auto.generate.email_test_to'));
+            }
+
+            $preview = $this->previewAutoQt(
+                $discovery->previewAutoQt($since, $through, $customerFilter),
+                $limit, $promo, $customerFilter, $useTestEmail, $write
+            );
+            return $this->summaryPayload(
+                $phase, $test, true, $logs, $window->token(), $promoId,
+                $preview['build'], $preview['build'],
+                $all ? $preview['render'] : 0,
+                $all ? $preview['email'] : 0, 0
+            ) + ['preview' => $preview];
+        }
+
+        $eligible = $discovery->fetchEligibleWithoutActivity($since, $through, $limit, $customerFilter);
         $write('Kandidat terkumpul : ' . $eligible->count());
 
         if ($eligible->isEmpty()) {
@@ -164,6 +191,8 @@ class QuotationGenerateAutoQtRunner
             );
         }
 
+        $processor = new QuotationGenerateProcessingService();
+        $batchSize = max(1, (int) ($options['batch'] ?? config('quotation_auto.generate.dispatch_chunk_size', 100)));
         $created = [];
         $createFailed = 0;
         $createSkipped = 0;
@@ -171,11 +200,11 @@ class QuotationGenerateAutoQtRunner
         $buildTotal = $eligible->count();
 
         $write('=== BUILD (' . $buildTotal . ' QT) ===', 'info');
-        $this->eachPaused($eligible, $batchSize, 0, 0, $dryRun, function ($row) use ($processor, $dryRun, $write, &$created, &$createFailed, &$createSkipped, &$buildIndex, $buildTotal) {
+        $this->eachPaused($eligible, $batchSize, 0, 0, false, function ($row) use ($processor, $discovery, $since, $through, $write, &$created, &$createFailed, &$createSkipped, &$buildIndex, $buildTotal) {
             $buildIndex++;
             $prefix = '[BUILD ' . $buildIndex . '/' . $buildTotal . '] ' . $row->customer_id;
             try {
-                $result = $processor->createFromCandidate($row, $dryRun);
+                $result = $this->buildForCustomer($row->customer_id, $discovery, $processor, $since, $through);
                 $created[] = $result;
                 $write($prefix . ' OK | ' . $result['message']);
             } catch (QuotationGenerateSkipException $e) {
@@ -206,6 +235,104 @@ class QuotationGenerateAutoQtRunner
             0,
             $createFailed
         );
+    }
+
+    private function previewAutoQt(
+        iterable $candidates,
+        ?int $limit,
+        ?object $promo,
+        ?string $customerFilter,
+        bool $useTestEmail,
+        callable $write
+    ): array {
+        $counts = [
+            'customers' => 0, 'quotation' => 0, 'order' => 0, 'both' => 0,
+            'no_source' => 0, 'excluded_source' => 0, 'invalid_sampling' => 0,
+            'eligible' => 0, 'build' => 0, 'email_new' => 0,
+            'render_existing' => 0, 'email_existing' => 0, 'blocked_existing' => 0,
+        ];
+        foreach ($candidates as $row) {
+            $counts['customers']++;
+            $counts[strtolower($row->status)]++;
+            if ($row->status !== 'ELIGIBLE' || ($limit !== null && $counts['build'] >= $limit)) {
+                continue;
+            }
+            $counts['build']++;
+            if ($useTestEmail || QuotationGenerateEmailService::isValidPicEmail($row->email_pic_order)) {
+                $counts['email_new']++;
+            }
+        }
+
+        // --all juga memproses QT promo yang sudah ada. Limit hanya berlaku saat build.
+        if ($promo !== null) {
+            $existing = $this->promoQuery($promo, $customerFilter)
+                ->select(['is_generated', 'is_emailed', 'email_pic_order', 'sales_id'])
+                ->toBase()->cursor();
+            foreach ($existing as $row) {
+                if ((int) $row->is_generated !== 1) {
+                    $counts['render_existing']++;
+                }
+                if ((int) $row->is_emailed === 1) {
+                    continue;
+                }
+                if (empty($row->sales_id) || (!$useTestEmail && !QuotationGenerateEmailService::isValidPicEmail($row->email_pic_order))) {
+                    $counts['blocked_existing']++;
+                } else {
+                    $counts['email_existing']++;
+                }
+            }
+        }
+
+        $counts['skipped_activity'] = $counts['quotation'] + $counts['order'] + $counts['both'];
+        $counts['render'] = $counts['build'] + $counts['render_existing'];
+        $counts['email'] = $counts['email_new'] + $counts['email_existing'];
+        $counts['invalid_pic_new'] = $counts['build'] - $counts['email_new'];
+        $write('=== DRY RUN | PT unik ===', 'info');
+        $write('PT aktif diperiksa        : ' . $counts['customers']);
+        $write('Skip karena QT atau order : ' . $counts['skipped_activity']);
+        $write('  Hanya QT nonkontrak     : ' . $counts['quotation']);
+        $write('  Hanya order             : ' . $counts['order']);
+        $write('  QT dan order            : ' . $counts['both']);
+        $write('Tanpa QT sumber           : ' . $counts['no_source']);
+        $write('QT promo/otomatis         : ' . $counts['excluded_source']);
+        $write('Data sampling tidak valid : ' . $counts['invalid_sampling']);
+        if ($limit !== null) {
+            $write('Memenuhi syarat sebelum limit : ' . $counts['eligible']);
+        }
+        $write('QT baru akan dibentuk     : ' . $counts['build'], 'info');
+        $write('=== Estimasi jika --all dan render berhasil ===', 'info');
+        $write('PDF akan dibuat           : ' . $counts['render']);
+        $write('Email dari QT baru        : ' . $counts['email_new']);
+        if (!$useTestEmail) {
+            $write('PIC kosong/tidak valid    : ' . $counts['invalid_pic_new']);
+        }
+        $write('Email dari QT promo lama  : ' . $counts['email_existing']);
+        if ($counts['blocked_existing'] > 0) {
+            $write('QT lama tanpa sales/PIC valid : ' . $counts['blocked_existing']);
+        }
+        $write(($useTestEmail ? 'Email tes' : 'Email ke PIC') . ' akan dikirim : ' . $counts['email'], 'info');
+
+        return $counts;
+    }
+
+    private function buildForCustomer(
+        string $customerId,
+        QuotationGenerateDiscoveryService $discovery,
+        QuotationGenerateProcessingService $processor,
+        Carbon $since,
+        Carbon $through
+    ): array {
+        return DB::transaction(function () use ($customerId, $discovery, $processor, $since, $through) {
+            // Cek ulang setelah mengunci PT karena batch lain bisa sudah membuat QT.
+            DB::table('master_pelanggan')->where('id_pelanggan', $customerId)
+                ->lockForUpdate()->first(['id_pelanggan']);
+            $candidate = $discovery->fetchEligibleWithoutActivity($since, $through, 1, $customerId)->first();
+            if (!$candidate) {
+                throw new QuotationGenerateSkipException('PT tidak lagi memenuhi syarat Auto QT.');
+            }
+
+            return $processor->createFromCandidate($candidate);
+        });
     }
 
     /**
@@ -412,10 +539,7 @@ class QuotationGenerateAutoQtRunner
         );
     }
 
-    /**
-     * @return Collection<int, QuotationNonKontrak>
-     */
-    private function fetchQuotationsByPromo(object $promo, string $phase, ?int $limit, ?string $customerId): Collection
+    private function promoQuery(object $promo, ?string $customerId): \Illuminate\Database\Eloquent\Builder
     {
         if (!Schema::hasColumn('request_quotation', 'promo_id')) {
             throw new \RuntimeException('Kolom request_quotation.promo_id belum ada.');
@@ -432,6 +556,15 @@ class QuotationGenerateAutoQtRunner
             $query->where('pelanggan_ID', $customerId);
         }
 
+        return $query;
+    }
+
+    /**
+     * @return Collection<int, QuotationNonKontrak>
+     */
+    private function fetchQuotationsByPromo(object $promo, string $phase, ?int $limit, ?string $customerId): Collection
+    {
+        $query = $this->promoQuery($promo, $customerId);
         if ($phase === QuotationAutoQtJobState::PHASE_RENDER) {
             $query->where(function ($pending) {
                 $pending->where('is_generated', '!=', 1)->orWhereNull('is_generated');
@@ -610,7 +743,7 @@ class QuotationGenerateAutoQtRunner
         }
     }
 
-    private function ensurePromoPengujian(QuotationAutoQtMonth $window, $write): object
+    private function ensurePromoPengujian(QuotationAutoQtMonth $window, $write, bool $dryRun): ?object
     {
         if (!Schema::hasTable('promo_pengujian')) {
             throw new \RuntimeException('Tabel promo_pengujian belum ada. Jalankan migration dulu.');
@@ -625,6 +758,11 @@ class QuotationGenerateAutoQtRunner
             $write('Promo pengujian   : ' . $kodePromo . ' sudah ada (id ' . $existing->id . ')');
 
             return $existing;
+        }
+
+        if ($dryRun) {
+            $write('Simulasi tanpa membuat promo ' . $kodePromo . ', QT, PDF, atau email.');
+            return null;
         }
 
         $now = Carbon::now();

@@ -260,6 +260,7 @@ class FdlPartikulatMeterController extends Controller
                             'approved_at' => Carbon::now(),
                             'created_by' => $header->exists ? $header->created_by : $this->karyawan,
                             'created_at' => $header->exists ? $header->created_at : Carbon::now(),
+                            'pengukuran' => json_encode($data_kalkulasi),
                             'is_active' => 1,
                         ]);
                         $header->save();
@@ -282,7 +283,7 @@ class FdlPartikulatMeterController extends Controller
                     }
                 }
 
-                app(NotificationFdlService::class)->sendApproveNotification("Partikulat Meter pada Shift($initialRecord->shift_pengambilan)", "$initialRecord->no_sampel($initialRecord->parameter)", $this->karyawan, $initialRecord->created_by);
+                // app(NotificationFdlService::class)->sendApproveNotification("Partikulat Meter pada Shift($initialRecord->shift_pengambilan)", "$initialRecord->no_sampel($initialRecord->parameter)", $this->karyawan, $initialRecord->created_by);
                 
                 DB::commit();
 

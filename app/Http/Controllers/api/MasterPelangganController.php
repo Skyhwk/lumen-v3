@@ -40,6 +40,12 @@ use App\Services\SalesOwnershipScopeService;
 
 class MasterPelangganController extends Controller
 {
+    /** Sales Officer */
+    private const JABATAN_SO = 24;
+
+    /** Customer Relation Officer */
+    private const JABATAN_CRO = 148;
+
     public function index(Request $request)
     {
         $data = MasterPelanggan::with(['kontak_pelanggan', 'alamat_pelanggan', 'pic_pelanggan', 'order_customer'])->where(['is_active' => true]);
@@ -121,18 +127,26 @@ class MasterPelangganController extends Controller
             return response()->json(['message' => 'Pelanggan tidak ditemukan.'], 404);
         }
 
+        // Customer saat ini harus tetap dalam tanggung jawab viewer (CRO/SO/bawahan SPV, dll).
         $denied = app(SalesOwnershipScopeService::class)->denyIfCannotAccess($pelanggan->sales_id);
         if ($denied) {
             return $denied;
         }
 
-        $scopedSalesIds = app(SalesOwnershipScopeService::class)->resolveSalesIds((int) $this->user_id);
+        $viewerId = (int) $this->user_id;
+        $scopedSalesIds = app(SalesOwnershipScopeService::class)->resolveSalesIds($viewerId);
         $pelangganId = $pelanggan->id_pelanggan;
+
+        // CRO: semua histori kecuali milik atasan ke atas.
+        // SO: hanya data sendiri. Jabatan lain: tetap pakai scopedSalesIds.
+        $scope = $this->resolveHistorySalesScopeForViewer($scopedSalesIds, $viewerId);
+        $scopedSalesIds = $scope['include'];
+        $excludedSalesIds = $scope['exclude'];
 
         $data = collect([
             QuotationKontrakH::class,
             QuotationNonKontrak::class
-        ])->flatMap(function ($model) use ($pelangganId, $scopedSalesIds) {
+        ])->flatMap(function ($model) use ($pelangganId, $scopedSalesIds, $excludedSalesIds) {
             $query = $model::with(['order', 'sales'])
                 ->where([
                     'pelanggan_ID' => $pelangganId,
@@ -144,11 +158,99 @@ class MasterPelangganController extends Controller
                 }
                 $query->whereIn('sales_id', $scopedSalesIds);
             }
+            if (!empty($excludedSalesIds)) {
+                $query->whereNotIn('sales_id', $excludedSalesIds);
+            }
 
             return $query->get();
         });
 
         return Datatables::of($data)->make(true);
+    }
+
+    /**
+     * Scope sales_id khusus History Penawaran.
+     *
+     * - CRO (148): semua QT customer, kecuali sales_id = atasan langsung ke atas.
+     * - SO (24): hanya sales_id sendiri.
+     * - Lainnya: tidak diubah.
+     *
+     * @param  int[]|null  $scopedSalesIds
+     * @return array{include: int[]|null, exclude: int[]}
+     */
+    private function resolveHistorySalesScopeForViewer(?array $scopedSalesIds, int $viewerId): array
+    {
+        $empty = ['include' => $scopedSalesIds, 'exclude' => []];
+
+        if ($scopedSalesIds === null) {
+            return $empty;
+        }
+
+        $viewer = MasterKaryawan::find($viewerId);
+        $jabatan = (int) optional($viewer)->id_jabatan;
+
+        // SO: hanya data sendiri.
+        if ($jabatan === self::JABATAN_SO) {
+            return ['include' => $scopedSalesIds, 'exclude' => []];
+        }
+
+        // CRO: semua histori customer, tapi jangan tampilkan milik atasan ke atas.
+        if ($jabatan === self::JABATAN_CRO) {
+            return [
+                'include' => null,
+                'exclude' => $this->collectAncestorSalesIds($viewerId),
+            ];
+        }
+
+        return $empty;
+    }
+
+    /**
+     * Kumpulkan ID atasan_langsung berantai ke atas (tanpa diri sendiri).
+     *
+     * @return int[]
+     */
+    private function collectAncestorSalesIds(int $viewerId): array
+    {
+        $ancestors = [];
+        $seen = [$viewerId => true];
+        $queue = $this->parseAtasanLangsungIds(
+            optional(MasterKaryawan::find($viewerId))->atasan_langsung
+        );
+
+        while ($queue) {
+            $atasanId = (int) array_shift($queue);
+            if ($atasanId <= 0 || isset($seen[$atasanId])) {
+                continue;
+            }
+            $seen[$atasanId] = true;
+            $ancestors[] = $atasanId;
+
+            $atasan = MasterKaryawan::find($atasanId);
+            if (!$atasan) {
+                continue;
+            }
+            foreach ($this->parseAtasanLangsungIds($atasan->atasan_langsung) as $upperId) {
+                if (!isset($seen[$upperId])) {
+                    $queue[] = $upperId;
+                }
+            }
+        }
+
+        return $ancestors;
+    }
+
+    /**
+     * @param  mixed  $atasanLangsung
+     * @return int[]
+     */
+    private function parseAtasanLangsungIds($atasanLangsung): array
+    {
+        $decoded = is_array($atasanLangsung)
+            ? $atasanLangsung
+            : (json_decode($atasanLangsung ?? '[]', true) ?? []);
+
+        return array_values(array_filter(array_map('intval', (array) $decoded)));
     }
 
     private function checkForBlacklistedCustomer($id = null, $nama_pelanggan, $kontak_pelanggan)
@@ -426,9 +528,9 @@ class MasterPelangganController extends Controller
                 // Generate id_pelanggan
                 $namaPelangganUpper = strtoupper(str_replace([' ', '\t', ','], '', $dataPelanggan['nama_pelanggan']));
                 $idPelanggan = null;
-                for ($i = 1; $i <= 10; $i++) {
+                for ($i = 1; $i <= 50; $i++) {
                     $generatedId = $this->randomstr($namaPelangganUpper, $i);
-                    if (!MasterPelanggan::idPelangganTaken($generatedId)) {
+                    if (!MasterPelanggan::idPelangganUnavailable($generatedId)) {
                         $idPelanggan = $generatedId;
                         break;
                     }
@@ -554,10 +656,7 @@ class MasterPelangganController extends Controller
 
     public function randomstr($str, $no)
     {
-        // $str = str_replace([' ', '\t', ','], '', $str);
-        $str = preg_replace('/[^A-Z]/', '', $str); // perbaikan oleh afryan 2025-04-15
-        $result = substr(str_shuffle($str), 0, 4) . sprintf("%02d", $no);
-        return $result;
+        return \App\Services\CustomerIdGenerator::randomCode((string) $str, (int) $no);
     }
 
     public function delete(Request $request)

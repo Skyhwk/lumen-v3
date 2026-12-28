@@ -636,7 +636,7 @@ class AtsInterviewUserController extends Controller
                     ->where('body', $candidateEmailBody)
                     ->where('karyawan', $user)
                     ->noReply()
-                    ->replyToAtsHrd()
+                    ->where('cc', GenerateMessageAtsEmail::hrManagementCcEmails())->replyToAtsHrd()
                     ->send();
             }
 

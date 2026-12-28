@@ -150,17 +150,12 @@ class BantuanController extends Controller
                 $pelanggan = $customer->nama_pelanggan; // Nama pelanggan
 
                 $idPelanggan = null;
-                for ($i = 1; $i <= 10; $i++) {
+                for ($i = 1; $i <= 50; $i++) {
                     $generatedId = $this->randomstr($customer->nama_pelanggan, $i);
 
-                    if ($this->containsBadWords($generatedId)) {
-                        dump("Bad ID generated: " . $generatedId);
-                        continue; // Jika badword ditemukan, lanjutkan dengan mencoba ID lain
-                    }
-
-                    if (!MasterPelanggan::idPelangganTaken($generatedId)) {
+                    if (!MasterPelanggan::idPelangganUnavailable($generatedId)) {
                         $idPelanggan = $generatedId;
-                        break; // Jika ditemukan ID yang valid, keluar dari loop
+                        break;
                     }
                 }
 
@@ -206,108 +201,7 @@ class BantuanController extends Controller
 
     private function randomstr($str, $no)
     {
-        // $str = str_replace([' ', '\t', ','], '', $str);
-        $str = preg_replace('/[^A-Z]/', '', $str); // perbaikan oleh afryan 2025-04-15
-        $result = substr(str_shuffle($str), 0, 4) . sprintf("%02d", $no);
-        return $result;
-    }
-
-    private function containsBadWords($idPelanggan)
-    {
-        $badWords = [
-            'BODO',
-            'BABI',
-            'ANJG',
-            'ANJ',
-            'AJG',
-            'KONT',
-            'KNTL',
-            'MEME',
-            'MMPP',
-            'GOBL',
-            'TOLO',
-            'TOL0',
-            'TOLI',
-            'TOLU',
-            'TAI',
-            'TAEE',
-            'JANC',
-            'NGNT',
-            'NGOC',
-            'JEMB',
-            'PANT',
-            'PEPE',
-            'PUKI',
-            'SUUU',
-            'ASUU',
-            'ASEM',
-            'AJIG',
-            'JAMB',
-            'PLER',
-            'FUUK',
-            'FCKU',
-            'DIUU',
-            'EWEK',
-            'EWE',
-            'BANG',
-            'KONT',
-            'TOLI',
-            'LOLI',
-            'FUUK',
-            'PUNK',
-            'CUPU',
-            'TROL',
-            'BUNG',
-            'RAP1',
-            'MAHO',
-            'NIGG',
-            'BONK',
-            'BUST',
-            'BOOB',
-            'ANJ',
-            'L0NG',
-            'J4NG',
-            'LOLO',
-            'PIMP',
-            'WANK',
-            'COCK',
-            'SHIT',
-            'TROX',
-            'LULZ',
-            'LASH',
-            'MONK',
-            'JEMB',
-            'RAPE',
-            'GANG',
-            'VULG',
-            'PORN',
-            'BULL',
-            'SHTS',
-            // 'SH!T',
-            // 'BUST',
-            'FUKK',
-            'VIRG',
-            'SEX',
-            // 'BILL',
-            'VAGI',
-            'KISS',
-            'FAGG',
-            'ANAL',
-            'FUCK',
-            // 'TIT',
-            'FACK',
-            'TITS'
-        ];
-
-        $idPelanggan = strtoupper($idPelanggan);
-
-        foreach ($badWords as $badWord) {
-            if (strpos($idPelanggan, $badWord) !== false) {
-                return true; // Jika badword ada di dalam id_pelanggan
-            }
-        }
-
-        return false; // Jika tidak ada badword
+        return \App\Services\CustomerIdGenerator::randomCode((string) $str, (int) $no);
     }
 
 }

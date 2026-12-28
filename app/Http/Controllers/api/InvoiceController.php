@@ -6,6 +6,8 @@ use SimpleSoftwareIO\QrCode\Facades\QrCode;
 use App\Models\Invoice;
 use App\Models\RecordPembayaranInvoice;
 use App\Http\Controllers\Controller;
+use App\Services\InvoiceMetaHistoryService;
+use App\Services\InvoiceSettlementService;
 use App\Models\SummaryInvoice;
 use App\Services\DateColumnFilterService;
 use App\Services\RenderInvoice;
@@ -30,8 +32,7 @@ class InvoiceController extends Controller
 
     public static function generatePDF($noInvoice)
     {
-        $render = new RenderInvoice();
-        $render->renderInvoice($noInvoice);
+        (new RenderInvoice())->renderInvoicePair($noInvoice);
         return true;
     }
 
@@ -42,6 +43,14 @@ class InvoiceController extends Controller
 
             $data = SummaryInvoice::query()
                 ->whereYear('summary_invoice.tgl_invoice', $year)
+                // Inverse Generate Invoice (is_emailed=0): menu Invoice hanya yang sudah email.
+                ->whereExists(function ($q) {
+                    $q->select(DB::raw(1))
+                        ->from('invoice')
+                        ->whereColumn('invoice.no_invoice', 'summary_invoice.no_invoice')
+                        ->where('invoice.is_active', true)
+                        ->where('invoice.is_emailed', true);
+                })
                 ->leftJoin('request_quotation', 'summary_invoice.document', '=', 'request_quotation.no_document')
                 ->leftJoin('request_quotation_kontrak_H', 'summary_invoice.document', '=', 'request_quotation_kontrak_H.no_document')
                 ->select(
@@ -84,7 +93,21 @@ class InvoiceController extends Controller
                     'COALESCE(request_quotation.kode_promo, request_quotation_kontrak_H.kode_promo) ' . $direction
                 );
             })
-            ->filterColumn('no_invoice', $like('summary_invoice.no_invoice'))
+            ->filterColumn('no_invoice', function ($query, $keyword) {
+                // Cari nomor yang sedang tampil: PRO hanya jika is_proforma_invoice = 1.
+                $likeValue = '%' . strtolower($keyword) . '%';
+                $query->where(function ($inner) use ($likeValue) {
+                    $inner->where(function ($final) use ($likeValue) {
+                        $final->where(function ($flag) {
+                            $flag->whereNull('summary_invoice.is_proforma_invoice')
+                                ->orWhere('summary_invoice.is_proforma_invoice', '!=', 1);
+                        })->whereRaw('LOWER(summary_invoice.no_invoice) LIKE ?', [$likeValue]);
+                    })->orWhere(function ($proforma) use ($likeValue) {
+                        $proforma->where('summary_invoice.is_proforma_invoice', 1)
+                            ->whereRaw('LOWER(summary_invoice.no_proforma_invoice) LIKE ?', [$likeValue]);
+                    });
+                });
+            })
             ->filterColumn(
                 'tgl_invoice',
                 DateColumnFilterService::datatablesFilter('summary_invoice.tgl_invoice')
@@ -116,6 +139,18 @@ class InvoiceController extends Controller
             )
             ->filterColumn('created_by', $like('summary_invoice.created_by'))
         ;
+    }
+
+    public function metaHistory(Request $request)
+    {
+        $noInvoice = trim((string) $request->input('no_invoice', ''));
+        if ($noInvoice === '') {
+            return response()->json(['message' => 'No. Invoice wajib diisi', 'data' => []], 422);
+        }
+
+        return response()->json([
+            'data' => InvoiceMetaHistoryService::get($noInvoice),
+        ], 200);
     }
 
     public function pelunasan(Request $request)
@@ -164,7 +199,6 @@ class InvoiceController extends Controller
 
             RecordPembayaranInvoice::insert($insert);
 
-            //update ke tabel invoice
             $update = [
                 'tgl_pelunasan' => $request->tgl_pelunasan,
                 'nilai_pelunasan' => $nilaiPembayaran + preg_replace('/[Rp., ]/', '', $request->nilai_pengurangan),
@@ -173,6 +207,18 @@ class InvoiceController extends Controller
 
             Invoice::where('no_invoice', $request->no_invoice)
                 ->update($update);
+
+            $sync = InvoiceSettlementService::syncFromPayments($request->no_invoice, $this->karyawan, [
+                'updated_by' => $this->karyawan,
+            ]);
+
+            InvoiceMetaHistoryService::append(
+                $request->no_invoice,
+                InvoiceMetaHistoryService::ACTION_PELUNASAN,
+                $this->karyawan,
+                !empty($sync['tgl_invoice_lama']) ? ['tgl_invoice_lama' => $sync['tgl_invoice_lama']] : []
+            );
+            InvoiceSettlementService::appendSwitchHistory($sync, $this->karyawan);
 
             DB::commit();
             return response()->json(['message' => 'Successfully Create Pelunasan', 'status' => 200], 200);
@@ -197,6 +243,8 @@ class InvoiceController extends Controller
                 ]
             );
 
+        InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_VOID, $this->karyawan);
+
         return response()->json([
             'message' => "Invoice " . $request->no_invoice . " Has Been Rejected."
         ]);
@@ -210,6 +258,8 @@ class InvoiceController extends Controller
                     'tgl_jatuh_tempo' => $request->tgl_jatuh_tempo,
                 ]
             );
+
+        InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_EDIT, $this->karyawan);
 
         return response()->json([
             'message' => "Invoice " . $request->no_invoice . " Has Been Updated."

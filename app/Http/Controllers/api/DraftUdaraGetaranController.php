@@ -626,7 +626,13 @@ class DraftUdaraGetaranController extends Controller
                 $mainData = [];
                 $otherRegulations = [];
 
-                $data = GetaranHeader::with('ws_udara', 'lapangan_getaran', 'master_parameter', 'lapangan_getaran_personal')
+                $data = GetaranHeader::with([
+                    'ws_udara',
+                    'lapangan_getaran',
+                    'master_parameter',
+                    'lapangan_getaran_personal',
+                    'orderDetail' => fn ($query) => $query->where('is_active', true),
+                ])
                     ->whereIn('no_sampel', $noSampel)
                     ->where('is_approve', 1)
                     ->where('is_active', true)
@@ -683,8 +689,15 @@ class DraftUdaraGetaranController extends Controller
             'param' => $val->parameter,
         ];
 
-        // Cek apakah getaran personal
-        $tanggal_sampling = OrderDetail::where('no_sampel', $val->no_sampel)->where('is_active', 1)->first()->tanggal_sampling;
+        $keteranganOrder = '';
+        if ($val->relationLoaded('orderDetail')) {
+            $orderDetail = $val->orderDetail;
+            $keteranganOrder = trim((string) ($orderDetail->keterangan_1 ?? ''));
+            $tanggal_sampling = $orderDetail->tanggal_sampling ?? null;
+        } else {
+            $tanggal_sampling = OrderDetail::where('no_sampel', $val->no_sampel)->where('is_active', 1)->first()->tanggal_sampling;
+        }
+
         if (in_array($val->parameter, ["Getaran (LK) ST", "Getaran (LK) TL"])) {
             $personal = isset($val->lapangan_getaran_personal) ? $val->lapangan_getaran_personal : null;
             $wsUdara  = isset($val->ws_udara) ? $val->ws_udara : null;
@@ -694,7 +707,7 @@ class DraftUdaraGetaranController extends Controller
                 'hasil'        => ($wsUdara && $wsUdara->hasil1) ? json_decode($wsUdara->hasil1, true) : null,
                 'no_sampel'    => $personal ? $personal->no_sampel : null,
                 'sumber_get'   => $personal ? $personal->sumber_getaran : null,
-                'keterangan'   => trim(
+                'keterangan'   => $keteranganOrder !== '' ? $keteranganOrder : trim(
                     (($personal && $personal->keterangan) ? $personal->keterangan : '') .
                     (($personal && !empty($personal->nama_pekerja)) ? ' (' . $personal->nama_pekerja . ')' : '')
                 ),
@@ -711,7 +724,7 @@ class DraftUdaraGetaranController extends Controller
 
         return array_merge($entry, [
             'no_sampel'    => $lapangan ? $lapangan->no_sampel : null,
-            'keterangan'   => trim(
+            'keterangan'   => $keteranganOrder !== '' ? $keteranganOrder : trim(
                 (($lapangan && $lapangan->keterangan) ? $lapangan->keterangan : '') .
                 (($lapangan && !empty($lapangan->nama_pekerja)) ? ' (' . $lapangan->nama_pekerja . ')' : '')
             ),

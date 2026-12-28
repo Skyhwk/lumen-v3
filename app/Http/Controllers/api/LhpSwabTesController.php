@@ -65,7 +65,7 @@ class LhpSwabTesController extends Controller
                 $header->rejected_by = $this->karyawan;
                 $header->save();
 
-                OrderDetail::where('cfr', $request->cfr)->where('is_active', true)->update([
+                OrderDetail::where('cfr', $request->cfr)->where('is_active', true)->where('status', 3)->update([
                     'status'      => 2,
                     'is_approve'  => 0,
                     'rejected_at' => Carbon::now()->format('Y-m-d H:i:s'),

@@ -3,113 +3,23 @@
 namespace App\Http\Controllers\api;
 
 use App\Models\LingkunganHeader;
-use App\Models\OrderDetail;
 use App\Models\WsValueLingkungan;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
 use App\Services\ApproveAnalystService;
+use App\Services\WorksheetUdaraIndex;
 use Carbon\Carbon;
-use Yajra\Datatables\Datatables;
 
 class SpektroUvVisUdaraController extends Controller
 {
-    // public function index(Request $request){
-    //     $data = LingkunganHeader::with('ws_value', 'order_detail')
-    //     ->where('is_approved', $request->approve)
-    //     ->where('is_active', true)
-    //     ->where('template_stp', $request->template_stp)
-    //     ->orderBy('created_at', 'desc');
-    //     return Datatables::of($data)->make(true);
-    // }
-
-    // 20-03-2025
     public function index(Request $request)
     {
-        $data = LingkunganHeader::with('ws_udara', 'order_detail', 'ws_value')
-            ->where('lingkungan_header.is_approved', $request->approve)
+        $data = LingkunganHeader::with('ws_udara')
             ->where('lingkungan_header.is_active', true)
-            ->where('lingkungan_header.template_stp', $request->template_stp)
-            ->select('lingkungan_header.*')
-            ->orderByRaw("
-                CASE 
-                    WHEN lingkungan_header.tanggal_terima IS NULL THEN 1
-                    ELSE 0
-                END,
-                lingkungan_header.tanggal_terima DESC
-            ");
+            ->where('lingkungan_header.template_stp', $request->template_stp);
 
-        return Datatables::of($data)
-            ->editColumn('data_pershift', function ($data) {
-                return $data->data_pershift ? json_decode($data->data_pershift, true) : null;
-            })
-            ->editColumn('data_shift', function ($data) {
-                return $data->data_shift ? json_decode($data->data_shift, true) : null;
-            })
-            ->addColumn('tanggal_terima', function ($item) {
-                return $item->order_detail->tanggal_terima ?? '-';
-            })
-
-            ->addColumn('kategori_3', function ($item) {
-                return $item->order_detail->kategori_3 ?? '-';
-            })
-
-            ->filterColumn('tanggal_terima', function ($query, $keyword) {
-                $query->whereHas('order_detail', function ($query) use ($keyword) {
-                    $query->where('tanggal_terima', 'like', "%{$keyword}%");
-                });
-            })
-
-            ->filterColumn('kategori_3', function ($query, $keyword) {
-                $query->whereHas('order_detail', function ($query) use ($keyword) {
-                    $query->where('kategori_3', 'like', "%{$keyword}%");
-                });
-            })
-
-            ->filterColumn('hasil', function ($query, $keyword) {
-                $query->whereHas('ws_value', function ($query) use ($keyword) {
-                    $query->where('hasil', 'like', "%{$keyword}%");
-                });
-            })
-
-            ->filterColumn('ws_value.hasil', function ($query, $keyword) {
-                $query->whereHas('ws_value', function ($query) use ($keyword) {
-                    $query->where('hasil', 'like', "%{$keyword}%");
-                });
-            })
-
-            ->filter(function ($query) use ($request) {
-
-                if ($request->has('columns')) {
-                    $columns = $request->get('columns');
-
-                    foreach ($columns as $column) {
-
-                        if (!empty($column['search']['value'])) {
-
-                            $columnName = $column['name'] ?: $column['data'];
-                            $searchValue = $column['search']['value'];
-
-                            // HANYA BOLEH FILTER KOLOM colorimetri
-                            if (in_array($columnName, [
-                                'no_sampel',
-                                'parameter',
-                                'jenis_pengujian',
-                                'approved_by',
-                                'approved_at',
-                                'created_at',
-                                'created_by',
-                                'note',
-                                'notes_reject'
-                            ])) {
-                                $query->where("lingkungan_header.$columnName", 'like', "%{$searchValue}%");
-                            }
-
-                        }
-                    }
-                }
-            })
-            ->make(true);
+        return WorksheetUdaraIndex::make($request, $data, $request->approve);
     }
 
     public function approveData(Request $request)

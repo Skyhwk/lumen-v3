@@ -28,6 +28,8 @@ use Carbon\Carbon;
 
 class RequestSamplingPlanRevisiController extends Controller
 {
+    use \App\Http\Controllers\Concerns\EnqueuesPersistJadwal;
+
     private array $targetPenjadwalanCache = [];
 
     public function index(Request $request)
@@ -328,15 +330,17 @@ class RequestSamplingPlanRevisiController extends Controller
 
     public function addJadwal(Request $request)
     {
-        
         try {
+            $idSampling = $request->id ?? $request->id_sampling;
+            if (empty($idSampling) || empty($request->no_quotation) || empty($request->tanggal) || empty($request->sampler) || empty($request->kategori)) {
+                return response()->json(['message' => 'Data jadwal tidak lengkap.', 'status' => 'error'], 422);
+            }
 
-            //code...
             $ObjectData = (object) [
                 "no_quotation" => $request->no_quotation,
                 "no_document" => $request->no_document,
                 "quotation_id" => $request->quotation_id,
-                "id_sampling" => $request->id,
+                "id_sampling" => $idSampling,
                 "id_cabang" => $request->id_cabang,
                 "nama_perusahaan" => $request->nama_perusahaan,
                 "alamat" => $request->alamat,
@@ -365,46 +369,19 @@ class RequestSamplingPlanRevisiController extends Controller
                 "keterangan_operasional" => $request->keterangan_operasional,
                 "peralatan_sampling" => $request->peralatan_sampling,
             ];
-            
-            $addJadwal = JadwalServices::on('addJadwal', $ObjectData)->addJadwalSP();
 
-            if ($ObjectData->kategori != null) {
-                if (is_array($ObjectData->tanggal)) {
-                    for ($i = 0; $i < count($ObjectData->tanggal); $i++) {
-                        $tanggal_baru = $ObjectData->tanggal[$i];
-                        $kategori_array = $ObjectData->kategori[$i] ?? null;
-
-                        if (!is_array($kategori_array) || count(array_filter($kategori_array)) === 0) {
-                            throw new \Exception('Kategori wajib diisi untuk tanggal ke-' . ($i + 1) . '.', 400);
-                        }
-
-                        JadwalServices::syncTanggalSamplingOrderDetail($ObjectData->no_quotation, $kategori_array, $tanggal_baru);
-                    }
-                } else {
-                    // Fallback jika dikirim bukan sebagai array (misal format lama)
-                    JadwalServices::syncTanggalSamplingOrderDetail($ObjectData->no_quotation, $ObjectData->kategori, $ObjectData->tanggal);
-                }
-            }
-            
-            if ($addJadwal) {
-                // Tracking is reconciled atomically inside JadwalServices.
-
-                $type = explode("/", $request->no_quotation)[1];
-                if ($type == 'QTC') {
-                    $job = new RenderSamplingPlan($request->quotation_id, 'kontrak');
-                } else if ($type == 'QT') {
-                    $job = new RenderSamplingPlan($request->quotation_id, 'non_kontrak');
-                }
-                $this->dispatch($job);
-                return response()->json(['message' => 'Berhasil menambah jadwal sampling.!', 'status' => 'success'], 200);
-            }
+            return $this->enqueuePersistJadwal(
+                \App\Services\PersistJadwalOrchestrator::ACTION_ADD_REVISI,
+                $ObjectData,
+                $request->no_quotation
+            );
         } catch (\Throwable $th) {
             $logData = [
                 'message' => $th->getMessage(),
                 'line' => $th->getLine(),
                 'status'  => $th->getCode(),
             ];
-            Log::channel('sampling')->error("=== addJadwal ===", $logData);
+            Log::channel('sampling')->error("=== addJadwal revisi enqueue ===", $logData);
             return response()->json(['message' => $th->getMessage(), 'status' => 'error'], 400);
         }
     }

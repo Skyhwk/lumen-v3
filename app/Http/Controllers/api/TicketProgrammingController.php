@@ -22,6 +22,154 @@ class TicketProgrammingController extends Controller
 {
     private const PENDING_SOLVE_LIMIT = 10;
 
+    private const KATEGORI_KENDALA_SISTEM = 'KENDALA_SISTEM';
+    private const KATEGORI_PERUBAHAN_DATA = 'PERUBAHAN_DATA';
+    private const KATEGORI_PENGHAPUSAN_DATA = 'PENGHAPUSAN_DATA';
+    private const KATEGORI_PENYESUAIAN_SISTEM = 'PENYESUAIAN_SISTEM';
+    private const KATEGORI_PENAMBAHAN_FITUR_SISTEM = 'PENAMBAHAN_FITUR_SISTEM';
+
+    private const KATEGORI_ALL = [
+        self::KATEGORI_KENDALA_SISTEM,
+        self::KATEGORI_PERUBAHAN_DATA,
+        self::KATEGORI_PENGHAPUSAN_DATA,
+        self::KATEGORI_PENYESUAIAN_SISTEM,
+        self::KATEGORI_PENAMBAHAN_FITUR_SISTEM,
+    ];
+
+    private const KATEGORI_APPROVAL = [
+        self::KATEGORI_PERUBAHAN_DATA,
+        self::KATEGORI_PENGHAPUSAN_DATA,
+    ];
+
+    private const KATEGORI_MANAGER_ONLY = [
+        self::KATEGORI_PENYESUAIAN_SISTEM,
+        self::KATEGORI_PENAMBAHAN_FITUR_SISTEM,
+    ];
+
+    private const KATEGORI_LABELS = [
+        self::KATEGORI_KENDALA_SISTEM => 'Kendala Sistem',
+        self::KATEGORI_PERUBAHAN_DATA => 'Perubahan Data',
+        self::KATEGORI_PENGHAPUSAN_DATA => 'Penghapusan Data',
+        self::KATEGORI_PENYESUAIAN_SISTEM => 'Penyesuaian Sistem',
+        self::KATEGORI_PENAMBAHAN_FITUR_SISTEM => 'Penambahan Fitur Sistem',
+    ];
+
+    private function normalizedGrade(): string
+    {
+        return strtoupper(trim((string) $this->grade));
+    }
+
+    private function canSubmitManagerCategories(): bool
+    {
+        return in_array($this->normalizedGrade(), ['MANAGER', 'SENIOR MANAGER'], true);
+    }
+
+    private function isAutoApproveGrade(): bool
+    {
+        return $this->normalizedGrade() === 'MANAGER';
+    }
+
+    private function allowedCategories(): array
+    {
+        if ($this->canSubmitManagerCategories()) {
+            return self::KATEGORI_ALL;
+        }
+
+        return array_values(array_diff(self::KATEGORI_ALL, self::KATEGORI_MANAGER_ONLY));
+    }
+
+    private function requiresApproval(?string $kategori): bool
+    {
+        return in_array($kategori, self::KATEGORI_APPROVAL, true);
+    }
+
+    private function isWaitingApproval($ticket): bool
+    {
+        return $ticket
+            && $this->requiresApproval($ticket->kategori)
+            && empty($ticket->approved_by)
+            && $ticket->status === 'WAITING PROCESS';
+    }
+
+    private function kategoriLabel(?string $kategori): string
+    {
+        if ($kategori && isset(self::KATEGORI_LABELS[$kategori])) {
+            return self::KATEGORI_LABELS[$kategori];
+        }
+
+        return trim(str_replace('_', ' ', (string) $kategori));
+    }
+
+    private function validateKategoriAccess(?string $kategori)
+    {
+        $kategori = is_string($kategori) ? trim($kategori) : '';
+
+        if ($kategori === '' || !in_array($kategori, self::KATEGORI_ALL, true)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Kategori ticket tidak valid',
+            ], 422);
+        }
+
+        if (in_array($kategori, self::KATEGORI_MANAGER_ONLY, true) && !$this->canSubmitManagerCategories()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Kategori ini hanya dapat diajukan oleh Manager atau Senior Manager',
+            ], 403);
+        }
+
+        return $kategori;
+    }
+
+    private function applyApprovalState(TicketProgramming $data, bool $categoryChanged = false): void
+    {
+        if ($categoryChanged) {
+            $data->approved_by = null;
+            $data->approved_at = null;
+        }
+
+        if (!$this->requiresApproval($data->kategori)) {
+            $data->approved_by = null;
+            $data->approved_at = null;
+            return;
+        }
+
+        if ($this->isAutoApproveGrade() && empty($data->approved_by)) {
+            $data->approved_by = $this->karyawan;
+            $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
+        }
+    }
+
+    private function rejectIfWaitingApproval($ticket, string $actionLabel)
+    {
+        if (!$ticket) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Ticket Programming tidak ditemukan',
+            ], 404);
+        }
+
+        if ($this->isWaitingApproval($ticket)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Ticket belum disetujui atasan sehingga belum dapat di' . $actionLabel,
+            ], 422);
+        }
+
+        return null;
+    }
+
+    private function canApproveTicket($ticket): bool
+    {
+        if (!$ticket || $this->karyawan === $ticket->created_by) {
+            return false;
+        }
+
+        $bawahan = GetBawahan::where('id', $this->user_id)->get()->pluck('nama_lengkap')->toArray();
+
+        return in_array($ticket->created_by, $bawahan, true);
+    }
+
     private function countPendingSolveTicketsForUser(): int
     {
         return TicketProgramming::where('created_by', $this->karyawan)
@@ -67,7 +215,7 @@ class TicketProgrammingController extends Controller
         switch ($statusTab) {
             case 'waiting_approval':
                 return $query
-                    ->where('kategori', 'PERUBAHAN_DATA')
+                    ->whereIn('kategori', self::KATEGORI_APPROVAL)
                     ->whereNull('approved_by')
                     ->where('status', 'WAITING PROCESS');
             case 'waiting_process':
@@ -76,7 +224,7 @@ class TicketProgrammingController extends Controller
                         ->orWhere(function ($waiting) {
                             $waiting->where('status', 'WAITING PROCESS')
                                 ->where(function ($approvalScope) {
-                                    $approvalScope->where('kategori', '!=', 'PERUBAHAN_DATA')
+                                    $approvalScope->whereNotIn('kategori', self::KATEGORI_APPROVAL)
                                         ->orWhereNotNull('approved_by');
                                 });
                         });
@@ -179,10 +327,6 @@ class TicketProgrammingController extends Controller
                 $request->status_tab
             );
 
-            if ($this->isProgrammingTeamView($request)) {
-                return $this->makeTicketProgrammingDatatable($data);
-            }
-
             $getBawahan = GetBawahan::where('id', $this->user_id)->get()->pluck('nama_lengkap')->toArray();
 
             return $this->makeTicketProgrammingDatatable($data, true, $getBawahan);
@@ -207,6 +351,8 @@ class TicketProgrammingController extends Controller
                 return response()->json(['message' => 'Ticket tidak ditemukan'], 404);
             }
 
+            $ticket->can_approve = $this->canApproveTicket($ticket);
+
             return response()->json(['success' => true, 'data' => $ticket]);
         } catch (\Throwable $th) {
             return response()->json(['message' => $th->getMessage()], 500);
@@ -217,33 +363,31 @@ class TicketProgrammingController extends Controller
     {
         try {
             $masterKaryawan = MasterKaryawan::where('id', $this->user_id)->first();
-            $menu = AksesMenu::select('akses')->where('user_id', $masterKaryawan->user_id)->first();
+            $menu = $masterKaryawan
+                ? AksesMenu::select('akses')->where('user_id', $masterKaryawan->user_id)->first()
+                : null;
+            $menus = [];
             if ($menu && is_string($menu->akses)) {
                 $menus = json_decode($menu->akses, true);
             } else if ($menu && is_array($menu->akses)) {
                 $menus = $menu->akses;
-            } else {
-                return response()->json([
-                    'data' => [],
-                    'message' => 'Invalid format for akses data.',
-                ], 400);
             }
+
+            $allMenu = [];
             if (is_array($menus)) {
                 $allMenu = array_map(function ($item) {
-                    return ['name' => $item['name']];
+                    return ['name' => $item['name'] ?? ''];
                 }, $menus);
-
-                return response()->json([
-                    'success' => true,
-                    'data' => $allMenu,
-                    'message' => 'Available Menu data retrieved successfully',
-                ], 200);
-            } else {
-                return response()->json([
-                    'data' => [],
-                    'message' => 'Data tidak sesuai format array.',
-                ], 400);
             }
+
+            return response()->json([
+                'success' => true,
+                'data' => $allMenu,
+                'grade' => $this->grade,
+                'allowed_categories' => $this->allowedCategories(),
+                'can_submit_manager_categories' => $this->canSubmitManagerCategories(),
+                'message' => 'Available Menu data retrieved successfully',
+            ], 200);
         } catch (\Exception $e) {
             return response()->json([
                 'data' => [],
@@ -388,6 +532,11 @@ class TicketProgrammingController extends Controller
         DB::beginTransaction();
         try {
             $data = TicketProgramming::find($request->id);
+            $blocked = $this->rejectIfWaitingApproval($data, 'reject');
+            if ($blocked) {
+                DB::rollback();
+                return $blocked;
+            }
             $data->status = 'REJECT';
             $data->rejected_by = $this->karyawan;
             $data->rejected_time = Carbon::now();
@@ -459,6 +608,11 @@ class TicketProgrammingController extends Controller
         DB::beginTransaction();
         try {
             $data = TicketProgramming::find($request->id);
+            $blocked = $this->rejectIfWaitingApproval($data, 'pending');
+            if ($blocked) {
+                DB::rollback();
+                return $blocked;
+            }
             $data->status = 'PENDING';
             $data->pending_by = $this->karyawan;
             $data->pending_time = Carbon::now();
@@ -494,6 +648,11 @@ class TicketProgrammingController extends Controller
         DB::beginTransaction();
         try {
             $data = TicketProgramming::find($request->id);
+            $blocked = $this->rejectIfWaitingApproval($data, 'proses');
+            if ($blocked) {
+                DB::rollback();
+                return $blocked;
+            }
             $data->status = 'PROCESS';
             $data->process_by = $this->karyawan;
             $data->process_time = Carbon::now();
@@ -542,6 +701,12 @@ class TicketProgrammingController extends Controller
     {
         DB::beginTransaction();
         try {
+            $kategori = $this->validateKategoriAccess($request->kategori);
+            if (!is_string($kategori)) {
+                DB::rollback();
+                return $kategori;
+            }
+
             if (empty($request->id)) {
                 $pendingSolveCount = $this->countPendingSolveTicketsForUser();
                 if ($pendingSolveCount > self::PENDING_SOLVE_LIMIT) {
@@ -647,13 +812,10 @@ class TicketProgrammingController extends Controller
                 $message = 'Ticket Programming Telah Diperbarui';
             }
 
+            $previousKategori = $data->kategori;
             $data->status = 'WAITING PROCESS';
-            $data->kategori = $request->kategori;
-
-            if($this->grade == 'MANAGER' && $data->kategori == 'PERUBAHAN_DATA') {
-                $data->approved_by = $this->karyawan;
-                $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
-            }
+            $data->kategori = $kategori;
+            $this->applyApprovalState($data, !empty($request->id) && $previousKategori !== $kategori);
 
             $data->save();
 
@@ -673,18 +835,20 @@ class TicketProgrammingController extends Controller
                 ->pluck('id')
                 ->toArray();
 
+            $kategoriLabel = $this->kategoriLabel($data->kategori);
+            $needsAtasanApproval = $this->requiresApproval($data->kategori) && empty($data->approved_by);
+
             Notification::whereIn('id', $user_programmer)
                 ->title('Ticket Programming !')
-                ->message($message . ' Oleh ' . $this->karyawan . ' Tingkat Masalah ' . str_replace('_', ' ', $data->kategori))
+                ->message($message . ' Oleh ' . $this->karyawan . ' Tingkat Masalah ' . $kategoriLabel)
                 ->url('/request/ticket-programming')
                 ->send();
 
             $getAtasan = GetAtasan::where('nama_lengkap', $this->karyawan)->get()->pluck('id');
 
-            $isPerubahanData = $data->kategori == 'PERUBAHAN_DATA';
             Notification::whereIn('id', $getAtasan)
                 ->title('Ticket Programming !')
-                ->message($message . ' Oleh ' . $this->karyawan . ' Tingkat Masalah ' . str_replace('_', ' ', $data->category) . ($isPerubahanData ? ' Yang Harus Disetujui Oleh Atasan' : ''))
+                ->message($message . ' Oleh ' . $this->karyawan . ' Tingkat Masalah ' . $kategoriLabel . ($needsAtasanApproval ? ' Yang Harus Disetujui Oleh Atasan' : ''))
                 ->url('/request/ticket-programming')
                 ->send();
 
@@ -709,12 +873,44 @@ class TicketProgrammingController extends Controller
         DB::beginTransaction();
         try {
             $data = TicketProgramming::find($request->id);
+            if (!$data) {
+                DB::rollback();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket Programming tidak ditemukan',
+                ], 404);
+            }
+
+            if (!$this->requiresApproval($data->kategori) || $data->status !== 'WAITING PROCESS') {
+                DB::rollback();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket ini tidak memerlukan approval',
+                ], 422);
+            }
+
+            if (!empty($data->approved_by)) {
+                DB::rollback();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket sudah disetujui',
+                ], 422);
+            }
+
+            if (!$this->canApproveTicket($data)) {
+                DB::rollback();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Anda tidak berhak menyetujui ticket ini',
+                ], 403);
+            }
+
             $data->approved_by = $this->karyawan;
             $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
 
             $data->save();
 
-            $message = 'Ticket Programming telah diapprove oleh ' . $this->karyawan .' dan siap untuk diproses oleh tim IT';
+            $message = 'Ticket Programming ' . $this->kategoriLabel($data->kategori) . ' telah diapprove oleh ' . $this->karyawan .' dan siap untuk diproses oleh tim IT';
 
             $user_programmer = MasterKaryawan::where('id_department', 7)
                 ->whereNotIn('id', [10, 15, 93, 123])

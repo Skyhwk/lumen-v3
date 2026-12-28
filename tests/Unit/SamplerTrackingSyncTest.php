@@ -6,6 +6,7 @@ use App\Models\Jadwal;
 use App\Models\PersiapanSampelHeader;
 use App\Models\SamplerTrackingMember;
 use App\Models\SamplerTrackingSession;
+use App\Services\IoPeralatanTimService;
 use App\Services\SamplerTrackingService;
 use Illuminate\Config\Repository;
 use Illuminate\Container\Container;
@@ -88,6 +89,9 @@ class SamplerTrackingSyncTest extends TestCase
         });
         require_once __DIR__ . '/../../database/migrations/2026_06_29_100000_create_sampler_tracking_tables.php';
         (new \CreateSamplerTrackingTables())->up();
+        $schema->table('sampler_tracking_events', function (Blueprint $table) {
+            $table->string('vehicle_plate', 150)->nullable();
+        });
         $schema->table('sampler_tracking_sessions', function (Blueprint $table) {
             $table->longText('meta_history')->nullable();
         });
@@ -122,6 +126,78 @@ class SamplerTrackingSyncTest extends TestCase
             Container::setInstance($this->previousContainer);
         }
         parent::tearDown();
+    }
+
+    public function testDepartureVehiclesUseTeamThenBatchWithoutChangingScheduledTransport(): void
+    {
+        $db = $this->db->getConnection('mysql');
+        $db->getSchemaBuilder()->create('io_peralatan_tim', function (Blueprint $table) {
+            $table->increments('id');
+            $table->date('tanggal');
+            $table->string('petugas_key');
+            $table->text('batch_ids');
+            $table->string('kendaraan')->nullable();
+            $table->boolean('is_active')->default(true);
+        });
+        $date = '2026-09-17';
+        $first = $this->schedule(['driver' => 'Driver A']);
+        $this->schedule(['driver' => 'Driver A', 'sampler' => 'B', 'userid' => 11]);
+        $second = $this->schedule(['kendaraan' => 'B 2', 'sampler' => 'C', 'userid' => 12]);
+        $this->schedule(['kendaraan' => 'B 3', 'sampler' => 'D', 'userid' => 13]);
+        $this->schedule(['kendaraan' => null, 'sampler' => 'E', 'userid' => 14]);
+        foreach ([['B, A', [], 'IO 1'], ['C, F', [$first->id, $second->id], 'IO 2'], ['D', [], '  ']] as [$team, $ids, $plate]) {
+            $db->table('io_peralatan_tim')->insert([
+                'tanggal' => $date, 'petugas_key' => IoPeralatanTimService::normalizePetugasKey($team),
+                'batch_ids' => json_encode($ids), 'kendaraan' => $plate,
+            ]);
+        }
+        $this->prepare($date);
+        $sessions = $this->service->listByDate($date);
+        $this->assertCount(4, $sessions);
+        $byPlate = $sessions->keyBy('kendaraan');
+        $db->enableQueryLog();
+        $this->service->attachJourneyVehicles($sessions);
+        $this->assertLessThanOrEqual(3, count($db->getQueryLog()));
+        $db->disableQueryLog();
+        $this->assertSame('IO 1', $byPlate['B 1']->kendaraan);
+        $this->assertSame('IO 2', $byPlate['B 2']->kendaraan);
+        $this->assertSame('B 3', $byPlate['B 3']->kendaraan);
+        $this->assertNull($byPlate['']->kendaraan);
+        $saved = $byPlate['B 1']->fresh();
+        $this->assertSame('B 1', $saved->kendaraan);
+        $this->assertSame('Driver A', $saved->driver);
+
+        foreach (['departure', 'checkin'] as $event) {
+            $ongoing = $this->service->listByDate($date, 10);
+            $ongoing->first()->activeMembers->first()->setRelation('events', collect([(object) ['event_type' => $event]]));
+            $this->service->attachJourneyVehicles($ongoing);
+            $this->assertSame('IO 1', $ongoing->first()->kendaraan);
+        }
+
+        $db->table('sampler_tracking_events')->insert([
+            'sampler_tracking_session_id' => $saved->id,
+            'sampler_tracking_member_id' => $saved->activeMembers->firstWhere('sampler_id', 10)->id,
+            'event_type' => 'departure', 'event_at' => '2026-09-17 08:00:00', 'vehicle_plate' => 'B MANUAL',
+        ]);
+        $db->table('io_peralatan_tim')->update(['kendaraan' => 'IO BARU']);
+        $ongoing = $this->service->listByDate($date, 10);
+        $ongoing->each(fn ($session) => $session->setRelation('activeMembers', $session->activeMembers->where('sampler_id', 10)));
+        $this->service->attachJourneyVehicles($ongoing);
+        $this->assertSame('B MANUAL', $ongoing->first()->kendaraan);
+        $this->assertSame('B 1', $saved->fresh()->kendaraan);
+    }
+
+    public function testReturnUsesDepartureFromPreviousDayAtAnotherStop(): void
+    {
+        [$first, $member] = $this->troubleAssignment('first', '2026-09-16');
+        [$last, $person] = $this->troubleAssignment('last', '2026-09-17');
+        $this->recordTroubleJourneyEvent($first, $member, 'departure', '2026-09-16 08:00:00');
+        $this->db->getConnection('mysql')->table('sampler_tracking_events')->update(['vehicle_plate' => 'B 1234']);
+        $this->recordTroubleJourneyEvent($last, $person, 'checkin', '2026-09-17 08:00:00');
+        $this->recordTroubleJourneyEvent($last, $person, 'checkout', '2026-09-17 09:00:00');
+        $sessions = $this->service->listByDate('2026-09-17', 10);
+        $this->service->attachJourneyVehicles($sessions);
+        $this->assertSame('B 1234', $sessions->firstWhere('id', $last->id)->kendaraan);
     }
 
     /** @dataProvider checkoutDurationChanges */
@@ -1517,6 +1593,39 @@ class SamplerTrackingSyncTest extends TestCase
         $this->assertSame('ongoing', $long['tracking_status']);
     }
 
+
+    public function testExpiredTakeOutDepartureDoesNotStartOrBlockNewAssignment(): void
+    {
+        $date = '2026-12-21';
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse($date . ' 08:00:00', 'Asia/Jakarta'));
+        [$old, $person] = $this->troubleAssignment('old', '2026-12-09', 0);
+        $this->recordTroubleJourneyEvent($old, $person, 'departure', '2026-12-09 07:30:00');
+        $person->update(['is_active' => false]);
+        $old->update(['is_active' => false]);
+        $this->schedule(['tanggal' => $date, 'durasi' => 0]);
+        $this->prepare($date);
+        $today = $this->service->listByDate($date, 10)->first();
+        $member = $today->activeMembers->first();
+        $this->assertFalse($member->events->contains('event_type', 'departure'));
+        $this->service->storeEvent(['member_id' => $member->id, 'event_type' => 'departure', 'vehicle_plate' => 'B NEW']);
+        $this->assertSame('B NEW', $member->events()->where('event_type', 'departure')->value('vehicle_plate'));
+        $this->assertSame(1, $person->events()->count());
+    }
+
+    public function testOnlyTimelyCheckinsExtendDepartureToAnotherAssignment(): void
+    {
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-12-24 12:00:00', 'Asia/Jakarta'));
+        [$start, $a] = $this->troubleAssignment('start', '2026-12-20', 2);
+        [$stop, $b] = $this->troubleAssignment('stop', '2026-12-21', 3);
+        [$next, $c] = $this->troubleAssignment('next', '2026-12-23', 2);
+        $this->recordTroubleJourneyEvent($start, $a, 'departure', '2026-12-20 07:30:00');
+        $this->assertNotNull($this->service->departureForMember($b->fresh(), '2026-12-21'));
+        $this->assertNull($this->service->departureForMember($c->fresh(), '2026-12-23'));
+        $this->recordTroubleJourneyEvent($stop, $b, 'checkin', '2026-12-21 08:00:00');
+        $this->assertNotNull($this->service->departureForMember($c->fresh(), '2026-12-23'));
+        $b->events()->update(['event_at' => '2026-12-22 08:00:00']);
+        $this->assertNull($this->service->departureForMember($c->fresh(), '2026-12-23'));
+    }
 
     public function testJourneyDepartureReferenceRespectsSamplerReturnAndCheckinTime(): void
     {

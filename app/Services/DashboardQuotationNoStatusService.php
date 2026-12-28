@@ -50,7 +50,14 @@ class DashboardQuotationNoStatusService
                     ->when($salesIds !== null, fn ($query) => $query->whereIn('sales_id', $salesIds));
                 DashboardQuotationQuery::excludeAutoPromo($query);
 
-                return $query->get(['no_document', 'pelanggan_ID', 'flag_status', 'status_quotation', 'sales_id']);
+                return $query->get([
+                    'no_document',
+                    'pelanggan_ID',
+                    'flag_status',
+                    'status_quotation',
+                    'sales_id',
+                    'biaya_akhir',
+                ]);
             })
             ->filter(fn ($quote) => $this->resolveStatus($quote) === $status)
             ->unique('no_document')
@@ -60,6 +67,7 @@ class DashboardQuotationNoStatusService
                 'no_document' => $quote->no_document,
                 'nama_perusahaan' => optional($quote->pelanggan)->nama_pelanggan ?: '-',
                 'sales_penanggung_jawab' => optional($quote->sales)->nama_lengkap ?: '-',
+                'biaya_akhir' => $this->normalizeBiayaAkhir($quote->biaya_akhir ?? null),
             ])
             ->all();
     }
@@ -76,7 +84,7 @@ class DashboardQuotationNoStatusService
             });
         }
 
-        $columnFields = ['no_document', 'nama_perusahaan', 'sales_penanggung_jawab'];
+        $columnFields = ['no_document', 'nama_perusahaan', 'sales_penanggung_jawab', 'biaya_akhir'];
         $columns = $request->input('columns', []);
         if (is_array($columns)) {
             foreach ($columns as $index => $column) {
@@ -92,9 +100,16 @@ class DashboardQuotationNoStatusService
                     continue;
                 }
                 $needle = strtolower($columnSearch);
-                $rows = $rows->filter(
-                    fn (array $row) => str_contains(strtolower((string) ($row[$dataKey] ?? '')), $needle)
-                );
+                $rows = $rows->filter(function (array $row) use ($dataKey, $needle) {
+                    if ($dataKey === 'biaya_akhir') {
+                        if ($row['biaya_akhir'] === null) {
+                            return str_contains('—', $needle) || str_contains('-', $needle);
+                        }
+                        return str_contains((string) $row['biaya_akhir'], $needle)
+                            || str_contains(number_format((float) $row['biaya_akhir'], 0, ',', '.'), $needle);
+                    }
+                    return str_contains(strtolower((string) ($row[$dataKey] ?? '')), $needle);
+                });
             }
         }
 
@@ -110,9 +125,19 @@ class DashboardQuotationNoStatusService
             }
         }
 
-        $rows = $orderDir === 'desc'
-            ? $rows->sortByDesc($sortField, SORT_NATURAL | SORT_FLAG_CASE)
-            : $rows->sortBy($sortField, SORT_NATURAL | SORT_FLAG_CASE);
+        if ($sortField === 'biaya_akhir') {
+            $rows = $rows->sortBy(
+                function (array $row) {
+                    return $row['biaya_akhir'] === null ? -1 : (float) $row['biaya_akhir'];
+                },
+                SORT_REGULAR,
+                $orderDir === 'desc'
+            );
+        } else {
+            $rows = $orderDir === 'desc'
+                ? $rows->sortByDesc($sortField, SORT_NATURAL | SORT_FLAG_CASE)
+                : $rows->sortBy($sortField, SORT_NATURAL | SORT_FLAG_CASE);
+        }
 
         $start = max(0, (int) $request->input('start', 0));
         $length = (int) $request->input('length', 10);
@@ -149,6 +174,29 @@ class DashboardQuotationNoStatusService
             }
         }
 
+        if ($row['biaya_akhir'] !== null) {
+            $amount = (string) $row['biaya_akhir'];
+            $formatted = number_format((float) $row['biaya_akhir'], 0, ',', '.');
+            if (str_contains($amount, $needle) || str_contains($formatted, $needle)) {
+                return true;
+            }
+        }
+
         return false;
+    }
+
+    /**
+     * null/blank → null (FE tampil —); angka termasuk 0 tetap dikirim.
+     *
+     * @param  mixed  $value
+     * @return float|null
+     */
+    private function normalizeBiayaAkhir($value)
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        return (float) $value;
     }
 }

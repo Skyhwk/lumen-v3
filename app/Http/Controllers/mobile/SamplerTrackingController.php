@@ -69,6 +69,7 @@ class SamplerTrackingController extends \App\Http\Controllers\api\SamplerTrackin
             $session->setRelation('activeMembers', $ownMembers);
             $this->service->syncSessionActivityOpenFlags($session);
         });
+        $this->service->attachJourneyVehicles($data);
 
         // An explicitly reopened recovery assignment is authorized to record
         // events by assertAllowed(). Do not mark that same recovery read-only

@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use App\Models\Sector;
+use App\Services\CustomerIdProfanityGuard;
 use Carbon\Carbon;
 
 class MasterPelanggan extends Sector
@@ -168,5 +169,19 @@ class MasterPelanggan extends Sector
         }
 
         return false;
+    }
+
+    /**
+     * True jika id tidak boleh dipakai: sudah taken ATAU kena filter kata kasar / leetspeak.
+     *
+     * @param  int|null  $ignoreBackupMasterId
+     */
+    public static function idPelangganUnavailable(string $idPelanggan, ?int $ignoreBackupMasterId = null): bool
+    {
+        if (CustomerIdProfanityGuard::isUnsafe($idPelanggan)) {
+            return true;
+        }
+
+        return static::idPelangganTaken($idPelanggan, $ignoreBackupMasterId);
     }
 }

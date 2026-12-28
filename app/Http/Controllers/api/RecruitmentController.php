@@ -518,7 +518,7 @@ class RecruitmentController extends Controller{
             SendEmail::where('to', $candidate->email)
                 ->where('subject', 'Undangan Career Assessment - PT Inti Surya Laboratorium')
                 ->where('body', $this->assessmentInvitationEmail(['nama_lengkap' => $candidate->nama_lengkap, 'posisi_dilamar' => $position, 'assessment_url' => $url]))
-                ->where('karyawan', 'Recruitment System')->noReply('PT Inti Surya Laboratorium')->replyToAtsHrd()->send();
+                ->where('karyawan', 'Recruitment System')->noReply('PT Inti Surya Laboratorium')->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())->replyToAtsHrd()->send();
             DB::table('new_recruitment')->where('id', $candidate->id)->update(['assessment_invitation_sent_at' => $now, 'updated_at' => $now]);
         }
 
@@ -665,7 +665,7 @@ class RecruitmentController extends Controller{
                     'posisi_dilamar' => $this->positionLabel($recruitment),
                     'complete_profile_url' => $completeProfileUrl,
                 ]))
-                ->where('cc', [])
+                ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())
                 ->where('bcc', [])
                 ->where('karyawan', trim((string) $request->input('approved_by')) ?: 'Recruitment HRD')
                 ->noReply('PT Inti Surya Laboratorium')

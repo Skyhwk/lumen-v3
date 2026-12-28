@@ -1106,7 +1106,7 @@ class AtsFinalDecisionController extends Controller
                         ->where('body', $bodyEmail)
                         ->where('karyawan', $user)
                         ->noReply()
-                        ->replyToAtsHrd()
+                        ->where('cc', GenerateMessageAtsEmail::hrManagementCcEmails())->replyToAtsHrd()
                         ->send();
                 }
             } catch (\Exception $e) {}
@@ -2146,7 +2146,7 @@ class AtsFinalDecisionController extends Controller
                     ->where('body', $bodyEmail)
                     ->where('karyawan', $user)
                     ->noReply()
-                    ->replyToAtsHrd()
+                    ->where('cc', GenerateMessageAtsEmail::hrManagementCcEmails())->replyToAtsHrd()
                     ->send();
             }
 

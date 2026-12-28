@@ -11,7 +11,7 @@ use Carbon\Carbon;
 
 class TicketSkK3ConversationService
 {
-    const K3_DEPARTMENT_ID = 19;
+    const K3_DEPARTMENT_ID = 22; // TEKNIS (ex-K3)
     const IT_DEPARTMENT_ID = 7;
 
     public static function resolveSenderRole($departmentId)

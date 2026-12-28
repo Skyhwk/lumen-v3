@@ -7,100 +7,13 @@ use App\Models\WsValueAir;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Yajra\Datatables\Datatables;
+use App\Services\WorksheetAirIndex;
 
 class OthersController extends Controller
 {
-    // public function index(Request $request){
-    //     $data = Subkontrak::with('ws_value', 'order_detail')
-    //     ->where('is_approved', $request->approve)
-    //     ->where('is_active', true)
-    //     ->where('template_stp', $request->template_stp);
-    //     // ->orderBy('created_at', 'desc');
-    //     return Datatables::of($data)->make(true);
-    // }
-
-    // 20-03-2025
     public function index(Request $request)
     {
-        $data = Subkontrak::with('ws_value', 'order_detail')
-            ->leftJoin('order_detail', 'order_detail.no_sampel', '=', 'subkontrak.no_sampel')
-            ->where('subkontrak.is_approve', $request->approve)
-            ->where('subkontrak.is_active', true)
-            ->where('subkontrak.is_total', false)
-            ->select('subkontrak.*', 'order_detail.tanggal_terima')
-            ->orderByRaw("
-                    CASE
-                        WHEN order_detail.tanggal_terima IS NULL THEN 1
-                        ELSE 0
-                    END,
-                    order_detail.tanggal_terima DESC
-            ");
-        return Datatables::of($data)
-            ->addColumn('tanggal_terima', function ($item) {
-                return $item->order_detail->tanggal_terima ?? '-';
-            })
-
-            ->addColumn('kategori_3', function ($item) {
-                return $item->order_detail->kategori_3 ?? '-';
-            })
-
-            ->filterColumn('tanggal_terima', function ($query, $keyword) {
-                $query->whereHas('order_detail', function ($query) use ($keyword) {
-                    $query->where('tanggal_terima', 'like', "%{$keyword}%");
-                });
-            })
-
-            ->filterColumn('kategori_3', function ($query, $keyword) {
-                $query->whereHas('order_detail', function ($query) use ($keyword) {
-                    $query->where('kategori_3', 'like', "%{$keyword}%");
-                });
-            })
-
-            ->filterColumn('hasil', function ($query, $keyword) {
-                $query->whereHas('ws_value', function ($query) use ($keyword) {
-                    $query->where('hasil', 'like', "%{$keyword}%");
-                });
-            })
-
-            ->filterColumn('ws_value.hasil', function ($query, $keyword) {
-                $query->whereHas('ws_value', function ($query) use ($keyword) {
-                    $query->where('hasil', 'like', "%{$keyword}%");
-                });
-            })
-
-            ->filter(function ($query) use ($request) {
-
-                if ($request->has('columns')) {
-                    $columns = $request->get('columns');
-
-                    foreach ($columns as $column) {
-
-                        if (! empty($column['search']['value'])) {
-
-                            $columnName  = $column['name'] ?: $column['data'];
-                            $searchValue = $column['search']['value'];
-
-                            // HANYA BOLEH FILTER KOLOM colorimetri
-                            if (in_array($columnName, [
-                                'no_sampel',
-                                'parameter',
-                                'jenis_pengujian',
-                                'approved_by',
-                                'approved_at',
-                                'created_at',
-                                'created_by',
-                                'note',
-                                'notes_reject'
-                            ])) {
-                                $query->where("subkontrak.$columnName", 'like', "%{$searchValue}%");
-                            }
-
-                        }
-                    }
-                }
-            })
-            ->make(true);
+        return WorksheetAirIndex::make($request, new Subkontrak());
     }
 
     public function deleteData(Request $request)

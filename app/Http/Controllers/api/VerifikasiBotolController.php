@@ -8,23 +8,611 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Yajra\Datatables\Datatables;
 use App\Http\Controllers\Controller;
-use App\Models\{QcLapangan, OrderDetail, Ftc, ScanSampelTc, ScanBotol, PersiapanSampelDetail, DataLapanganAir};
+use App\Helpers\ParameterLabelConfigHelper;
+use App\Models\{
+    QcLapangan,
+    OrderDetail,
+    Ftc,
+    ScanSampelTc,
+    ScanBotol,
+    PersiapanSampelDetail,
+    DataLapanganAir,
+    LogLabelBotolTc,
+    KonfigurasiLabelParameter,
+    Parameter
+};
 use Exception;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Mpdf;
 
 class VerifikasiBotolController extends Controller
 {
     // V3 Verifikasi Sampel
     public function index(Request $request)
     {
-        $date = Carbon::parse($request->date);
+        $filterDate = Carbon::parse($request->input('date', Carbon::today()->format('Y-m-d')))
+            ->format('Y-m-d');
 
-        $data = ScanSampelTc::whereMonth('created_at', $date->month)
-            ->whereYear('created_at', $date->year)
-            ->orderBy('id', 'desc');
+        $this->ensureLabelLogTable();
+
+        // Day-scoped: hanya sampel yang waktu_sampling (MIN tanggal_sampling + jam_mulai) jatuh di tanggal filter.
+        // Hindari scan full order_detail + correlated MIN di setiap baris.
+        $samplingMeta = DB::table('order_detail as od')
+            ->leftJoin('jadwal as j', function ($join) use ($filterDate) {
+                $join->on('j.no_quotation', '=', 'od.no_quotation')
+                    ->where('j.is_active', true)
+                    ->whereRaw('DATE(j.tanggal) = ?', [$filterDate]);
+            })
+            ->where('od.is_active', true)
+            ->whereNotNull('od.tanggal_sampling')
+            ->whereRaw('DATE(od.tanggal_sampling) = ?', [$filterDate])
+            // pastikan tanggal ini = tanggal sampling paling awal (sumber waktu_sampling)
+            ->whereNotExists(function ($q) use ($filterDate) {
+                $q->select(DB::raw(1))
+                    ->from('order_detail as od2')
+                    ->whereColumn('od2.no_sampel', 'od.no_sampel')
+                    ->where('od2.is_active', true)
+                    ->whereNotNull('od2.tanggal_sampling')
+                    ->whereRaw('DATE(od2.tanggal_sampling) < ?', [$filterDate]);
+            })
+            ->groupBy('od.no_sampel')
+            ->select([
+                'od.no_sampel',
+                DB::raw('MIN(DATE(od.tanggal_sampling)) as tanggal_sampling'),
+                DB::raw('COALESCE(MAX(j.durasi), 0) as durasi'),
+                DB::raw('MIN(j.jam_mulai) as jam_mulai'),
+            ]);
+
+        // Aggregate label stats sekali (bukan N correlated subquery / JSON_CONTAINS)
+        $labelStats = DB::table('log_label_botol_tc')
+            ->select([
+                'no_sampel',
+                DB::raw("SUM(CASE WHEN aksi = 'generate' THEN 1 ELSE 0 END) as count_generate"),
+                DB::raw("SUM(CASE WHEN aksi = 'print' THEN 1 ELSE 0 END) as count_print"),
+                DB::raw("SUM(CASE WHEN aksi = 'download' THEN 1 ELSE 0 END) as count_download"),
+                DB::raw("MAX(CASE WHEN aksi = 'generate' AND filename IS NOT NULL AND filename != '' THEN 1 ELSE 0 END) as has_label_generated"),
+                DB::raw("MAX(CASE WHEN aksi IN ('generate', 'print') THEN 1 ELSE 0 END) as label_tercetak"),
+            ])
+            ->groupBy('no_sampel');
+
+        $waktuSamplingSql = "CONCAT(sm.tanggal_sampling, ' ', TIME_FORMAT(COALESCE(sm.jam_mulai, '00:00:00'), '%H:%i:%s'))";
+        $durasiMenitSql = "TIMESTAMPDIFF(MINUTE, {$waktuSamplingSql}, scan_sampel_tc.created_at)";
+        $labelTercetakSql = 'COALESCE(ls.label_tercetak, 0)';
+        $labelGeneratedSql = 'COALESCE(ls.has_label_generated, 0)';
+        $countGenerateSql = 'COALESCE(ls.count_generate, 0)';
+        $countPrintSql = 'COALESCE(ls.count_print, 0)';
+        $countDownloadSql = 'COALESCE(ls.count_download, 0)';
+
+        $data = ScanSampelTc::query()
+            ->select([
+                'scan_sampel_tc.id',
+                'scan_sampel_tc.no_sampel',
+                'scan_sampel_tc.kategori',
+                'scan_sampel_tc.status',
+                'scan_sampel_tc.keterangan',
+                'scan_sampel_tc.filename',
+                'scan_sampel_tc.data_detail',
+                'scan_sampel_tc.created_by',
+                'scan_sampel_tc.created_at',
+                'sm.tanggal_sampling',
+                'sm.durasi',
+                'sm.jam_mulai',
+                DB::raw("{$waktuSamplingSql} as waktu_sampling"),
+                DB::raw("{$durasiMenitSql} as durasi_perjalanan"),
+                DB::raw("{$labelTercetakSql} as label_tercetak"),
+                DB::raw("{$labelGeneratedSql} as has_label_generated"),
+                DB::raw("{$countGenerateSql} as count_generate"),
+                DB::raw("{$countPrintSql} as count_print"),
+                DB::raw("{$countDownloadSql} as count_download"),
+            ])
+            ->joinSub($samplingMeta, 'sm', function ($join) {
+                $join->on('sm.no_sampel', '=', 'scan_sampel_tc.no_sampel');
+            })
+            ->leftJoinSub($labelStats, 'ls', function ($join) {
+                $join->on('ls.no_sampel', '=', 'scan_sampel_tc.no_sampel');
+            })->orderBy('scan_sampel_tc.created_at', 'desc');
 
         return Datatables::of($data)
+            ->orderColumn('id', 'scan_sampel_tc.id $1')
+            ->orderColumn('no_sampel', 'scan_sampel_tc.no_sampel $1')
+            ->orderColumn('status', 'scan_sampel_tc.status $1')
+            ->orderColumn('created_by', 'scan_sampel_tc.created_by $1')
+            ->orderColumn('created_at', 'scan_sampel_tc.created_at $1')
+            ->orderColumn('waktu_sampling', "{$waktuSamplingSql} \$1")
+            ->orderColumn('durasi_perjalanan', "{$durasiMenitSql} \$1")
+            ->orderColumn('label_tercetak', "{$labelTercetakSql} \$1")
+            ->orderColumn('count_generate', "{$countGenerateSql} \$1")
+            ->editColumn('waktu_sampling', function ($row) {
+                if (empty($row->waktu_sampling)) {
+                    return null;
+                }
+                return Carbon::parse($row->waktu_sampling)->format('Y-m-d H:i:s');
+            })
+            ->editColumn('durasi_perjalanan', function ($row) {
+                if ($row->durasi_perjalanan === null) {
+                    return null;
+                }
+                return (int) $row->durasi_perjalanan;
+            })
+            ->editColumn('label_tercetak', function ($row) {
+                return (int) ($row->label_tercetak ?? 0) === 1 ? 1 : 0;
+            })
+            ->editColumn('has_label_generated', function ($row) {
+                return (int) ($row->has_label_generated ?? 0) === 1 ? 1 : 0;
+            })
+            ->editColumn('count_generate', function ($row) {
+                return (int) ($row->count_generate ?? 0);
+            })
+            ->editColumn('count_print', function ($row) {
+                return (int) ($row->count_print ?? 0);
+            })
+            ->editColumn('count_download', function ($row) {
+                return (int) ($row->count_download ?? 0);
+            })
+            ->filterColumn('no_sampel', function ($query, $keyword) {
+                $query->where('scan_sampel_tc.no_sampel', 'like', '%' . $keyword . '%');
+            })
+            ->filterColumn('status', function ($query, $keyword) {
+                $query->where('scan_sampel_tc.status', 'like', '%' . $keyword . '%');
+            })
+            ->filterColumn('created_by', function ($query, $keyword) {
+                $query->where('scan_sampel_tc.created_by', 'like', '%' . $keyword . '%');
+            })
+            ->filterColumn('created_at', function ($query, $keyword) {
+                $query->where('scan_sampel_tc.created_at', 'like', '%' . $keyword . '%');
+            })
+            ->filterColumn('waktu_sampling', function ($query, $keyword) use ($waktuSamplingSql) {
+                $query->whereRaw("{$waktuSamplingSql} LIKE ?", ['%' . $keyword . '%']);
+            })
+            ->filterColumn('durasi_perjalanan', function ($query, $keyword) use ($durasiMenitSql) {
+                $keyword = trim((string) $keyword);
+                if ($keyword === '') {
+                    return;
+                }
+                if (is_numeric($keyword)) {
+                    $query->whereRaw("{$durasiMenitSql} = ?", [(int) $keyword]);
+                }
+            })
+            ->filterColumn('label_tercetak', function ($query, $keyword) use ($labelTercetakSql) {
+                $keyword = strtolower(trim((string) $keyword));
+                if ($keyword === '') {
+                    return;
+                }
+                if (in_array($keyword, ['1', 'ya', 'yes', 'sudah', 'printed', 'tercetak'], true)) {
+                    $query->whereRaw("{$labelTercetakSql} = 1");
+                } elseif (in_array($keyword, ['0', 'tidak', 'no', 'belum'], true)) {
+                    $query->whereRaw("{$labelTercetakSql} = 0");
+                }
+            })
             ->make(true);
+    }
+
+    public function generateLabel(Request $request)
+    {
+        try {
+            $noSampel = trim((string) $request->input('no_sampel', ''));
+            if ($noSampel === '') {
+                return response()->json(['message' => 'No. Sampel wajib diisi', 'code' => 422], 422);
+            }
+
+            $orderDetail = OrderDetail::where('no_sampel', $noSampel)
+                ->where('is_active', true)
+                ->orderBy('tanggal_sampling')
+                ->first();
+
+            if (!$orderDetail) {
+                return response()->json(['message' => 'Order detail tidak ditemukan', 'code' => 404], 404);
+            }
+
+            $labels = $this->buildBottleLabels($orderDetail);
+            if (empty($labels)) {
+                return response()->json(['message' => 'Data botol/persiapan tidak tersedia untuk label', 'code' => 404], 404);
+            }
+
+            // Satu label = satu halaman 58mm (tinggi dinamis agar tidak kepotong/terpisah)
+            $firstHeight = $this->estimateLabelHeightMm($labels[0]);
+            $mpdf = new Mpdf([
+                'mode' => 'utf-8',
+                'format' => [58, $firstHeight],
+                'margin_left' => 1,
+                'margin_right' => 1,
+                'margin_top' => 1,
+                'margin_bottom' => 1,
+                'margin_header' => 0,
+                'margin_footer' => 0,
+            ]);
+            // Cegah auto page-break di tengah 1 label
+            $mpdf->SetAutoPageBreak(false);
+
+            foreach ($labels as $i => $label) {
+                if ($i > 0) {
+                    $mpdf->AddPageByArray([
+                        'orientation' => 'P',
+                        'sheet-size' => [58, $this->estimateLabelHeightMm($label)],
+                        'margin-left' => 1,
+                        'margin-right' => 1,
+                        'margin-top' => 1,
+                        'margin-bottom' => 1,
+                    ]);
+                }
+
+                $mpdf->WriteHTML(view('pdf.label_botol_tc', [
+                    'label' => $label,
+                ])->render());
+            }
+
+            $safeName = str_replace(['/', '\\'], '_', $noSampel);
+            $filename = 'LABEL_BOTOL_' . $safeName . '_' . Carbon::now()->format('YmdHis') . '.pdf';
+            $dir = public_path('label_botol_tc');
+            if (!file_exists($dir)) {
+                mkdir($dir, 0755, true);
+            }
+            $mpdf->Output($dir . '/' . $filename, \Mpdf\Output\Destination::FILE);
+
+            $this->writeLabelLog($noSampel, 'generate', $filename, [
+                'jumlah_label' => count($labels),
+                'kategori' => $orderDetail->kategori_2,
+            ]);
+
+            return response()->json([
+                'message' => 'Label botol berhasil digenerate',
+                'data' => $filename,
+                'path' => 'label_botol_tc/' . $filename,
+                'code' => 200,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'message' => $th->getMessage(),
+                'line' => $th->getLine(),
+                'file' => $th->getFile(),
+                'code' => 500,
+            ], 500);
+        }
+    }
+
+    public function logLabelAction(Request $request)
+    {
+        try {
+            $noSampel = trim((string) $request->input('no_sampel', ''));
+            $aksi = strtolower(trim((string) $request->input('aksi', '')));
+            $filename = $request->input('filename');
+
+            if ($noSampel === '' || !in_array($aksi, ['generate', 'download', 'print'], true)) {
+                return response()->json(['message' => 'Payload log tidak valid', 'code' => 422], 422);
+            }
+
+            $this->writeLabelLog($noSampel, $aksi, $filename, [
+                'source' => $request->input('source', 'web'),
+            ]);
+
+            return response()->json(['message' => 'Log tersimpan', 'code' => 200], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'message' => $th->getMessage(),
+                'code' => 500,
+            ], 500);
+        }
+    }
+
+    public function latestLabel(Request $request)
+    {
+        try {
+            $noSampel = trim((string) $request->input('no_sampel', ''));
+            if ($noSampel === '') {
+                return response()->json(['message' => 'No. Sampel wajib diisi', 'code' => 422], 422);
+            }
+
+            $this->ensureLabelLogTable();
+            $log = LogLabelBotolTc::where('no_sampel', $noSampel)
+                ->where('aksi', 'generate')
+                ->whereNotNull('filename')
+                ->orderBy('id', 'desc')
+                ->first();
+
+            if (!$log || empty($log->filename)) {
+                return response()->json(['message' => 'Label belum digenerate', 'data' => null, 'code' => 404], 404);
+            }
+
+            $path = public_path('label_botol_tc/' . $log->filename);
+            if (!file_exists($path)) {
+                return response()->json(['message' => 'File label tidak ditemukan', 'data' => null, 'code' => 404], 404);
+            }
+
+            return response()->json([
+                'message' => 'OK',
+                'data' => $log->filename,
+                'path' => 'label_botol_tc/' . $log->filename,
+                'code' => 200,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json(['message' => $th->getMessage(), 'code' => 500], 500);
+        }
+    }
+
+    public function labelHistory(Request $request)
+    {
+        try {
+            $noSampel = trim((string) $request->input('no_sampel', ''));
+            if ($noSampel === '') {
+                return response()->json(['message' => 'No. Sampel wajib diisi', 'code' => 422], 422);
+            }
+
+            $this->ensureLabelLogTable();
+            $logs = LogLabelBotolTc::where('no_sampel', $noSampel)
+                ->orderBy('id', 'desc')
+                ->limit(200)
+                ->get(['id', 'no_sampel', 'aksi', 'filename', 'meta', 'created_by', 'created_at']);
+
+            $summary = [
+                'generate' => (int) LogLabelBotolTc::where('no_sampel', $noSampel)->where('aksi', 'generate')->count(),
+                'print' => (int) LogLabelBotolTc::where('no_sampel', $noSampel)->where('aksi', 'print')->count(),
+                'download' => (int) LogLabelBotolTc::where('no_sampel', $noSampel)->where('aksi', 'download')->count(),
+            ];
+
+            return response()->json([
+                'message' => 'OK',
+                'data' => [
+                    'summary' => $summary,
+                    'logs' => $logs,
+                ],
+                'code' => 200,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json(['message' => $th->getMessage(), 'code' => 500], 500);
+        }
+    }
+
+    private function buildBottleLabels(OrderDetail $orderDetail): array
+    {
+        $persiapan = json_decode($orderDetail->persiapan ?? '[]', true);
+        if (!is_array($persiapan) || empty($persiapan)) {
+            return [];
+        }
+
+        $tanggal = $orderDetail->tanggal_sampling
+            ? Carbon::parse($orderDetail->tanggal_sampling)
+            : Carbon::now();
+        $dateLabel = $tanggal->format('d/m');
+        $abbr = $this->makeKategoriAbbr($orderDetail->kategori_3);
+        $topRight = trim(($abbr !== '' ? $abbr . ' ' : '') . $dateLabel);
+
+        $paramsByRegen = $this->mapParametersByRegen($orderDetail);
+        $labels = [];
+
+        foreach ($persiapan as $botol) {
+            $type = $botol['type_botol'] ?? ($botol['parameter'] ?? null);
+            if (!$type) {
+                continue;
+            }
+
+            $typeKey = strtoupper(trim((string) $type));
+            $paramNames = $paramsByRegen[$typeKey] ?? $paramsByRegen[$type] ?? [];
+            // Non-air: parameter di persiapan biasanya sudah nama_lab
+            if (empty($paramNames) && !empty($botol['parameter'])) {
+                $paramNames = [trim((string) $botol['parameter'])];
+            }
+
+            $copies = max(1, (int) ($botol['disiapkan'] ?? 1));
+            $paramRows = $this->chunkParamsForLabel(array_values($paramNames));
+
+            for ($i = 0; $i < $copies; $i++) {
+                $labels[] = [
+                    'top_right' => $topRight,
+                    'preservative' => (string) $type,
+                    'param_rows' => $paramRows ?: [['']],
+                    'bottom_code' => $orderDetail->no_sampel,
+                ];
+            }
+        }
+
+        return $labels;
+    }
+
+    private function estimateLabelHeightMm(array $label): float
+    {
+        $rows = max(1, count($label['param_rows'] ?? []));
+        // Chrome tetap (header/garis/no sampel/padding) + tinggi tiap baris checklist.
+        // Oversize sengaja agar no.sampel tidak "tenggelam" saat data banyak.
+        return round(max(36, min(72, 18 + ($rows * 5.0))), 1);
+    }
+
+    /**
+     * Packing checklist final:
+     * - nama pendek/sedang (max ≤ 12, incl. Fe Terlarut) => 4 kolom biar muat 1 lembar 58mm
+     * - nama lebih panjang => 3 kolom
+     * - nama sangat panjang (≥ 16) di baris => 2 kolom
+     * Setiap baris di-pad ke jumlah kolom agar grid selalu rata.
+     */
+    private function chunkParamsForLabel(array $params): array
+    {
+        $clean = [];
+        $maxLen = 0;
+        foreach ($params as $param) {
+            $param = trim((string) $param);
+            if ($param === '') {
+                continue;
+            }
+            $clean[] = $param;
+            $maxLen = max($maxLen, mb_strlen($param));
+        }
+
+        if (empty($clean)) {
+            return [['']];
+        }
+
+        $defaultCols = $maxLen <= 12 ? 4 : 3;
+        $longThreshold = 16;
+        $longCols = 2;
+
+        $rows = [];
+        $current = [];
+        $currentCols = $defaultCols;
+
+        foreach ($clean as $param) {
+            $itemCols = mb_strlen($param) >= $longThreshold ? $longCols : $defaultCols;
+
+            if (empty($current)) {
+                $current[] = $param;
+                $currentCols = $itemCols;
+                continue;
+            }
+
+            $nextCols = min($currentCols, $itemCols);
+            if (count($current) >= $nextCols) {
+                $rows[] = $this->padParamRow($current, $currentCols);
+                $current = [$param];
+                $currentCols = $itemCols;
+            } else {
+                $current[] = $param;
+                $currentCols = $nextCols;
+            }
+        }
+
+        if (!empty($current)) {
+            $rows[] = $this->padParamRow($current, $currentCols);
+        }
+
+        return $rows;
+    }
+
+    private function padParamRow(array $row, int $cols): array
+    {
+        $cols = max($cols, count($row), 1);
+        while (count($row) < $cols) {
+            $row[] = '';
+        }
+        return $row;
+    }
+
+    private function mapParametersByRegen(OrderDetail $orderDetail): array
+    {
+        $rawParams = json_decode($orderDetail->parameter ?? '[]', true);
+        if (!is_array($rawParams) || empty($rawParams)) {
+            return [];
+        }
+
+        $ids = [];
+        $names = [];
+        foreach ($rawParams as $item) {
+            if (!is_string($item)) {
+                continue;
+            }
+            if (strpos($item, ';') !== false) {
+                [$id, $name] = explode(';', $item, 2);
+                $ids[] = (int) $id;
+                $names[] = $name;
+            } else {
+                $names[] = $item;
+            }
+        }
+
+        // Label botol menampilkan nama_lab (bukan nama_regulasi)
+        $namaLabById = empty($ids)
+            ? collect()
+            : Parameter::whereIn('id', $ids)->where('is_active', true)->pluck('nama_lab', 'id');
+
+        $configs = KonfigurasiLabelParameter::where('is_active', true)
+            ->where(function ($q) use ($ids, $names) {
+                if (!empty($ids)) {
+                    $q->whereIn('id_parameter', $ids);
+                }
+                if (!empty($names)) {
+                    $q->orWhereIn('nama_parameter', $names);
+                }
+            })
+            ->get();
+
+        $byRegen = [];
+        foreach ($configs as $cfg) {
+            $regen = strtoupper(trim((string) ($cfg->regen ?: 'ORI')));
+            if ($regen === '' || $regen === '-') {
+                $regen = 'ORI';
+            }
+
+            $idParam = (int) $cfg->id_parameter;
+            $display = trim((string) ($namaLabById[$idParam] ?? ''));
+
+            // Jika id belum ketemu di order, cari nama_lab langsung dari master parameter
+            if ($display === '' && $idParam > 0) {
+                $display = trim((string) (Parameter::where('id', $idParam)->where('is_active', true)->value('nama_lab') ?? ''));
+            }
+
+            // Jangan pakai nama_regulasi / nama panjang konfigurasi sebagai fallback utama
+            if ($display === '') {
+                continue;
+            }
+
+            $byRegen[$regen][] = $display;
+        }
+
+        // Fallback: jika konfigurasi kosong, taruh semua nama_lab di ORI
+        if (empty($byRegen) && ParameterLabelConfigHelper::isKategoriAir($orderDetail->kategori_2)) {
+            foreach ($ids as $id) {
+                $lab = trim((string) ($namaLabById[$id] ?? ''));
+                if ($lab !== '') {
+                    $byRegen['ORI'][] = $lab;
+                }
+            }
+        }
+
+        foreach ($byRegen as $key => $list) {
+            $byRegen[$key] = array_values(array_unique(array_filter($list)));
+        }
+
+        return $byRegen;
+    }
+
+    private function makeKategoriAbbr(?string $kategori3): string
+    {
+        if (!$kategori3) {
+            return 'ISL';
+        }
+        $parts = explode('-', $kategori3, 2);
+        $name = trim($parts[1] ?? $kategori3);
+        $words = preg_split('/\s+/', $name) ?: [];
+        $abbr = '';
+        foreach ($words as $word) {
+            $letter = mb_substr(preg_replace('/[^A-Za-z]/', '', $word), 0, 1);
+            if ($letter !== '') {
+                $abbr .= strtoupper($letter);
+            }
+            if (mb_strlen($abbr) >= 3) {
+                break;
+            }
+        }
+        return $abbr !== '' ? $abbr : 'ISL';
+    }
+
+    private function writeLabelLog(string $noSampel, string $aksi, $filename = null, array $meta = []): void
+    {
+        $this->ensureLabelLogTable();
+        LogLabelBotolTc::create([
+            'no_sampel' => $noSampel,
+            'aksi' => $aksi,
+            'filename' => $filename,
+            'meta' => !empty($meta) ? json_encode($meta) : null,
+            'created_by' => $this->karyawan,
+            'created_at' => Carbon::now(),
+        ]);
+    }
+
+    private function ensureLabelLogTable(): void
+    {
+        if (Schema::hasTable('log_label_botol_tc')) {
+            return;
+        }
+
+        Schema::create('log_label_botol_tc', function ($table) {
+            $table->bigIncrements('id');
+            $table->string('no_sampel', 100);
+            $table->string('aksi', 20);
+            $table->string('filename', 255)->nullable();
+            $table->json('meta')->nullable();
+            $table->string('created_by', 100)->nullable();
+            $table->timestamp('created_at')->nullable();
+            $table->index(['no_sampel', 'aksi'], 'idx_log_label_botol_tc_sampel_aksi');
+        });
     }
 
     // Mobile Scan Sampel TC

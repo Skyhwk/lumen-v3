@@ -254,18 +254,16 @@ class PenyesuaianGajiHrdController extends Controller
         $adjustmentTunjangan = 0.0;
 
         if ($requiresSalary) {
-            $adjustmentGaji = $this->parseAmount(
-                $request->adjustment_gaji_pokok ?? $record->adjustment_gaji_pokok
+            $adjustmentGaji = $this->resolveIncomingAmount(
+                $request,
+                'adjustment_gaji_pokok',
+                $record->adjustment_gaji_pokok
             );
-            $adjustmentTunjangan = $this->parseAmount(
-                $request->adjustment_tunjangan ?? $record->adjustment_tunjangan
+            $adjustmentTunjangan = $this->resolveIncomingAmount(
+                $request,
+                'adjustment_tunjangan',
+                $record->adjustment_tunjangan
             );
-            if ($adjustmentGaji <= 0 && $adjustmentTunjangan <= 0) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Minimal salah satu penyesuaian gaji pokok atau tunjangan harus diisi',
-                ], 400);
-            }
         }
 
         $nextStatus = $workflowResolver->resolvePostFinalEvaluationStatus($record);
@@ -291,8 +289,9 @@ class PenyesuaianGajiHrdController extends Controller
                 $currentGaji = (float) $record->current_gaji_pokok;
                 $currentTunjangan = (float) $record->current_tunjangan_kerja;
 
-                $record->adjustment_gaji_pokok = $adjustmentGaji > 0 ? $adjustmentGaji : null;
-                $record->adjustment_tunjangan = $adjustmentTunjangan > 0 ? $adjustmentTunjangan : null;
+                // Simpan 0 eksplisit (bukan null) agar riwayat tahap membedakan "tanpa kenaikan"
+                $record->adjustment_gaji_pokok = $adjustmentGaji;
+                $record->adjustment_tunjangan = $adjustmentTunjangan;
                 $record->requested_gaji_pokok = $currentGaji + max(0, $adjustmentGaji);
                 $record->requested_tunjangan_kerja = $currentTunjangan + max(0, $adjustmentTunjangan);
                 $record->hrd_final_adjustment_gaji_pokok = $adjustmentGaji;
@@ -432,12 +431,16 @@ class PenyesuaianGajiHrdController extends Controller
             return response()->json(['success' => false, 'message' => 'Keterangan banding wajib diisi'], 422);
         }
 
-        $adjustmentGaji = $request->has('adjustment_gaji_pokok')
-            ? $this->parseAmount($request->adjustment_gaji_pokok)
-            : $this->parseAmount($record->hrd_final_adjustment_gaji_pokok ?? $record->adjustment_gaji_pokok);
-        $adjustmentTunjangan = $request->has('adjustment_tunjangan')
-            ? $this->parseAmount($request->adjustment_tunjangan)
-            : $this->parseAmount($record->hrd_final_adjustment_tunjangan ?? $record->adjustment_tunjangan);
+        $adjustmentGaji = $this->resolveIncomingAmount(
+            $request,
+            'adjustment_gaji_pokok',
+            $record->hrd_final_adjustment_gaji_pokok ?? $record->adjustment_gaji_pokok
+        );
+        $adjustmentTunjangan = $this->resolveIncomingAmount(
+            $request,
+            'adjustment_tunjangan',
+            $record->hrd_final_adjustment_tunjangan ?? $record->adjustment_tunjangan
+        );
 
         DB::connection('mysql')->beginTransaction();
         try {
@@ -454,8 +457,9 @@ class PenyesuaianGajiHrdController extends Controller
                 'requested_tunjangan_kerja' => (float) $record->requested_tunjangan_kerja,
             ];
 
-            $record->adjustment_gaji_pokok = $adjustmentGaji > 0 ? $adjustmentGaji : null;
-            $record->adjustment_tunjangan = $adjustmentTunjangan > 0 ? $adjustmentTunjangan : null;
+            // Simpan 0 eksplisit (bukan null) agar riwayat tahap membedakan "tanpa kenaikan"
+            $record->adjustment_gaji_pokok = $adjustmentGaji;
+            $record->adjustment_tunjangan = $adjustmentTunjangan;
             $record->requested_gaji_pokok = $currentGaji + max(0, $adjustmentGaji);
             $record->requested_tunjangan_kerja = $currentTunjangan + max(0, $adjustmentTunjangan);
             $record->hrd_appeal_notes = $appealNotes;
@@ -553,7 +557,7 @@ class PenyesuaianGajiHrdController extends Controller
                     ->addColumn('status_label', function ($row) {
                         return SalaryAdjustmentWorkflowService::statusLabel($row->status);
                     })
-                    ->addColumn('can_schedule', fn () => true)
+                    ->addColumn('can_schedule', fn() => true)
             )
         )->make(true);
     }
@@ -576,52 +580,53 @@ class PenyesuaianGajiHrdController extends Controller
 
         return response()->json([
             'success' => true,
-            'data' => array_merge([
-                'id' => $record->id,
-                'no_document' => $record->no_document,
-                'request_type' => $record->request_type ?: EmployeeAdjustmentTypeRegistry::TYPE_PENYESUAIAN_GAJI,
-                'request_type_label' => EmployeeAdjustmentTypeRegistry::label($record->request_type),
-                'workflow_profile' => $record->workflow_profile,
-                'nama_lengkap' => $employee->nama_lengkap ?? '-',
-                'manager_nama' => $manager->nama_lengkap ?? $record->created_by,
-                'jabatan' => $resolvedJabatan,
-                'employee' => array_merge([
+            'data' => array_merge(
+                [
+                    'id' => $record->id,
+                    'no_document' => $record->no_document,
+                    'request_type' => $record->request_type ?: EmployeeAdjustmentTypeRegistry::TYPE_PENYESUAIAN_GAJI,
+                    'request_type_label' => EmployeeAdjustmentTypeRegistry::label($record->request_type),
+                    'workflow_profile' => $record->workflow_profile,
                     'nama_lengkap' => $employee->nama_lengkap ?? '-',
-                    'nik' => $employee->nik_karyawan ?? null,
+                    'manager_nama' => $manager->nama_lengkap ?? $record->created_by,
                     'jabatan' => $resolvedJabatan,
-                    'divisi' => optional($employee->divisi)->nama_divisi ?? null,
-                    'image' => $employee->image ?? null,
-                ], KaryawanProfileService::formatBirthPersonalFields($employee), app(ApprovalAppInboxService::class)->employeePhotoFields($employee)),
-                'current_gaji_pokok' => (float) $record->current_gaji_pokok,
-                'current_tunjangan_kerja' => (float) $record->current_tunjangan_kerja,
-                'adjustment_gaji_pokok' => (float) ($record->adjustment_gaji_pokok ?? 0),
-                'adjustment_tunjangan' => (float) ($record->adjustment_tunjangan ?? 0),
-                'requested_gaji_pokok' => (float) $record->requested_gaji_pokok,
-                'requested_tunjangan_kerja' => (float) $record->requested_tunjangan_kerja,
-                'bulan_efektif' => $record->bulan_efektif,
-                'tanggal_efektif' => $record->tanggal_efektif,
-                'tanggal_mulai' => $record->tanggal_mulai,
-                'tanggal_selesai' => $record->tanggal_selesai,
-                'tanggal_berakhir_kerja' => $record->tanggal_berakhir_kerja,
-                'new_jabatan_id' => $record->new_jabatan_id,
-                'new_jabatan_nama' => optional($record->newJabatan)->nama_jabatan,
-                'has_salary_adjustment' => (bool) $record->has_salary_adjustment,
-                'receiver_manager_id' => $record->receiver_manager_id,
-                'receiver_manager_nama' => optional($record->receiverManager)->nama_lengkap,
-                'scheduled_apply_at' => $record->scheduled_apply_at,
-                'catatan_tambahan' => $record->catatan_tambahan,
-                'status' => $record->status,
-                'status_label' => SalaryAdjustmentWorkflowService::statusLabel($record->status),
-                'workflow_meta' => (new EmployeeAdjustmentWorkflowResolver())->buildWorkflowMeta($record),
-                'kpi' => $record->kpi,
-                'assessment' => $record->assessment,
-                'assessment_report' => $assessmentReport,
-                'attendance' => (new SalaryAdjustmentEvaluationService())
-                    ->getAttendanceSummary((int) $record->employee_id),
-                'employee_career' => (new EmployeeCareerContextService())->buildForApprovalApp($employee),
-                'counseling' => $record->counseling,
-                'logs' => SalaryAdjustmentWorkflowService::formatLogs($record->statusLogs),
-            ],
+                    'employee' => array_merge([
+                        'nama_lengkap' => $employee->nama_lengkap ?? '-',
+                        'nik' => $employee->nik_karyawan ?? null,
+                        'jabatan' => $resolvedJabatan,
+                        'divisi' => optional($employee->divisi)->nama_divisi ?? null,
+                        'image' => $employee->image ?? null,
+                    ], KaryawanProfileService::formatBirthPersonalFields($employee), app(ApprovalAppInboxService::class)->employeePhotoFields($employee)),
+                    'current_gaji_pokok' => (float) $record->current_gaji_pokok,
+                    'current_tunjangan_kerja' => (float) $record->current_tunjangan_kerja,
+                    'adjustment_gaji_pokok' => (float) ($record->adjustment_gaji_pokok ?? 0),
+                    'adjustment_tunjangan' => (float) ($record->adjustment_tunjangan ?? 0),
+                    'requested_gaji_pokok' => (float) $record->requested_gaji_pokok,
+                    'requested_tunjangan_kerja' => (float) $record->requested_tunjangan_kerja,
+                    'bulan_efektif' => $record->bulan_efektif,
+                    'tanggal_efektif' => $record->tanggal_efektif,
+                    'tanggal_mulai' => $record->tanggal_mulai,
+                    'tanggal_selesai' => $record->tanggal_selesai,
+                    'tanggal_berakhir_kerja' => $record->tanggal_berakhir_kerja,
+                    'new_jabatan_id' => $record->new_jabatan_id,
+                    'new_jabatan_nama' => optional($record->newJabatan)->nama_jabatan,
+                    'has_salary_adjustment' => (bool) $record->has_salary_adjustment,
+                    'receiver_manager_id' => $record->receiver_manager_id,
+                    'receiver_manager_nama' => optional($record->receiverManager)->nama_lengkap,
+                    'scheduled_apply_at' => $record->scheduled_apply_at,
+                    'catatan_tambahan' => $record->catatan_tambahan,
+                    'status' => $record->status,
+                    'status_label' => SalaryAdjustmentWorkflowService::statusLabel($record->status),
+                    'workflow_meta' => (new EmployeeAdjustmentWorkflowResolver())->buildWorkflowMeta($record),
+                    'kpi' => $record->kpi,
+                    'assessment' => $record->assessment,
+                    'assessment_report' => $assessmentReport,
+                    'attendance' => (new SalaryAdjustmentEvaluationService())
+                        ->getAttendanceSummary((int) $record->employee_id),
+                    'employee_career' => (new EmployeeCareerContextService())->buildForApprovalApp($employee),
+                    'counseling' => $record->counseling,
+                    'logs' => SalaryAdjustmentWorkflowService::formatLogs($record->statusLogs),
+                ],
                 SalaryAdjustmentEvaluationService::formatAdjustmentSnapshot($record),
                 (new EmployeeAdjustmentMutasiService())->formatReceiverFields($record),
                 (new EmployeeAdjustmentRekapService())->formatForDetail($record)
@@ -710,13 +715,43 @@ class PenyesuaianGajiHrdController extends Controller
         $sheet->setTitle('Rekap Penyesuaian Karyawan');
 
         $headers = [
-            'No', 'No Dokumen', 'Jenis Permohonan', 'Karyawan', 'NIK', 'Divisi', 'Manager Pengaju',
-            'Manager Penerima', 'Jabatan Lama', 'Jabatan Baru', 'Status Karyawan Lama', 'Status Karyawan Baru',
-            'Gaji Lama', 'Tunjangan Lama', 'Delta Gaji', 'Delta Tunjangan', 'Target Gaji', 'Target Tunjangan',
-            'Gaji Baru (Rekap)', 'Tunjangan Baru (Rekap)', 'Bulan Efektif', 'Tanggal Efektif',
-            'Tanggal Mulai', 'Tanggal Selesai', 'Tgl Berakhir Kerja', 'Kontrak Lama', 'Kontrak Baru',
-            'Jadwal Apply', 'Status Apply', 'Skor KPI', 'Skor Assessment', 'Status Permohonan',
-            'Tahap Ditolak', 'Alasan Ditolak', 'Waiting Approval Final', 'Tanggal Apply', 'Tanggal Pengajuan',
+            'No',
+            'No Dokumen',
+            'Jenis Permohonan',
+            'Karyawan',
+            'NIK',
+            'Divisi',
+            'Manager Pengaju',
+            'Manager Penerima',
+            'Jabatan Lama',
+            'Jabatan Baru',
+            'Status Karyawan Lama',
+            'Status Karyawan Baru',
+            'Gaji Lama',
+            'Tunjangan Lama',
+            'Delta Gaji',
+            'Delta Tunjangan',
+            'Target Gaji',
+            'Target Tunjangan',
+            'Gaji Baru (Rekap)',
+            'Tunjangan Baru (Rekap)',
+            'Bulan Efektif',
+            'Tanggal Efektif',
+            'Tanggal Mulai',
+            'Tanggal Selesai',
+            'Tgl Berakhir Kerja',
+            'Kontrak Lama',
+            'Kontrak Baru',
+            'Jadwal Apply',
+            'Status Apply',
+            'Skor KPI',
+            'Skor Assessment',
+            'Status Permohonan',
+            'Tahap Ditolak',
+            'Alasan Ditolak',
+            'Waiting Approval Final',
+            'Tanggal Apply',
+            'Tanggal Pengajuan',
         ];
 
         foreach ($headers as $colIndex => $header) {
@@ -1162,10 +1197,10 @@ class PenyesuaianGajiHrdController extends Controller
             ->filterColumn('assessment_completed_at', function ($query, $keyword) {
                 $query->where('sa.completed_at', 'like', "%{$keyword}%");
             })
-            ->orderColumn('nama_lengkap', fn ($query, $order) => $query->orderBy('karyawan.nama_lengkap', $order))
-            ->orderColumn('manager_nama', fn ($query, $order) => $query->orderBy('manager.nama_lengkap', $order))
-            ->orderColumn('nama_divisi', fn ($query, $order) => $query->orderBy('d.nama_divisi', $order))
-            ->orderColumn('status_label', fn ($query, $order) => $query->orderBy('sar.status', $order));
+            ->orderColumn('nama_lengkap', fn($query, $order) => $query->orderBy('karyawan.nama_lengkap', $order))
+            ->orderColumn('manager_nama', fn($query, $order) => $query->orderBy('manager.nama_lengkap', $order))
+            ->orderColumn('nama_divisi', fn($query, $order) => $query->orderBy('d.nama_divisi', $order))
+            ->orderColumn('status_label', fn($query, $order) => $query->orderBy('sar.status', $order));
     }
 
     public function skipAssessment(Request $request, SalaryAdjustmentAssessmentService $service)
@@ -1418,6 +1453,24 @@ class PenyesuaianGajiHrdController extends Controller
         $record->submitted_adjustment_tunjangan = $record->adjustment_tunjangan;
         $record->submitted_requested_gaji_pokok = $record->requested_gaji_pokok;
         $record->submitted_requested_tunjangan_kerja = $record->requested_tunjangan_kerja;
+    }
+
+    /**
+     * Kolom kosong / tidak dikirim → pakai fallback tahap sebelumnya.
+     * Angka 0 yang dikirim eksplisit tetap 0.
+     */
+    private function resolveIncomingAmount(Request $request, string $key, $fallback): float
+    {
+        if (!$request->exists($key)) {
+            return $this->parseAmount($fallback);
+        }
+
+        $value = $request->input($key);
+        if ($value === null || $value === '') {
+            return $this->parseAmount($fallback);
+        }
+
+        return $this->parseAmount($value);
     }
 
     private function parseAmount($value): float

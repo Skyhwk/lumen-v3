@@ -13,6 +13,8 @@ use App\Models\JobTask;
 use App\Models\OrderHeader;
 use App\Models\QuotationKontrakH;
 use App\Models\QuotationNonKontrak;
+use App\Services\InvoiceMetaHistoryService;
+use App\Services\InvoiceNumber;
 
 class CreateInvoiceJob extends Job
 {
@@ -53,8 +55,7 @@ class CreateInvoiceJob extends Job
             return;
         }
 
-        $lockName = 'invoice-create-' . Carbon::now()->format('Y');
-        $this->acquireLock($lockName);
+        $lockName = InvoiceNumber::acquireCreationLock();
         $createdInvoices = [];
         $transactionStarted = false;
         $mode = (string) ($this->payload['mode'] ?? 'initial');
@@ -95,7 +96,7 @@ class CreateInvoiceJob extends Job
 
             throw $th;
         } finally {
-            $this->releaseLock($lockName);
+            InvoiceNumber::releaseCreationLock($lockName);
         }
 
         if (count($createdInvoices) > 0) {
@@ -173,7 +174,7 @@ class CreateInvoiceJob extends Job
             ? ($this->payload['keterangan_tagihan'] ?? 'Total Tagihan')
             : 'Total Tagihan';
 
-        $insert = [
+        $insert = array_merge([
             'no_quotation' => $orderHeader->no_document,
             'periode' => $periode,
             'no_order' => $orderHeader->no_order,
@@ -207,9 +208,10 @@ class CreateInvoiceJob extends Job
             'is_emailed' => 0,
             'is_generate' => 0,
             'expired' => $expired,
-        ];
+        ], InvoiceNumber::proformaFields($noInvoice));
 
         Invoice::insert($insert);
+        InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_CREATE);
         $this->generateQrInvoice($noInvoice, $insert);
 
         return $noInvoice;
@@ -269,7 +271,7 @@ class CreateInvoiceJob extends Job
             ? ($this->payload['keterangan_tagihan'] ?? 'Total Tagihan')
             : 'Total Tagihan';
 
-        $insert = [
+        $insert = array_merge([
             'no_quotation' => $orderHeader->no_document,
             'periode' => $periode,
             'no_order' => $orderHeader->no_order,
@@ -303,9 +305,10 @@ class CreateInvoiceJob extends Job
             'is_emailed' => 0,
             'is_generate' => 0,
             'expired' => $expired,
-        ];
+        ], InvoiceNumber::proformaFields($noInvoice));
 
         Invoice::insert($insert);
+        InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_CREATE);
         $this->generateQrInvoice($noInvoice, $insert);
 
         return $noInvoice;
@@ -447,6 +450,7 @@ class CreateInvoiceJob extends Job
         }
 
         Invoice::insert($insert);
+        InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_CREATE);
         $this->generateQrInvoice($noInvoice, $insert);
 
         return $noInvoice;
@@ -454,23 +458,7 @@ class CreateInvoiceJob extends Job
 
     private function generateNoInvoice($cekRekening, $rekening, Carbon $invoiceDate)
     {
-        $invoiceYear = $invoiceDate->format('Y');
-        $shortYear = substr($invoiceYear, -2);
-
-        $lastInvoice = Invoice::where('rekening', $cekRekening)
-            ->whereYear('tgl_invoice', $invoiceYear)
-            ->where('no_invoice', 'like', '%' . $shortYear . '%')
-            ->orderBy('no_invoice', 'desc')
-            ->value('no_invoice');
-
-        $prefix = $rekening == 'ppn' ? 'INV' : 'IV';
-        $defaultNo = $invoiceYear == '2024'
-            ? ($rekening == 'ppn' ? '06767' : '00531')
-            : '00001';
-
-        $no = $lastInvoice ? str_pad(intval(substr($lastInvoice, -5)) + 1, 5, '0', STR_PAD_LEFT) : $defaultNo;
-
-        return "ISL/{$prefix}/{$shortYear}{$no}";
+        return InvoiceNumber::next($cekRekening, $rekening, $invoiceDate->format('Y'));
     }
 
     private function buildInvoiceData($orderHeader, $quotation, $detail, $periode, $noInvoice, $cekRekening, Carbon $invoiceDate, $first, $firstPeriode)
@@ -509,7 +497,7 @@ class CreateInvoiceJob extends Job
             ? $quotation->konsultan . ' (' . $quotation->nama_perusahaan . ')'
             : $quotation->nama_perusahaan;
 
-        return [
+        return array_merge([
             'no_quotation' => $orderHeader->no_document,
             'periode' => $periodeInvoice,
             'no_order' => $orderHeader->no_order,
@@ -543,7 +531,7 @@ class CreateInvoiceJob extends Job
             'is_emailed' => 0,
             'is_generate' => 0,
             'expired' => $expired,
-        ];
+        ], InvoiceNumber::proformaFields($noInvoice));
     }
 
     private function getInvoiceDate($periode)
@@ -575,31 +563,17 @@ class CreateInvoiceJob extends Job
 
     private function generateQrInvoice($noInvoice, $insert)
     {
-        $filename = str_replace('/', '_', $noInvoice);
-        $path = public_path() . '/qr_documents/' . $filename . '.svg';
-
-        if (!file_exists($path)) {
-            $link = 'https://www.intilab.com/validation/';
-            $unique = 'isldc' . (int) floor(microtime(true) * 1000);
-
-            QrCode::size(200)->generate($link . $unique, $path);
-
-            DB::table('qr_documents')->insert([
-                'type_document' => 'invoice',
-                'kode_qr' => $unique,
-                'file' => $filename,
-                'data' => json_encode([
-                    'no_document' => $noInvoice,
-                    'nama_customer' => $insert['nama_perusahaan'],
-                    'type_document' => 'invoice',
-                    'Tanggal_Pengesahan' => Carbon::parse($insert['tgl_invoice'])->locale('id')->isoFormat('DD MMMM YYYY'),
-                    'Disahkan_Oleh' => $insert['nama_pj'],
-                    'Jabatan' => $insert['jabatan_pj'],
-                ]),
-                'created_at' => Carbon::now(),
-                'created_by' => 'System',
-            ]);
-        }
+        \App\Services\GenerateQrInvoiceDocument::ensureForInvoice(
+            $noInvoice,
+            $insert['no_proforma_invoice'] ?? null,
+            [
+                'nama_perusahaan' => $insert['nama_perusahaan'] ?? null,
+                'tgl_invoice' => $insert['tgl_invoice'] ?? null,
+                'nama_pj' => $insert['nama_pj'] ?? null,
+                'jabatan_pj' => $insert['jabatan_pj'] ?? null,
+                'created_by' => $insert['created_by'] ?? 'System',
+            ]
+        );
     }
 
     private function renderInvoice(array $invoiceNumbers, $noDocument)
@@ -612,21 +586,6 @@ class CreateInvoiceJob extends Job
         ]);
 
         app(Dispatcher::class)->dispatch(new RenderInvoiceJob($invoiceNumbers));
-    }
-
-    private function acquireLock($lockName)
-    {
-        $lockResult = DB::select('SELECT GET_LOCK(?, 30) AS acquired', [$lockName]);
-        $lockAcquired = isset($lockResult[0]) && (int) $lockResult[0]->acquired === 1;
-
-        if (!$lockAcquired) {
-            throw new \Exception('Gagal mendapatkan lock create invoice: ' . $lockName);
-        }
-    }
-
-    private function releaseLock($lockName)
-    {
-        DB::select('SELECT RELEASE_LOCK(?)', [$lockName]);
     }
 
     private function tagihanAwal()

@@ -15,6 +15,7 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use setasign\Fpdi\Tcpdf\Fpdi;
 use SimpleSoftwareIO\QrCode\Facades\QrCode;
 use Yajra\DataTables\Facades\DataTables;
@@ -37,6 +38,9 @@ class LhpManualController extends Controller
                 ->orderByDesc('id');
 
             return DataTables::of($query)
+                ->addColumn('document_version', function ($row) {
+                    return optional($row->updated_at)->getTimestamp() ?? 0;
+                })
                 ->filterColumn('no_order', function ($builder, $keyword) {
                     $builder->where('no_order', 'like', '%' . $keyword . '%');
                 })
@@ -360,146 +364,204 @@ class LhpManualController extends Controller
 
     public function savePdf(Request $request)
     {
-        @set_time_limit(180);
+        return $this->storePdf($request, false);
+    }
 
-        DB::beginTransaction();
+    public function revisePdf(Request $request)
+    {
+        $user = $request->attributes->get('user');
+        $access = $user->akses ?? null;
+        $canRevise = ($access->is_active ?? false) && collect($access->akses ?? [])->contains(function ($entry) {
+            return Str::slug($entry['parent'] ?? '') === 'laporan'
+                && Str::slug($entry['name'] ?? '') === 'lhp-manual'
+                && in_array('update', (array) ($entry['access'] ?? []), true);
+        });
+
+        if (!$canRevise) {
+            return response()->json(['message' => 'Anda tidak memiliki akses revisi LHP Manual.'], 403);
+        }
+
+        return $this->storePdf($request, true);
+    }
+
+    private function storePdf(Request $request, bool $revision)
+    {
+        @set_time_limit(180);
+        $transactionStarted = false;
+        $published = false;
 
         try {
             $noLhp = trim((string) ($request->no_lhp ?? ''));
             $tipeDokumen = trim((string) ($request->tipe_dokumen ?? 'LHP_HIGIENE_SANITASI'));
             $qrFileName = basename((string) $request->input('qr_file', ''));
 
-            if ($noLhp === '') {
-                DB::rollBack();
-                return response()->json(['message' => 'No LHP wajib diisi'], 422);
+            if ($noLhp === '' || strpbrk($noLhp, "\\\0") !== false) {
+                return response()->json(['message' => 'No LHP tidak valid.'], 422);
             }
-
-            // if (!in_array($tipeDokumen, self::ALLOWED_DOC_TYPES, true)) {
-            //     DB::rollBack();
-            //     return response()->json(['message' => 'Tipe dokumen belum didukung'], 422);
-            // }
 
             $pdfFiles = $this->collectPdfFiles($request);
             $qrPath = $this->resolveGeneratedQrPath($qrFileName);
 
             if (!$pdfFiles || !$qrPath) {
-                DB::rollBack();
                 return response()->json(['message' => 'File PDF dan QR wajib tersedia'], 400);
             }
 
             if (count($pdfFiles) > self::MAX_PDF_COUNT) {
-                DB::rollBack();
                 return response()->json(['message' => 'Maksimal ' . self::MAX_PDF_COUNT . ' file PDF'], 400);
             }
 
-            $overlays = json_decode($request->input('overlays', '[]'), true);
-            $overlaySets = $this->syncSharedWatermark(
-                $this->overlaySetsForDocuments($overlays, count($pdfFiles))
-            );
+            foreach ($pdfFiles as $file) {
+                if (!$file instanceof \Illuminate\Http\UploadedFile || !$file->isValid()
+                    || $file->getSize() > 20 * 1024 * 1024 || $file->getMimeType() !== 'application/pdf') {
+                    return response()->json(['message' => 'Setiap file harus berupa PDF yang valid, maksimal 20 MB.'], 422);
+                }
+            }
 
-            $logoPath = public_path('isl_logo.png');
-            $logoKanPath = public_path('img/logo_kan.png');
-            $watermarkPath = public_path('logo-watermark.png');
+            $folder = $this->ensurePublicDirectory('dokumen/LHP_DOWNLOAD');
+            $tempPath = $folder . '/.' . Str::random(32) . '.tmp';
+            $this->writeStampedPdf($request, $pdfFiles, $qrPath, $tempPath);
 
-            $pdf = $this->makeStampPdf();
-
-            foreach ($pdfFiles as $index => $pdfFile) {
-                $this->stampDocument(
-                    $pdf,
-                    $pdfFile->getRealPath(),
-                    $this->sortOverlays($overlaySets[$index] ?? []),
-                    $logoPath,
-                    $logoKanPath,
-                    $watermarkPath,
-                    $qrPath
-                );
+            // Kunci setelah proses stempel agar pengguna lain tidak menunggu rendering PDF.
+            DB::beginTransaction();
+            $transactionStarted = true;
+            $data = LhpManual::active()->where('no_lhp', $noLhp)->lockForUpdate()->first();
+            if (!$data || $data->no_lhp !== $noLhp) {
+                DB::rollBack();
+                return response()->json(['message' => 'LHP Manual aktif tidak ditemukan.'], 404);
             }
 
             $fileName = 'LHP-' . str_replace('/', '-', $noLhp) . '.pdf';
-            $folder = $this->ensurePublicDirectory('dokumen/LHP_DOWNLOAD');
-
             $targetPath = $folder . '/' . $fileName;
-            $pdf->Output($targetPath, 'F');
-
-            // Simpan file_qr & file_lhp ke lhp_manual hanya di langkah akhir.
-            $this->persistLhpManualFiles($noLhp, $qrFileName, $fileName, $request, $tipeDokumen);
-
-            $data = LhpManual::where('no_lhp', $noLhp)->where('is_active', true)->first();
-
-            if ($data != null) {
-                OrderDetail::where('cfr', $noLhp)
-                    ->where('is_active', true)
-                    ->update([
-                        'is_approve'  => 1,
-                        'status'      => 3,
-                        'approved_at' => Carbon::now()->format('Y-m-d H:i:s'),
-                        'approved_by' => $this->karyawan,
-                    ]);
-
-                $data->is_approved = 1;
-                $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
-                $data->approved_by = $this->karyawan;
-
-                $data->save();
-                HistoryAppReject::insert([
-                    'no_lhp'      => $request->no_lhp,
-                    // 'no_sampel'   => $request->noSampel,
-                    'kategori_2'  => $data->id_kategori_2,
-                    'kategori_3'  => $data->id_kategori_3,
-                    'menu'        => 'Draft Udara',
-                    'status'      => 'approved',
-                    'approved_at' => Carbon::now(),
-                    'approved_by' => $this->karyawan,
-                ]);
-
-                $cekDetail = OrderDetail::where('cfr', $data->no_lhp)
-                    ->where('is_active', true)
-                    ->first();
-
-                $cekLink = LinkLhp::where('no_order', $data->no_order);
-                if ($cekDetail && $cekDetail->periode) $cekLink = $cekLink->where('periode', $cekDetail->periode);
-                $cekLink = $cekLink->first();
-                // dd($cekLink);
-                if ($cekLink) {
-                    $job = new CombineLHPJob($data->no_lhp, $data->file_lhp, $data->no_order, $this->karyawan, $cekDetail->periode);
-                    $this->dispatch($job);
+            if ($revision) {
+                $version = optional($data->updated_at)->getTimestamp() ?? 0;
+                if ((string) $data->id !== (string) $request->input('id')
+                    || (string) $version !== (string) $request->input('document_version')
+                    || $data->file_lhp !== $fileName || $data->file_qr !== $qrFileName) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Dokumen berubah atau belum disubmit. Muat ulang daftar LHP.'], 409);
+                }
+                if (!is_file($targetPath)) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'PDF lama tidak ditemukan. Revisi dibatalkan.'], 409);
                 }
 
-                $orderHeader = OrderHeader::where('id', $cekDetail->id_order_header)
-                    ->first();
-
-                // EmailLhpRilisHelpers::run([
-                //     'cfr'              => $data->no_lhp,
-                //     'no_order'         => $data->no_order,
-                //     'nama_pic_order'   => $orderHeader->nama_pic_order ?? '-',
-                //     'nama_perusahaan'  => $data->nama_pelanggan,
-                //     'periode'          => $cekDetail->periode,
-                //     'karyawan'         => $this->karyawan
-                // ]);
+                $now = Carbon::now();
+                if ($now->getTimestamp() === $version) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'PDF baru saja disimpan. Coba lagi sebentar.'], 409);
+                }
+                $data->updated_at = $now;
+                $data->updated_by = $this->karyawan;
+                $data->save();
             } else {
-                DB::rollBack();
-                return response()->json([
-                    'message' => 'Data draft Udara Ambient no LHP ' . $request->no_lhp . ' tidak ditemukan',
-                    'status'  => false,
-                ], 404);
+                if ($data->file_lhp) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'PDF sudah disubmit. Gunakan Revisi Dokumen.'], 409);
+                }
+
+                $this->persistLhpManualFiles($data, $qrFileName, $fileName, $request, $tipeDokumen);
             }
 
+            $detail = $data->orderDetails()->where('no_order', $data->no_order)->first();
+            if (!$detail) {
+                DB::rollBack();
+                return response()->json(['message' => 'Order aktif untuk LHP ini tidak ditemukan.'], 409);
+            }
+            $hasLink = LinkLhp::where('no_order', $data->no_order)
+                ->when($detail->periode, fn($query, $periode) => $query->where('periode', $periode))
+                ->exists();
+
+            // CombineLHPService membaca nama baku LHP-<CFR>.pdf untuk setiap rilis.
+            if (is_file($targetPath)) {
+                $archivePath = $this->archivePdf($targetPath, $data->id);
+            }
+            if (!rename($tempPath, $targetPath)) {
+                throw new \RuntimeException('Gagal menerbitkan PDF.');
+            }
+            $published = true;
             DB::commit();
-
-            return response()->json([
-                'success' => true,
-                'message' => 'File LHP berhasil disimpan',
-                'file_lhp' => $fileName,
-                'file_qr' => $qrFileName,
-            ], 200);
         } catch (\Throwable $e) {
-            DB::rollBack();
-
-            return response()->json([
-                'success' => false,
-                'message' => 'Gagal menyimpan PDF: ' . $e->getMessage(),
-            ], 500);
+            if ($published) {
+                $restored = isset($archivePath) ? @rename($archivePath, $targetPath) : @unlink($targetPath);
+                if (!$restored) {
+                    Log::critical('Gagal memulihkan file LHP Manual.', ['id' => $data->id, 'arsip' => $archivePath ?? null]);
+                }
+            }
+            if ($transactionStarted) {
+                DB::rollBack();
+            }
+            Log::error('Gagal menyimpan PDF LHP Manual.', ['exception' => $e]);
+            return response()->json(['success' => false, 'message' => 'Gagal menyimpan PDF LHP. Periksa file lalu coba lagi.'], 500);
+        } finally {
+            if (isset($tempPath) && is_file($tempPath)) {
+                @unlink($tempPath);
+            }
         }
+
+        $warning = null;
+        if ($hasLink) {
+            try {
+                $this->dispatch(new CombineLHPJob($noLhp, $fileName, $data->no_order, $this->karyawan, $detail->periode));
+            } catch (\Throwable $e) {
+                Log::error('Gagal mengantrekan penggabungan LHP.', ['id' => $data->id, 'exception' => $e]);
+                $warning = 'PDF tersimpan, tetapi penggabungan LHP gagal dijadwalkan. Hubungi admin.';
+            }
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => $revision ? 'Revisi LHP berhasil disimpan.' : 'File LHP berhasil disimpan',
+            'warning' => $warning,
+            'file_lhp' => $fileName,
+            'file_qr' => $qrFileName,
+        ]);
+    }
+
+    private function writeStampedPdf(Request $request, array $pdfFiles, string $qrPath, string $tempPath): void
+    {
+        $overlays = json_decode($request->input('overlays', '[]'), true);
+        $overlaySets = $this->syncSharedWatermark(
+            $this->overlaySetsForDocuments($overlays, count($pdfFiles))
+        );
+
+        $logoPath = public_path('isl_logo.png');
+        $logoKanPath = public_path('img/logo_kan.png');
+        $watermarkPath = public_path('logo-watermark.png');
+
+        $pdf = $this->makeStampPdf();
+
+        foreach ($pdfFiles as $index => $pdfFile) {
+            $this->stampDocument(
+                $pdf,
+                $pdfFile->getRealPath(),
+                $this->sortOverlays($overlaySets[$index] ?? []),
+                $logoPath,
+                $logoKanPath,
+                $watermarkPath,
+                $qrPath
+            );
+        }
+
+        $contents = $pdf->Output('', 'S');
+        if (!$contents || file_put_contents($tempPath, $contents) !== strlen($contents)) {
+            throw new \RuntimeException('Gagal menulis file PDF sementara.');
+        }
+    }
+
+    private function archivePdf(string $source, int $id): string
+    {
+        $folder = storage_path('app/lhp-manual/' . $id);
+        if (!is_dir($folder) && !@mkdir($folder, 0750, true) && !is_dir($folder)) {
+            throw new \RuntimeException('Folder arsip LHP Manual tidak tersedia.');
+        }
+
+        $archive = $folder . '/' . Carbon::now()->format('Ymd-His') . '-' . Str::random(12) . '.pdf';
+        if (!copy($source, $archive) || filesize($archive) !== filesize($source)) {
+            @unlink($archive);
+            throw new \RuntimeException('Gagal mengarsipkan PDF lama.');
+        }
+
+        return $archive;
     }
 
     private function resolveCfrContext(Request $request)
@@ -706,39 +768,45 @@ class LhpManualController extends Controller
         return $targetDir;
     }
 
-    private function persistLhpManualFiles(string $noLhp, ?string $fileQr, ?string $fileLhp, Request $request, string $tipeDokumen): void
+    private function persistLhpManualFiles(LhpManual $manual, string $fileQr, string $fileLhp, Request $request, string $tipeDokumen): void
     {
-        $manual = LhpManual::query()
-            ->where('no_lhp', $noLhp)
-            ->where('is_active', true)
-            ->first();
-
-        if (!$manual) {
-            throw new \RuntimeException("Record LHP manual untuk {$noLhp} tidak ditemukan");
-        }
-
-        if ($fileQr) {
-            $manual->file_qr = $fileQr;
-        }
-        if ($fileLhp) {
-            $manual->file_lhp = $fileLhp;
-        }
+        $manual->file_qr = $fileQr;
+        $manual->file_lhp = $fileLhp;
 
         $tanggalLhp = $this->parseDate($request->tanggal_lhp ?? null);
         if ($tanggalLhp) {
             $manual->tanggal_lhp = $tanggalLhp;
         }
 
+        $now = Carbon::now();
         $manual->updated_by = $this->karyawan;
-        $manual->updated_at = Carbon::now();
+        $manual->updated_at = $now;
+        $manual->is_approved = 1;
+        $manual->approved_at = $now;
+        $manual->approved_by = $this->karyawan;
         $manual->save();
 
-        if ($fileQr) {
-            QrDocument::query()
-                ->where('file', $fileQr)
-                ->where('type_document', $tipeDokumen)
-                ->update(['id_document' => $manual->id]);
-        }
+        QrDocument::query()
+            ->where('file', $fileQr)
+            ->where('type_document', $tipeDokumen)
+            ->update(['id_document' => $manual->id]);
+
+        $manual->orderDetails()->update([
+            'is_approve' => 1,
+            'status' => 3,
+            'approved_at' => $now,
+            'approved_by' => $this->karyawan,
+        ]);
+
+        HistoryAppReject::insert([
+            'no_lhp' => $manual->no_lhp,
+            'kategori_2' => $manual->id_kategori_2,
+            'kategori_3' => $manual->id_kategori_3,
+            'menu' => 'Draft Udara',
+            'status' => 'approved',
+            'approved_at' => $now,
+            'approved_by' => $this->karyawan,
+        ]);
     }
 
     private function collectPdfFiles(Request $request)

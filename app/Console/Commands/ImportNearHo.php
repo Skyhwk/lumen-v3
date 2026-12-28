@@ -311,9 +311,9 @@ class ImportNearHo extends Command
     {
         $namaPelangganUpper = strtoupper(str_replace([' ', "\t", ','], '', $nama));
 
-        for ($i = 1; $i <= 10; $i++) {
+        for ($i = 1; $i <= 50; $i++) {
             $generatedId = $this->randomstr($namaPelangganUpper, $i);
-            if (!MasterPelanggan::idPelangganTaken($generatedId)) {
+            if (!MasterPelanggan::idPelangganUnavailable($generatedId)) {
                 return $generatedId;
             }
         }
@@ -323,9 +323,7 @@ class ImportNearHo extends Command
 
     private function randomstr(string $str, int $no): string
     {
-        $str = preg_replace('/[^A-Z]/', '', $str);
-
-        return substr(str_shuffle($str), 0, 4) . sprintf('%02d', $no);
+        return \App\Services\CustomerIdGenerator::randomCode($str, $no);
     }
 
     private function skip(array $row, string $reason, array &$statusByRow): array

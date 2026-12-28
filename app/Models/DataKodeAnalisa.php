@@ -21,6 +21,7 @@ class DataKodeAnalisa extends Sector
 
     public function getKodeLengkapAttribute(): string
     {
-        return (string) $this->kode_analisa . (string) $this->no_urut;
+        // Format label thermal: "COD - 07"
+        return trim((string) $this->kode_analisa) . ' - ' . trim((string) $this->no_urut);
     }
 }

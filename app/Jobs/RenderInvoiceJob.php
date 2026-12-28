@@ -17,12 +17,11 @@ class RenderInvoiceJob extends Job
     {
         if (count($this->no_invoice) > 0) {
             foreach ($this->no_invoice as $item) {
-                $render = new RenderInvoice();
-                $render->renderInvoice($item);
+                (new RenderInvoice())->renderInvoicePair($item);
             }
             return true;
-        } else {
-            return true;
         }
+
+        return true;
     }
 }

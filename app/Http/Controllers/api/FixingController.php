@@ -3256,19 +3256,78 @@ class FixingController extends Controller
     }
     public function renderInvoice(Request $request)
     {
-        if ($request->is_copy && $request->is_copy != 'false') {
-            foreach ($request->invoice_numbers as $item) {
-                $render = new RenderInvoiceTitik();
-                $render->renderInvoice($item);
+        $isCopy = $request->is_copy && $request->is_copy != 'false';
+        $rendered = [];
+        $failed = [];
+
+        foreach ((array) $request->invoice_numbers as $item) {
+            $item = trim((string) $item);
+            if ($item === '') {
+                continue;
             }
-        } else {
-            foreach ($request->invoice_numbers as $item) {
-                $render = new RenderInvoice();
-                $render->renderInvoice($item);
+
+            try {
+                $invoice = Invoice::where('is_active', true)
+                    ->where(function ($query) use ($item) {
+                        $query->where('no_invoice', $item)
+                            ->orWhere('no_proforma_invoice', $item);
+                    })
+                    ->first();
+
+                if (!$invoice) {
+                    throw new \RuntimeException("Invoice {$item} tidak ditemukan.");
+                }
+
+                $canonicalNo = $invoice->no_invoice;
+                $pair = [
+                    'no_invoice' => $canonicalNo,
+                    'no_proforma_invoice' => $invoice->no_proforma_invoice,
+                    'rendered' => [],
+                ];
+
+                if ($isCopy) {
+                    $render = new RenderInvoiceTitik();
+                    $render->renderInvoice($canonicalNo);
+                    $pair['rendered'][] = 'invoice_copy';
+                } else {
+                    $render = new RenderInvoice();
+                    $render->renderInvoice($canonicalNo, false, false, false);
+                    $pair['rendered'][] = 'invoice';
+
+                    if (!empty($invoice->no_proforma_invoice)) {
+                        $render->renderInvoice($canonicalNo, false, false, true);
+                        $pair['rendered'][] = 'proforma';
+                    }
+                }
+
+                $rendered[] = $pair;
+            } catch (\Throwable $th) {
+                $failed[] = [
+                    'input' => $item,
+                    'message' => $th->getMessage(),
+                ];
             }
         }
 
-        return response()->json(['message' => 'Invoice has been rendered successfully'], 200);
+        if (count($failed) > 0 && count($rendered) === 0) {
+            return response()->json([
+                'message' => 'Gagal render invoice.',
+                'data' => [
+                    'rendered' => $rendered,
+                    'failed' => $failed,
+                ],
+            ], 400);
+        }
+
+        return response()->json([
+            'message' => count($failed) > 0
+                ? 'Render selesai dengan sebagian gagal. Invoice final dan proforma dirender jika tersedia.'
+                : 'Invoice final dan proforma berhasil dirender.',
+            'data' => [
+                'rendered' => $rendered,
+                'failed' => $failed,
+            ],
+        ], count($failed) > 0 ? 207 : 200);
     }
     public function renderInvoiceByDate(Request $request)
     {
@@ -3292,11 +3351,13 @@ class FixingController extends Controller
 
         $invoiceRows = Invoice::select([
                 'no_invoice',
+                'no_proforma_invoice',
                 'nama_perusahaan',
                 'no_order',
                 'no_quotation',
                 'tgl_invoice',
                 'filename',
+                'filename_proforma',
                 'is_custom',
                 'is_generate',
             ])
@@ -3333,12 +3394,25 @@ class FixingController extends Controller
 
         foreach ($invoiceRows as $invoice) {
             try {
-                $render = $isCopy ? new RenderInvoiceTitik() : new RenderInvoice();
-                $render->renderInvoice($invoice->no_invoice);
+                if ($isCopy) {
+                    $render = new RenderInvoiceTitik();
+                    $render->renderInvoice($invoice->no_invoice);
+                    $renderedTypes = ['invoice_copy'];
+                } else {
+                    $render = new RenderInvoice();
+                    $render->renderInvoice($invoice->no_invoice, false, false, false);
+                    $renderedTypes = ['invoice'];
+                    if (!empty($invoice->no_proforma_invoice)) {
+                        $render->renderInvoice($invoice->no_invoice, false, false, true);
+                        $renderedTypes[] = 'proforma';
+                    }
+                }
 
                 $rendered[] = [
                     'no_invoice' => $invoice->no_invoice,
+                    'no_proforma_invoice' => $invoice->no_proforma_invoice,
                     'nama_perusahaan' => $invoice->nama_perusahaan,
+                    'rendered' => $renderedTypes,
                 ];
                 $summary['rendered']++;
             } catch (\Throwable $th) {

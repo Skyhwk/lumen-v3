@@ -965,8 +965,14 @@ class LimsSamplingPlanController extends Controller
                             "canceled_at" => Carbon::now()->format('Y-m-d H:i:s'),
                         ]);
                     $id_sampling = Jadwal::whereIn('id', $batchId)->get()->pluck('id_sampling')->toArray();
+                    // Kembalikan ke antrian request: status=0 + status_jadwal=cancel
+                    // (kalau status_jadwal tetap 'jadwal', PersistJadwal menolak penjadwalan ulang).
                     SamplingPlan::whereIn('id', array_unique($id_sampling))
-                        ->update(['status' => 0, 'is_approved' => 0]);
+                        ->update([
+                            'status' => 0,
+                            'is_approved' => 0,
+                            'status_jadwal' => 'cancel',
+                        ]);
                     $temptMessage = 'dan data sudah berada di req.sampling';
                 } else {
                     return response()->json([

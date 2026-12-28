@@ -61,6 +61,7 @@ class LhpUdaraGetaranPersonalController extends Controller
              OrderDetail::where('cfr', $request->no_lhp)
                     ->whereIn('no_sampel', explode(', ',$request->no_sampel))
                     ->where('is_active', true)
+                    ->where('status', 3)
                     ->update([
                     'status' => 2,
                     'is_approve' => 0,

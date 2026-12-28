@@ -58,7 +58,7 @@ class SendPendingAssessmentInvitations extends Command
                             ->where('body', $body)
                             ->where('karyawan', 'Recruitment System')
                             ->noReply('PT Inti Surya Laboratorium')
-                            ->replyToAtsHrd()
+                            ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())->replyToAtsHrd()
                             ->send();
 
                         DB::table('new_recruitment')->where('id', $candidate->id)->update([

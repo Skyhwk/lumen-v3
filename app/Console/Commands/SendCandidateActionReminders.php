@@ -54,6 +54,7 @@ class SendCandidateActionReminders extends Command
             ->where('body', $assessmentBody)
             ->where('karyawan', 'Recruitment System Test')
             ->noReply('PT Inti Surya Laboratorium')
+            ->where('cc', GenerateMessageAtsEmail::hrManagementCcEmails())
             ->replyToAtsHrd()
             ->send();
 
@@ -71,6 +72,7 @@ class SendCandidateActionReminders extends Command
             ->where('body', $profileBody)
             ->where('karyawan', 'Recruitment System Test')
             ->noReply('PT Inti Surya Laboratorium')
+            ->where('cc', GenerateMessageAtsEmail::hrManagementCcEmails())
             ->replyToAtsHrd()
             ->send();
 
@@ -125,6 +127,7 @@ class SendCandidateActionReminders extends Command
                             ->where('body', $body)
                             ->where('karyawan', 'Recruitment System')
                             ->noReply('PT Inti Surya Laboratorium')
+                            ->where('cc', GenerateMessageAtsEmail::hrManagementCcEmails())
                             ->replyToAtsHrd()
                             ->send();
 
@@ -202,6 +205,7 @@ class SendCandidateActionReminders extends Command
                             ->where('body', $body)
                             ->where('karyawan', 'Recruitment System')
                             ->noReply('PT Inti Surya Laboratorium')
+                            ->where('cc', GenerateMessageAtsEmail::hrManagementCcEmails())
                             ->replyToAtsHrd()
                             ->send();
 

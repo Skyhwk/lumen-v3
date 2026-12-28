@@ -237,6 +237,7 @@ class RecruitmentsController extends Controller
                     ->where('body', $bodi)
                     ->where('karyawan', 'System')
                     ->noReply()
+                    ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())
                     ->send();
                 // ============================== END EMAIL KANDIDAT ===================
                 // DISABLED: WhatsApp rejection info (kebijakan HRD — notifikasi rejection via email saja)
@@ -382,6 +383,7 @@ class RecruitmentsController extends Controller
                     ->where('body', $bodi1)
                     ->where('karyawan', 'System')
                     ->noReply()
+                    ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())
                     ->send();
                 // ============================== END EMAIL KANDIDAT ===================
 
@@ -468,6 +470,7 @@ class RecruitmentsController extends Controller
                     ->where('body', $bodi1)
                     ->where('karyawan', 'System')
                     ->noReply()
+                    ->where('cc', \App\Services\GenerateMessageAtsEmail::hrManagementCcEmails())
                     ->send();
                 // ============================== END EMAIL KANDIDAT ===================
 

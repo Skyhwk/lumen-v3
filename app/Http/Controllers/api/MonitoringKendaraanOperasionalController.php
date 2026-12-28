@@ -4,14 +4,17 @@ namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
 use App\Models\DaftarMobil;
+use App\Models\IoPeralatanTim;
 use App\Models\Jadwal;
 use App\Models\MonitoringKendaraanOperasional;
 use App\Models\ServiceMobil;
+use App\Services\IoPeralatanTimService;
+use App\Services\JadwalMobilisasiService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
-use Yajra\Datatables\Datatables;
+use Yajra\DataTables\DataTables;
 
 class MonitoringKendaraanOperasionalController extends Controller
 {
@@ -29,12 +32,15 @@ class MonitoringKendaraanOperasionalController extends Controller
     public function tabCounts(Request $request)
     {
         $tanggal = $this->resolveTanggal($request);
+        $trips = $this->jadwalKendaraanQuery($tanggal);
+        $overlay = $this->jadwalOverlayByPlat($tanggal, clone $trips);
+        $this->applyCabangScope($trips);
 
         return response()->json([
             'message' => 'Tab counts loaded',
             'data' => [
-                MonitoringKendaraanOperasional::TAB_TERSEDIA => (int) $this->tersediaQuery($tanggal)->count(),
-                MonitoringKendaraanOperasional::TAB_SEDANG_DIGUNAKAN => $this->countJadwalSedangDigunakan($tanggal),
+                MonitoringKendaraanOperasional::TAB_TERSEDIA => (int) $this->tersediaQuery($tanggal, $overlay)->count(),
+                MonitoringKendaraanOperasional::TAB_SEDANG_DIGUNAKAN => $trips->distinct()->count(DB::raw($this->platNormalizeSql('kendaraan'))),
             ],
         ], 200);
     }
@@ -42,11 +48,11 @@ class MonitoringKendaraanOperasionalController extends Controller
     private function indexTersedia(Request $request)
     {
         $tanggal = $this->resolveTanggal($request);
-        $jadwalOverlay = $this->jadwalOverlayByPlat($tanggal);
+        $jadwalOverlay = $this->jadwalOverlayByPlat($tanggal, $this->jadwalKendaraanQuery($tanggal));
         $serviceStatusByPlat = $this->serviceStatusByPlat($tanggal);
         $data = $this->tersediaQuery($tanggal, $jadwalOverlay);
 
-        return Datatables::of($data)
+        return DataTables::of($data)
             ->addColumn('status_kendaraan', function ($row) use ($jadwalOverlay, $serviceStatusByPlat) {
                 return $this->resolveStatusTersedia(
                     $row->plat_mobil,
@@ -63,9 +69,8 @@ class MonitoringKendaraanOperasionalController extends Controller
             ->make(true);
     }
 
-    private function tersediaQuery(string $tanggal, ?array $jadwalOverlay = null)
+    private function tersediaQuery(string $tanggal, array $jadwalOverlay)
     {
-        $jadwalOverlay = $jadwalOverlay ?? $this->jadwalOverlayByPlat($tanggal);
         $fixKeys = $this->occupyingFixKeys($jadwalOverlay);
 
         $daftar = DB::table('daftar_mobil')
@@ -106,15 +111,6 @@ class MonitoringKendaraanOperasionalController extends Controller
                     ->where('dm.is_active', 1)
                     ->whereRaw($this->platNormalizeSql('dm.plat_mobil') . ' = ' . $this->platNormalizeSql('j.kendaraan'));
             })
-            ->whereNotExists(function ($query) use ($tanggal) {
-                $query->select(DB::raw(1))
-                    ->from('jadwal as jf')
-                    ->where('jf.is_active', 1)
-                    ->whereNotNull('jf.no_quotation')
-                    ->where('jf.status', 1)
-                    ->whereRaw($this->platNormalizeSql('jf.kendaraan') . ' = ' . $this->platNormalizeSql('j.kendaraan'));
-                $this->applyOccupancyWindow($query, $tanggal, 'jf.tanggal', 'jf.durasi');
-            })
             ->groupBy('j.kendaraan');
 
         // merk/tipe sudah tidak ada di service_mobil (phase_a); sumbernya daftar_mobil.
@@ -151,36 +147,32 @@ class MonitoringKendaraanOperasionalController extends Controller
         return $data;
     }
 
-    private function jadwalOverlayByPlat(string $tanggal): array
+    private function jadwalOverlayByPlat(string $tanggal, $trips): array
     {
-        $query = Jadwal::query()
-            ->select('kendaraan', 'status', 'tanggal', 'durasi')
-            ->where('is_active', true)
-            ->whereNotNull('no_quotation')
-            ->whereNotNull('kendaraan')
-            ->where('kendaraan', '!=', '');
-        $this->applyBookedOverlayWindow($query, $tanggal, 'tanggal', 'durasi');
-        $rows = $query->get(['kendaraan', 'status', 'tanggal', 'durasi']);
-
         $occupying = [];
         $booked = [];
-        foreach ($rows as $row) {
+        foreach ($trips->get(['kendaraan', 'status']) as $row) {
             $status = (int) $row->status;
-            $start = $this->toDateString($row->tanggal);
-            if ($start === '') {
-                continue;
-            }
-
-            $occupies = $this->occupiesDate($start, $row->durasi, $tanggal);
-            $isUpcomingBook = $status === 0 && $start >= $tanggal;
-
             foreach ($this->platLookupKeys($row->kendaraan) as $key) {
-                if ($occupies) {
-                    $occupying[$key] = max($occupying[$key] ?? -1, $status);
-                }
-                if (($occupies && $status === 0) || $isUpcomingBook) {
+                $occupying[$key] = max($occupying[$key] ?? -1, $status);
+                if ($status === 0) {
                     $booked[$key] = true;
                 }
+            }
+        }
+
+        // BOOK mendatang tetap memakai plat rencana dari jadwal.
+        $upcoming = Jadwal::query()
+            ->where('is_active', true)
+            ->where('status', 0)
+            ->whereNotNull('no_quotation')
+            ->whereDate('tanggal', '>', $tanggal)
+            ->where('kendaraan', '!=', '')
+            ->distinct()
+            ->pluck('kendaraan');
+        foreach ($upcoming as $plat) {
+            foreach ($this->platLookupKeys($plat) as $key) {
+                $booked[$key] = true;
             }
         }
 
@@ -428,36 +420,6 @@ class MonitoringKendaraanOperasionalController extends Controller
         });
     }
 
-    private function occupiesDate($tanggalJadwal, $durasi, string $selected): bool
-    {
-        $start = $this->toDateString($tanggalJadwal);
-        if ($start === '') {
-            return false;
-        }
-
-        $end = $this->occupancyEndDate($start, $durasi);
-
-        return $start <= $selected && $end >= $selected;
-    }
-
-    private function toDateString($value): string
-    {
-        if ($value instanceof Carbon) {
-            return $value->toDateString();
-        }
-
-        $raw = trim((string) $value);
-        if ($raw === '') {
-            return '';
-        }
-
-        try {
-            return Carbon::parse($raw)->toDateString();
-        } catch (\Throwable $e) {
-            return preg_match('/^\d{4}-\d{2}-\d{2}/', $raw) ? substr($raw, 0, 10) : '';
-        }
-    }
-
     private function filterKendaraanByMobilField($query, string $field, string $keyword): void
     {
         $plats = DaftarMobil::where('is_active', true)
@@ -481,12 +443,12 @@ class MonitoringKendaraanOperasionalController extends Controller
     {
         $tanggal = $this->resolveTanggal($request);
         $mobilMap = $this->daftarMobilByPlat();
-        $data = $this->jadwalSedangDigunakanQuery($tanggal)
-            ->orderBy('kendaraan')
+        $data = $this->jadwalKendaraanQuery($tanggal, true);
+        $data->orderBy('kendaraan')
             ->orderBy('tanggal')
             ->orderBy('jam_mulai');
 
-        return Datatables::of($data)
+        return DataTables::of($data)
             ->addColumn('merk_mobil', function ($row) use ($mobilMap) {
                 return optional($this->mobilFromKendaraan($mobilMap, $row->kendaraan))->merk_mobil;
             })
@@ -577,82 +539,103 @@ class MonitoringKendaraanOperasionalController extends Controller
                 $query->where('status', 'like', "%{$keyword}%");
             })
             ->filterColumn('sampler', function ($query, $keyword) {
-                $table = $query->getModel()->getTable();
-                $query->whereExists(function ($subquery) use ($keyword, $table) {
-                    $subquery->select(DB::raw(1))
-                        ->from("{$table} as sub")
-                        ->whereRaw("(sub.id_sampling <=> {$table}.id_sampling)")
-                        ->whereRaw("(sub.parsial <=> {$table}.parsial)")
-                        ->whereRaw("(sub.no_quotation <=> {$table}.no_quotation)")
-                        ->whereRaw("(sub.nama_perusahaan <=> {$table}.nama_perusahaan)")
-                        ->whereRaw("(sub.tanggal <=> {$table}.tanggal)")
-                        ->whereRaw("(sub.jam_mulai <=> {$table}.jam_mulai)")
-                        ->whereRaw("(sub.jam_selesai <=> {$table}.jam_selesai)")
-                        ->whereRaw("(sub.kendaraan <=> {$table}.kendaraan)")
-                        ->whereRaw("(sub.id_cabang <=> {$table}.id_cabang)")
-                        ->whereRaw("(sub.is_active <=> {$table}.is_active)")
-                        ->where('sub.sampler', 'like', "%{$keyword}%");
-                });
+                $query->where('sampler', 'like', "%{$keyword}%");
             })
             ->make(true);
     }
 
-    private function jadwalSedangDigunakanQuery(string $tanggal)
+    private function jadwalKendaraanQuery(string $tanggal, bool $scopeCabang = false)
     {
-        $data = Jadwal::query()
-            ->select(
-                'id_sampling',
-                'parsial',
-                'no_quotation',
-                'nama_perusahaan',
-                'tanggal',
-                'periode',
-                'jam_mulai',
-                'jam_selesai',
-                'kategori',
-                'durasi',
-                'status',
-                'driver',
-                'id_cabang',
-                'wilayah',
-                'kendaraan',
-                DB::raw('MAX(id) as id'),
-                DB::raw('GROUP_CONCAT(DISTINCT sampler) as sampler')
-            )
+        $fields = [
+            'id_sampling', 'parsial', 'no_quotation', 'nama_perusahaan', 'tanggal', 'periode',
+            'jam_mulai', 'jam_selesai', 'kategori', 'durasi', 'status', 'id_cabang', 'wilayah',
+        ];
+        $data = Jadwal::query()->from('jadwal as j')
             ->where('is_active', true)
             ->whereNotNull('no_quotation')
+            ->groupBy(array_merge($fields, ['j.kendaraan', 'j.driver', 'warna', 'note']));
+        $this->applyOccupancyWindow($data, $tanggal, 'tanggal', 'durasi');
+        if ($scopeCabang) {
+            $this->applyCabangScope($data);
+        }
+
+        // Bentuk tim per keberangkatan seperti pada Informasi Operasional.
+        $fixed = (clone $data)->where('status', 1)
+            ->selectRaw("MAX(id) AS id, DATE(tanggal) AS tanggal, GROUP_CONCAT(id) AS batch_id,
+                GROUP_CONCAT(DISTINCT NULLIF(TRIM(sampler), '')) AS sampler")
+            ->get();
+        $transport = $this->transportAktualByTrip($fixed);
+
+        $data->select($fields)->selectRaw('MAX(id) AS id, GROUP_CONCAT(DISTINCT sampler) AS sampler');
+        foreach (['kendaraan', 'driver'] as $field) {
+            $overrides = $transport[$field] ?? [];
+            if ($overrides === []) {
+                $data->addSelect("j.{$field}");
+                continue;
+            }
+
+            $bindings = [];
+            foreach ($overrides as $id => $value) {
+                $bindings[] = $id;
+                $bindings[] = $value;
+            }
+            $cases = str_repeat(' WHEN ? THEN ?', count($overrides));
+            $data->selectRaw("CASE MAX(IF(status = 1, id, NULL)){$cases} ELSE j.{$field} END AS {$field}", $bindings);
+        }
+
+        // Filter dan urutan memakai plat dan driver yang sama dengan tampilan.
+        return DB::query()->fromSub($data->getQuery(), 'mko_trips')
             ->whereNotNull('kendaraan')
             ->where('kendaraan', '!=', '');
-        $this->applyOccupancyWindow($data, $tanggal, 'tanggal', 'durasi');
-        $data->groupBy(
-                'id_sampling',
-                'parsial',
-                'no_quotation',
-                'nama_perusahaan',
-                'tanggal',
-                'periode',
-                'jam_mulai',
-                'jam_selesai',
-                'kategori',
-                'durasi',
-                'status',
-                'driver',
-                'id_cabang',
-                'wilayah',
-                'kendaraan'
-            );
-
-        $this->applyCabangScope($data);
-
-        return $data;
     }
 
-    private function countJadwalSedangDigunakan(string $tanggal): int
+    private function transportAktualByTrip($fixed): array
     {
-        return (int) DB::query()
-            ->fromSub($this->jadwalSedangDigunakanQuery($tanggal)->getQuery(), 'mko_used')
-            ->distinct()
-            ->count('kendaraan');
+        if ($fixed->isEmpty()) {
+            return [];
+        }
+
+        $rows = IoPeralatanTim::query()
+            ->where('is_active', true)
+            ->whereIn('tanggal', $fixed->pluck('tanggal')->unique()->all())
+            ->orderByDesc('id')
+            ->get(['tanggal', 'petugas_key', 'batch_ids', 'kendaraan', 'driver']);
+
+        // Sama dengan resolveTransportDisplay: tanggal + tim, lalu batch jika tim tidak ditemukan.
+        $byTeam = [];
+        $byBatch = [];
+        foreach ($rows as $row) {
+            $date = $row->tanggal->toDateString();
+            $byTeam[$date][$row->petugas_key] = $row;
+            foreach (JadwalMobilisasiService::flattenBatchIds($row->batch_ids) as $id) {
+                $byBatch[$date][$id] = $byBatch[$date][$id] ?? $row;
+            }
+        }
+
+        $overrides = [];
+        foreach ($fixed as $trip) {
+            $key = IoPeralatanTimService::normalizePetugasKey($trip->sampler);
+            $io = $byTeam[$trip->tanggal][$key] ?? null;
+            if (!$io) {
+                foreach (JadwalMobilisasiService::flattenBatchIds($trip->batch_id) as $id) {
+                    if (isset($byBatch[$trip->tanggal][$id])) {
+                        $io = $byBatch[$trip->tanggal][$id];
+                        break;
+                    }
+                }
+            }
+
+            // Driver dan kendaraan bisa diisi terpisah di IO.
+            $actual = IoPeralatanTimService::formatTransportDisplay($io, null, null);
+            if ($actual['kendaraan_aktual'] !== null) {
+                $overrides['kendaraan'][$trip->id] = $actual['kendaraan_aktual'];
+            }
+            if ($actual['driver_aktual'] !== null) {
+                $overrides['driver'][$trip->id] = $actual['driver_aktual'];
+            }
+        }
+
+        return $overrides;
     }
 
     private function applyCabangScope($query): void
@@ -706,7 +689,7 @@ class MonitoringKendaraanOperasionalController extends Controller
 
     private function normalizePlatKey(?string $value): string
     {
-        return strtoupper(preg_replace('/[^A-Z0-9]/', '', (string) $value));
+        return preg_replace('/[^A-Z0-9]/', '', strtoupper((string) $value));
     }
 
     public function getOptions(Request $request)

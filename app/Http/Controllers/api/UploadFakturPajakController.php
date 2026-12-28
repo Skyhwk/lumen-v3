@@ -12,9 +12,11 @@ use App\Models\GenerateLink;
 use App\Models\Invoice;
 use App\Services\GenerateToken;
 use App\Http\Controllers\Controller;
+use App\Services\InvoiceMetaHistoryService;
 use App\Services\RenderInvoice;
 use App\Services\SendEmail;
 use App\Services\GetAtasan;
+use App\Services\SummaryInvoiceSync;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
@@ -142,6 +144,14 @@ class UploadFakturPajakController extends Controller
                 return response()->json(['error' => 'Invoice tidak ditemukan'], 404);
             }
 
+            // Faktur yang sudah dirilis tidak boleh diganti lewat upload biasa.
+            if (!empty($inv->faktur_released_at)) {
+                return response()->json([
+                    'error' => 'Faktur sudah dirilis',
+                    'message' => 'Faktur pajak sudah dirilis. Gunakan halaman Release Faktur Pajak (mode koreksi) untuk mengganti PDF.',
+                ], 422);
+            }
+
             // Pastikan folder invoice ada
             $folder = public_path('invoice-faktur');
             if (!file_exists($folder)) {
@@ -157,12 +167,18 @@ class UploadFakturPajakController extends Controller
                 'file_faktur' => $fileName,
                 'faktur_pajak' => $request->no_faktur,
             ]);
+            InvoiceMetaHistoryService::append($inv->no_invoice, InvoiceMetaHistoryService::ACTION_UPLOAD_FAKTUR, $this->karyawan);
 
             $this->generatePDF($inv->no_invoice);
             
             DB::commit();
 
-            
+            try {
+                SummaryInvoiceSync::upsertByNoInvoice($inv->no_invoice);
+            } catch (\Throwable $syncErr) {
+                // upload sudah sukses
+            }
+
             return response()->json([
                 'success'  => 'Sukses menyimpan file faktur',
             ]);

@@ -581,7 +581,7 @@ class ProcessAfterOrder
 
                 $linkRingkasan->update([
                     'id_token' => $tokenId,
-                    'link' => env('PORTALV4'). 'ringkasan-order/' . $token
+                    'link' => env('PORTALV4'). 'ringkasan-orders/' . $token
                 ]);
 
                 Log::channel('afterOrder')->info('Created new ringkasan order link', [

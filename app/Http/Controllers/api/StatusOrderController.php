@@ -318,8 +318,8 @@ class StatusOrderController extends Controller
                 }
             }
 
-            // COMPLETED = LHP Complete + Ada Invoice + Semua Invoice Lunas
-            return ($lhpCompleted && $hasInvoice && $allInvoicesPaid) ? 'completed' : 'incompleted';
+            // COMPLETED = LHP Complete + (Invoice ada dan lunas, atau biaya_akhir 0 tanpa invoice)
+            return $this->resolveOrderStatus($lhpCompleted, $hasInvoice, $allInvoicesPaid, $item->biaya_akhir);
 
         } else if ($mode == 'kontrak') {
             // 1. Check LHP untuk periode ini
@@ -368,11 +368,33 @@ class StatusOrderController extends Controller
                 }
             }
 
-            // COMPLETED = LHP Complete + Ada Invoice + Semua Invoice Lunas
-            return ($lhpCompleted && $hasInvoice && $allInvoicesPaid) ? 'completed' : 'incompleted';
+            // COMPLETED = LHP Complete + (Invoice ada dan lunas, atau biaya_akhir 0 tanpa invoice)
+            return $this->resolveOrderStatus($lhpCompleted, $hasInvoice, $allInvoicesPaid, $item->biaya_akhir);
         }
 
         return 'incompleted';
+    }
+
+    /**
+     * Order selesai jika LHP complete dan:
+     * - invoice ada serta semua lunas, atau
+     * - biaya_akhir 0 dan invoice belum dibuat.
+     */
+    private function resolveOrderStatus($lhpCompleted, $hasInvoice, $allInvoicesPaid, $biayaAkhir)
+    {
+        $invoiceSettled = $hasInvoice && $allInvoicesPaid;
+        $zeroBillWithoutInvoice = !$hasInvoice && $this->isZeroBiayaAkhir($biayaAkhir);
+
+        return ($lhpCompleted && ($invoiceSettled || $zeroBillWithoutInvoice)) ? 'completed' : 'incompleted';
+    }
+
+    private function isZeroBiayaAkhir($value): bool
+    {
+        if ($value === null || $value === '') {
+            return false;
+        }
+
+        return (float) $value == 0.0;
     }
 
     private function getNestedValue($array, $key, $mode = null)

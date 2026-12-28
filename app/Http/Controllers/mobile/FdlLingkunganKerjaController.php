@@ -370,14 +370,21 @@ class FdlLingkunganKerjaController extends Controller
                     $durasii = null;
                     if ($a == 'TSP (24 Jam)' || $a == 'Pb (24 Jam)' || $a == 'PM 10 (24 Jam)' || $a == 'PM 10 (8 Jam)' || $a == 'PM 2.5 (24 Jam)' || $a == 'PM 2.5 (8 Jam)') {
                         if ($request->shift_pengambilan == 'L25') {
+                            $durasiJam = $request->durasi[$in] ?? '';
+                            $durasiMenit = $request->durasi2[$in] ?? '';
+                            $hasJam = $durasiJam !== '' && $durasiJam != 0 && $durasiJam !== '-';
+                            $hasMenit = $durasiMenit !== '' && $durasiMenit != 0 && $durasiMenit !== '-';
+                            if (!$hasJam && !$hasMenit) {
+                                return response()->json([
+                                    'message' => 'Durasi pengambilan wajib di input',
+                                ], 401);
+                            }
                             $pengukuran = [
                                 'Flow' => $request->awal[$in],
                             ];
-                            if ($request->durasi[$in] != '' || $request->durasi2[$in] != '') {
-                                $jam = ($request->durasi[$in] != '' && $request->durasi[$in] != 0 && $request->durasi[$in] != '-') ? $request->durasi[$in] . ' Jam, ' : '';
-                                $menit = ($request->durasi2[$in] != '' && $request->durasi2[$in] != 0 && $request->durasi2[$in] != '-') ? $request->durasi2[$in] . ' Menit' : '';
-                                $durasii = $jam . $menit;
-                            }
+                            $jam = $hasJam ? $durasiJam . ' Jam, ' : '';
+                            $menit = $hasMenit ? $durasiMenit . ' Menit' : '';
+                            $durasii = $jam . $menit;
                         } else {
                             $pengukuran = [
                                 'Flow' => $request->awal[$in],

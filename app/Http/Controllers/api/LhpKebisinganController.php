@@ -88,6 +88,7 @@ class LhpKebisinganController extends Controller
 
             OrderDetail::where('cfr', $request->cfr)
                 ->where('is_active', true)
+                ->where('status', 3)
                 ->update([
                     'status' => 2,
                     'is_approve' => 0,

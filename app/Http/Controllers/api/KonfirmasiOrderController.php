@@ -515,8 +515,10 @@ class KonfirmasiOrderController extends Controller
 				throw new \Exception('Direktori penyimpanan tidak dapat ditulis');
 			}
 
-			if (!empty($request->filename)) {
+			$clearFilename = $this->requestFlagTrue($request, 'clear_filename');
+			$clearLampiranTitik = $this->requestFlagTrue($request, 'clear_lampiran_titik');
 
+			if (!empty($request->filename)) {
 				$base64Files = is_array($request->filename) ? $request->filename : [$request->filename];
 				foreach ($base64Files as $base64File) {
 					$result = $this->processAndSaveFile($base64File, $path, null);
@@ -525,10 +527,15 @@ class KonfirmasiOrderController extends Controller
 					}
 					$fileNames[] = $result['filename'];
 				}
+			} elseif ($clearFilename) {
+				// User sengaja menghapus seluruh dokumen approval — simpan kosong.
+				$fileNames = [];
+			} elseif ($konfirmasi->exists && !empty($konfirmasi->filename)) {
+				// Tidak diubah: pertahankan dokumen lama.
+				$fileNames = json_decode($konfirmasi->filename, true) ?? [];
 			}
 
 			if (!empty($request->lampiran_titik)) {
-
 				$base64Files = is_array($request->lampiran_titik) ? $request->lampiran_titik : [$request->lampiran_titik];
 				foreach ($base64Files as $base64File) {
 					$result = $this->processAndSaveFile($base64File, $path, 'lampiran_titik_');
@@ -537,12 +544,11 @@ class KonfirmasiOrderController extends Controller
 					}
 					$lampiranTitikNames[] = $result['filename'];
 				}
-			}
-
-			if (empty($fileNames) && $konfirmasi->exists && !empty($konfirmasi->filename)) {
-				$fileNames = json_decode($konfirmasi->filename, true) ?? [];
-			}
-			if (empty($lampiranTitikNames) && $konfirmasi->exists && !empty($konfirmasi->lampiran_titik)) {
+			} elseif ($clearLampiranTitik) {
+				// User sengaja menghapus seluruh lampiran titik — simpan kosong.
+				$lampiranTitikNames = [];
+			} elseif ($konfirmasi->exists && !empty($konfirmasi->lampiran_titik)) {
+				// Tidak diubah: pertahankan lampiran lama.
 				$lampiranTitikNames = json_decode($konfirmasi->lampiran_titik, true) ?? [];
 			}
 
@@ -577,12 +583,11 @@ class KonfirmasiOrderController extends Controller
 
 			$fileData = $this->extractBase64FileData($base64File);
 
-
-			if (!$fileData) {
-				return response()->json([
+			if (!$fileData || empty($fileData['extension'])) {
+				return [
 					'success' => false,
-					'message' => 'Format base64 tidak valid.'
-				], 401);
+					'message' => 'Format base64 tidak valid.',
+				];
 			}
 
 			$fileExtension = $fileData['extension'];
@@ -590,10 +595,10 @@ class KonfirmasiOrderController extends Controller
 
 			$allowedExtensions = ['pdf', 'jpg', 'jpeg', 'png'];
 			if (!in_array(strtolower($fileExtension), $allowedExtensions)) {
-				return response()->json([
+				return [
 					'success' => false,
-					'message' => 'Format file tidak didukung. Hanya PDF, JPG, JPEG, dan PNG yang diizinkan.'
-				], 401);
+					'message' => 'Format file tidak didukung. Hanya PDF, JPG, JPEG, dan PNG yang diizinkan.',
+				];
 			}
 
 			// Generate filename
@@ -680,10 +685,7 @@ class KonfirmasiOrderController extends Controller
 
 
 		if (!$fileExtension) {
-			return response()->json([
-				'success' => false,
-				'message' => 'Format base64 tidak valid.'
-			], 500);
+			return false;
 		}
 
 		return [
@@ -728,6 +730,18 @@ class KonfirmasiOrderController extends Controller
 		file_put_contents($outputPath, base64_decode($base64Content));
 
 		return true;
+	}
+
+	private function requestFlagTrue(Request $request, string $key): bool
+	{
+		$value = $request->input($key);
+		if ($value === null || $value === '') {
+			return false;
+		}
+
+		return filter_var($value, FILTER_VALIDATE_BOOLEAN)
+			|| $value === 1
+			|| $value === '1';
 	}
 
 	private function fillKonfirmasiData($konfirmasi, $request, $data, $fileNames, $lampiranTitikNames)

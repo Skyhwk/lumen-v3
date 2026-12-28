@@ -19,7 +19,12 @@ class MasterBakumutu extends Sector
         'nama_header',
         'durasi_pengukuran',
         'akreditasi',
+        'koreksi_o2',
         'is_active',
+    ];
+
+    protected $casts = [
+        'koreksi_o2' => 'decimal:4',
     ];
 
     public $timestamps = false;
