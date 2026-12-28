@@ -80,11 +80,11 @@ class TqcDirectApprovalService
                 return response()->json(['status' => false, 'message' => 'No. LHP wajib diisi.'], 422);
             }
 
-            $result = $this->validation->validateByNoLhp($noLhp, $this->menu);
+            $result = $this->validation->validateByNoLhp($noLhp, $this->menu, $this->resolveNoSampelList($request));
             if (empty($result['sample_ids'])) {
                 return response()->json([
                     'status' => false,
-                    'message' => 'Tidak ada sampel TQC siap approve untuk No. LHP tersebut.',
+                    'message' => 'Tidak ada sampel TQC siap approve untuk data tersebut.',
                 ], 404);
             }
 
@@ -132,13 +132,13 @@ class TqcDirectApprovalService
             $noLhp = $od->cfr ?? '';
         }
 
-        return $this->approveByNoLhp($request, $noLhp);
+        return $this->approveSamples($request, $noLhp);
     }
 
     public function handleApproveSelected(Request $request)
     {
         $noLhp = $this->resolveNoLhp($request);
-        $list = is_array($request->no_sampel_list) ? array_values(array_filter($request->no_sampel_list)) : [];
+        $list = $this->resolveNoSampelList($request);
         if ($noLhp === '' && $list !== []) {
             $first = $this->validation->querySamples($this->menu)
                 ->whereIn('no_sampel', $list)
@@ -146,24 +146,14 @@ class TqcDirectApprovalService
             $noLhp = $first->cfr ?? '';
         }
 
-        if ($list !== [] && $noLhp !== '') {
-            $expected = $this->validation->querySamples($this->menu)
-                ->where('cfr', $noLhp)
-                ->pluck('no_sampel')
-                ->unique()
-                ->sort()
-                ->values()
-                ->all();
-            $got = collect($list)->unique()->sort()->values()->all();
-            if ($expected !== $got) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Approval harus dilakukan untuk seluruh sampel pada No. LHP ' . $noLhp . '.',
-                ], 422);
-            }
+        if (count($list) !== 1) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Approve hanya berlaku untuk 1 sampel.',
+            ], 422);
         }
 
-        return $this->approveByNoLhp($request, $noLhp);
+        return $this->approveSamples($request, $noLhp, $list);
     }
 
     public function handleRejectSelected(Request $request)
@@ -175,16 +165,72 @@ class TqcDirectApprovalService
                 return response()->json(['message' => 'Sesi pengguna tidak valid.', 'success' => false], 401);
             }
 
-            $list = is_array($request->no_sampel_list) ? $request->no_sampel_list : [];
-            if ($list === [] && $request->filled('cfr')) {
-                $list = $this->validation->querySamples($this->menu)
-                    ->where('cfr', $request->cfr)
-                    ->pluck('no_sampel')
-                    ->all();
+            $list = $this->resolveNoSampelList($request);
+            if (count($list) !== 1) {
+                DB::rollBack();
+                return response()->json(['message' => 'Reject hanya berlaku untuk 1 sampel.', 'success' => false], 422);
             }
+
+            $samples = $this->validation->querySamples($this->menu)
+                ->whereIn('no_sampel', $list)
+                ->lockForUpdate()
+                ->get();
+
+            if ($samples->isEmpty()) {
+                DB::rollBack();
+                return response()->json(['message' => 'Sampel ' . $list[0] . ' tidak siap direject.', 'success' => false], 404);
+            }
+
+            foreach ($samples as $data) {
+                $data->status = 0;
+                $data->save();
+                HistoryAppReject::insert([
+                    'no_lhp' => $data->cfr,
+                    'no_sampel' => $data->no_sampel,
+                    'kategori_2' => $data->kategori_2,
+                    'kategori_3' => $data->kategori_3,
+                    'menu' => $this->menu,
+                    'status' => 'rejected',
+                    'rejected_at' => Carbon::now(),
+                    'rejected_by' => $this->karyawan,
+                ]);
+            }
+
+            DB::commit();
+            return response()->json([
+                'message' => 'Data berhasil direject.',
+                'success' => true,
+                'status' => 200,
+            ], 200);
+        } catch (\Throwable $th) {
+            DB::rollBack();
+            return response()->json([
+                'message' => 'Gagal mereject data: ' . $th->getMessage(),
+                'success' => false,
+                'status' => 500,
+            ], 500);
+        }
+    }
+
+    public function rejectData(Request $request)
+    {
+        DB::beginTransaction();
+        try {
+            if (!$this->karyawan) {
+                DB::rollBack();
+                return response()->json(['message' => 'Sesi pengguna tidak valid.', 'success' => false], 401);
+            }
+
+            $list = $this->validation->querySamples($this->menu)
+                ->where('cfr', $request->cfr ?? $request->no_lhp)
+                ->pluck('no_sampel')
+                ->unique()
+                ->values()
+                ->all();
+
             if ($list === []) {
                 DB::rollBack();
-                return response()->json(['message' => 'Pilih sampel untuk direject.', 'success' => false], 422);
+                return response()->json(['message' => 'Tidak ada sampel untuk direject.', 'success' => false], 422);
             }
 
             $samples = $this->validation->querySamples($this->menu)
@@ -223,19 +269,7 @@ class TqcDirectApprovalService
         }
     }
 
-    public function rejectData(Request $request)
-    {
-        $request->merge([
-            'no_sampel_list' => $this->validation->querySamples($this->menu)
-                ->where('cfr', $request->cfr ?? $request->no_lhp)
-                ->pluck('no_sampel')
-                ->all(),
-        ]);
-
-        return $this->handleRejectSelected($request);
-    }
-
-    private function approveByNoLhp(Request $request, string $noLhp)
+    private function approveSamples(Request $request, string $noLhp, array $noSampelList = [])
     {
         DB::beginTransaction();
         try {
@@ -251,17 +285,36 @@ class TqcDirectApprovalService
                 return response()->json(['status' => 'error', 'message' => 'No. LHP wajib diisi.'], 422);
             }
 
-            $samples = $this->validation->querySamples($this->menu)
+            $sampleQuery = $this->validation->querySamples($this->menu)
                 ->where('cfr', $noLhp)
-                ->lockForUpdate()
-                ->get();
+                ->lockForUpdate();
+
+            if ($noSampelList !== []) {
+                $sampleQuery->whereIn('no_sampel', $noSampelList);
+            }
+
+            $samples = $sampleQuery->get();
 
             if ($samples->isEmpty()) {
                 DB::rollBack();
                 return response()->json([
                     'status' => 'error',
-                    'message' => 'Tidak ada sampel siap approve untuk No. LHP ' . $noLhp,
+                    'message' => $noSampelList !== []
+                        ? 'Sampel yang dipilih tidak siap approve.'
+                        : 'Tidak ada sampel siap approve untuk No. LHP ' . $noLhp,
                 ], 404);
+            }
+
+            if ($noSampelList !== []) {
+                $found = $samples->pluck('no_sampel')->unique()->sort()->values()->all();
+                $requested = collect($noSampelList)->unique()->sort()->values()->all();
+                if ($found !== $requested) {
+                    DB::rollBack();
+                    return response()->json([
+                        'status' => 'error',
+                        'message' => 'Sebagian sampel tidak siap approve.',
+                    ], 422);
+                }
             }
 
             foreach ($samples as $sample) {
@@ -274,7 +327,7 @@ class TqcDirectApprovalService
                 }
             }
 
-            $validation = $this->validation->validateByNoLhp($noLhp, $this->menu);
+            $validation = $this->validation->validateByNoLhp($noLhp, $this->menu, $noSampelList);
 
             if (!empty($validation['requires_keterangan']) && $keterangan === '') {
                 DB::rollBack();
@@ -284,32 +337,8 @@ class TqcDirectApprovalService
                 ], 422);
             }
 
-            TqcApproval::where('no_lhp', $noLhp)
-                ->where('menu', $this->menu)
-                ->where('is_active', true)
-                ->lockForUpdate()
-                ->get();
-
-            TqcApproval::deactivateActive($noLhp, $this->menu, null);
-
             $first = $samples->first();
             $now = Carbon::now();
-
-            TqcApproval::create([
-                'no_lhp' => $noLhp,
-                'kategori_2' => $first->kategori_2,
-                'kategori_3' => $first->kategori_3,
-                'menu' => $this->menu,
-                'is_melebihi_baku_mutu' => (bool) $validation['is_melebihi_baku_mutu'],
-                'detail_pelanggaran' => $validation['detail_pelanggaran'] ?: null,
-                'keterangan' => $keterangan !== '' ? $keterangan : null,
-                'approved_by' => $this->karyawan,
-                'approved_at' => $now,
-                'rejected_by' => null,
-                'rejected_at' => null,
-                'is_active' => true,
-                'active_flag' => 1,
-            ]);
 
             foreach ($samples as $data) {
                 $data->status = 2;
@@ -326,16 +355,53 @@ class TqcDirectApprovalService
                 ]);
             }
 
+            $remaining = $this->validation->querySamples($this->menu)
+                ->where('cfr', $noLhp)
+                ->count();
+
+            if ($remaining === 0) {
+                TqcApproval::where('no_lhp', $noLhp)
+                    ->where('menu', $this->menu)
+                    ->where('is_active', true)
+                    ->lockForUpdate()
+                    ->get();
+
+                TqcApproval::deactivateActive($noLhp, $this->menu, null);
+
+                TqcApproval::create([
+                    'no_lhp' => $noLhp,
+                    'kategori_2' => $first->kategori_2,
+                    'kategori_3' => $first->kategori_3,
+                    'menu' => $this->menu,
+                    'is_melebihi_baku_mutu' => (bool) $validation['is_melebihi_baku_mutu'],
+                    'detail_pelanggaran' => $validation['detail_pelanggaran'] ?: null,
+                    'keterangan' => $keterangan !== '' ? $keterangan : null,
+                    'approved_by' => $this->karyawan,
+                    'approved_at' => $now,
+                    'rejected_by' => null,
+                    'rejected_at' => null,
+                    'is_active' => true,
+                    'active_flag' => 1,
+                ]);
+            }
+
             DB::commit();
+
+            $approvedList = $samples->pluck('no_sampel')->unique()->values()->all();
+            $message = count($approvedList) === 1
+                ? 'Sampel ' . $approvedList[0] . ' berhasil diapprove.'
+                : 'Data ' . $this->menu . ' No. LHP ' . $noLhp . ' berhasil diapprove (' . count($approvedList) . ' sampel).';
 
             return response()->json([
                 'status' => 'success',
                 'success' => true,
-                'message' => 'Data ' . $this->menu . ' No. LHP ' . $noLhp . ' berhasil diapprove (' . $samples->count() . ' sampel).',
+                'message' => $message,
                 'data' => [
                     'no_lhp' => $noLhp,
+                    'no_sampel_list' => $approvedList,
                     'is_melebihi_baku_mutu' => $validation['is_melebihi_baku_mutu'],
-                    'sample_count' => $samples->count(),
+                    'sample_count' => count($approvedList),
+                    'remaining_count' => $remaining,
                 ],
             ]);
         } catch (\Illuminate\Database\QueryException $qe) {
@@ -356,5 +422,19 @@ class TqcDirectApprovalService
     private function resolveNoLhp(Request $request): string
     {
         return trim((string) ($request->no_lhp ?? $request->cfr ?? ''));
+    }
+
+    private function resolveNoSampelList(Request $request): array
+    {
+        $list = $request->no_sampel_list ?? [];
+        if (!is_array($list)) {
+            $list = [];
+        }
+
+        if ($request->filled('no_sampel')) {
+            $list[] = $request->no_sampel;
+        }
+
+        return array_values(array_unique(array_filter(array_map('strval', $list))));
     }
 }
