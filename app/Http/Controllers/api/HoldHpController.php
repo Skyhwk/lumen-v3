@@ -12,18 +12,37 @@ use App\Http\Controllers\Controller;
 use App\Models\QuotationKontrakH;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
+use App\Services\DateColumnFilterService;
 
 class HoldHpController extends Controller
 {
     public function index(Request $request)
     {
-        if ($request->type == 'Hold') {
-            $data = HoldHp::with('orderHeader', 'orderHeader.quotationKontrakH', 'orderHeader.quotationNonKontrak')->where('is_hold', 1)->orderBy('hold_at', 'desc')->get();
-        } else {
-            $data = HoldHp::with('orderHeader', 'orderHeader.quotationKontrakH', 'orderHeader.quotationNonKontrak')->where('is_hold', 0)->orderBy('hold_at', 'desc')->get();
-        }
+        $isHold = $request->type == 'Hold' ? 1 : 0;
 
-        return Datatables::of($data)->make(true);
+        $query = HoldHp::query()
+            ->with('orderHeader', 'orderHeader.quotationKontrakH', 'orderHeader.quotationNonKontrak')
+            ->where('is_hold', $isHold)
+            ->orderByDesc('hold_at');
+
+        return Datatables::of($query)
+            ->filterColumn('order_header.id_pelanggan', function ($query, $keyword) {
+                $query->whereHas('orderHeader', function ($q) use ($keyword) {
+                    $q->where('id_pelanggan', 'like', '%' . $keyword . '%');
+                });
+            })
+            ->filterColumn('order_header.nama_perusahaan', function ($query, $keyword) {
+                $query->whereHas('orderHeader', function ($q) use ($keyword) {
+                    $q->where('nama_perusahaan', 'like', '%' . $keyword . '%');
+                });
+            })
+            ->filterColumn('order_header.konsultan', function ($query, $keyword) {
+                $query->whereHas('orderHeader', function ($q) use ($keyword) {
+                    $q->where('konsultan', 'like', '%' . $keyword . '%');
+                });
+            })
+            ->filterColumn('hold_at', DateColumnFilterService::datatablesFilter('hold_at'))
+            ->make(true);
     }
 
     public function getListOrder(Request $request)
