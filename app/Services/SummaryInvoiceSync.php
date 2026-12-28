@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\RecordPembayaranInvoice;
+use App\Models\Withdraw;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -166,7 +168,7 @@ class SummaryInvoiceSync
             'is_revisi' => $row->is_revisi,
             'no_orders' => $row->no_orders,
             'status_lunas' => $row->status_lunas,
-            'history' => json_encode([]),
+            'history' => json_encode(self::paymentHistory($noInvoice)),
             'updated_at' => Carbon::now(),
         ];
 
@@ -177,5 +179,54 @@ class SummaryInvoiceSync
         );
 
         return true;
+    }
+
+    /** Riwayat pembayaran; formatnya harus sama dengan command summary:invoice. */
+    private static function paymentHistory(string $noInvoice): array
+    {
+        $records = RecordPembayaranInvoice::with('sales_in_detail.header')
+            ->where('no_invoice', $noInvoice)
+            ->where('is_active', true)
+            ->orderByDesc('id')
+            ->get()
+            ->map(function ($item) {
+                $item = $item->toArray();
+
+                return [
+                    'batch_id' => $item['sales_in_detail']['header']['no_dokumen'] ?? 'data lama',
+                    'type' => 'record',
+                    'nilai_pembayaran' => $item['nilai_pembayaran'] ?? null,
+                    'nilai_pengurangan' => null,
+                    'jenis_pengurangan' => null,
+                    'tgl_pembayaran' => $item['tgl_pembayaran'] ?? null,
+                    'keterangan' => $item['keterangan'] ?? null,
+                    'created_by' => $item['created_by'] ?? null,
+                    'created_at' => $item['created_at'] ?? null,
+                ];
+            })
+            ->all();
+
+        $withdraws = Withdraw::with('sales_in_detail.header')
+            ->where('no_invoice', $noInvoice)
+            ->orderByDesc('id')
+            ->get()
+            ->map(function ($item) {
+                $item = $item->toArray();
+
+                return [
+                    'batch_id' => $item['sales_in_detail']['header']['no_dokumen'] ?? 'data lama',
+                    'type' => 'withdraw',
+                    'nilai_pembayaran' => null,
+                    'nilai_pengurangan' => $item['nilai_pembayaran'] ?? null,
+                    'jenis_pengurangan' => $item['keterangan_pelunasan'] ?? null,
+                    'tgl_pembayaran' => $item['created_at'] ?? null,
+                    'keterangan' => $item['keterangan_tambahan'] ?? null,
+                    'created_by' => $item['created_by'] ?? null,
+                    'created_at' => $item['created_at'] ?? null,
+                ];
+            })
+            ->all();
+
+        return array_merge($records, $withdraws);
     }
 }
