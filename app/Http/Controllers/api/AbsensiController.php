@@ -193,13 +193,15 @@ class AbsensiController extends Controller
             $startDate = $bulanYm . '-01';
             $nextDate = date('Y-m-d', strtotime($startDate . ' +1 month'));
             $geoIndex = $this->fetchMonthlyGeoIndex([$karyawanId], $startDate, $nextDate);
+            $workingDays = $this->fetchWorkingDayIndex($periode['year']);
             $data = (new MonthlyAbsensiDataBuilder())->buildForKaryawan(
                 $karyawanId,
                 $bulanYm,
                 false,
                 fn (array $row) => $this->coordinateMonthlyRow(
                     $row, $karyawanId, $row['tgl_masuk'], $row['tgl_keluar'], $geoIndex
-                )
+                ),
+                fn (string $date) => $this->shouldApplyCalendarLibur($date, $workingDays)
             );
             return response()->json([
                 'data' => $data,
@@ -209,13 +211,15 @@ class AbsensiController extends Controller
     // Tested - Clear
     private function dailyRows($employees, $date, $format = 'view')
     {
+        $yesterday = date('Y-m-d', strtotime($date . ' -1 day'));
         $tomorrow = date('Y-m-d', strtotime($date . ' +1 day'));
+        $holiday = $this->shouldApplyCalendarLibur($date, $this->fetchWorkingDayIndex(substr($date, 0, 4)));
         $rows = [];
         // Leave room for the date and status bindings on drivers limited to 999 parameters.
         foreach ($employees->chunk(950) as $chunk) {
             $ids = $chunk->pluck('id')->all();
-            $shifts = $this->fetchMonthlyShiftIndex($ids, $date, $date, true);
-            $punches = $this->fetchMonthlyPunchIndex($ids, $date, $tomorrow);
+            $shifts = $this->fetchMonthlyShiftIndex($ids, $yesterday, $date, true);
+            $punches = $this->fetchReportPunchIndex($ids, $date, $tomorrow);
             if ($format === 'view') {
                 $geo = $this->fetchMonthlyGeoIndex($ids, $date, $tomorrow);
                 $labels = HrAttendanceDayExcuseLabels::mapForKaryawans($ids, $date, $date);
@@ -223,12 +227,10 @@ class AbsensiController extends Controller
             foreach ($chunk as $key => $employee) {
                 $id = $employee->id;
                 $shift = $shifts[$id][$date] ?? null;
-                $punch = $punches[$id][$date] ?? null;
-                $row = $shift
-                    ? $this->dailyShiftRow($employee, $date, $shift, $punch, $punches[$id][$tomorrow] ?? null)
-                    : $this->dailyRegularRow($employee, $date, $punch, $format);
+                $row = $this->dailyReportRow($employee, $date, $holiday, $shift, $shifts[$id][$yesterday] ?? null,
+                    $punches[$id][$date] ?? null, $punches[$id][$tomorrow] ?? null, $format);
                 if ($format === 'view') {
-                    $row = $this->attachDailyPunchCoordinates($row, $id, $date, $geo);
+                    $row = $this->attachDailyPunchCoordinates($row, $id, $date, $geo, $shift);
                     $row = HrAttendanceDayExcuseLabels::attach($row, (int) $id, $labels);
                     $row['is_active'] = (bool) $employee->is_active;
                 }
@@ -237,6 +239,20 @@ class AbsensiController extends Controller
         }
 
         return $rows;
+    }
+
+    private function dailyReportRow($employee, $date, $holiday, $shift, $previous, $punch, $nextPunch, $format)
+    {
+        if ($holiday || MonthlyAbsensiDataBuilder::isRestDayShift($shift->shift ?? null)) {
+            $report = (new MonthlyAbsensiDataBuilder())->buildReportHolidayRow(
+                $employee, $date, $holiday, $shift, $previous, $punch->scans ?? collect(), $nextPunch->scans ?? collect()
+            );
+            return array_intersect_key($report, $this->emptyDailyRow($employee, $date, ''));
+        }
+
+        return $shift
+            ? $this->dailyShiftRow($employee, $date, $shift, $punch, $nextPunch)
+            : $this->dailyRegularRow($employee, $date, $punch, $format);
     }
 
     private function dailyRegularRow($employee, $date, $punch, $format)
@@ -255,7 +271,7 @@ class AbsensiController extends Controller
                 : ($format === 'view' ? '0h 0m' : '');
         }
 
-        return $this->applyCalendarLiburShift($row);
+        return $row;
     }
 
     private function emptyDailyRow($employee, $date, $shift)
@@ -274,10 +290,6 @@ class AbsensiController extends Controller
 
     private function dailyShiftRow($employee, $date, $schedule, $punch, $nextPunch)
     {
-        if ($this->shouldApplyCalendarLibur($date, $this->fetchWorkingDayIndex(substr($date, 0, 4)))) {
-            return $this->buildLiburAbsensiRow($employee->nik_karyawan, $employee->nama_lengkap, $date);
-        }
-
         $shift = $schedule->shift;
         $times = MasterShiftKaryawan::getShiftTimes((string) ($shift ?: 'SHREGULAR'));
         $inHm = MasterShiftKaryawan::normalizeHm($schedule->time_in);
@@ -286,10 +298,9 @@ class AbsensiController extends Controller
         $checkout = $outHm ? $outHm . ':00' : $times['out_hms'];
         $is24 = MasterShiftKaryawan::is24Jam($shift);
         $night = MasterShiftKaryawan::isNightShift($shift, $checkin, $checkout);
-        $rest = MonthlyAbsensiDataBuilder::isRestDayShift($shift);
-        $label = $is24 || $night || $rest ? strtoupper(trim((string) $shift)) : $shift;
+        $label = $is24 || $night ? strtoupper(trim((string) $shift)) : $shift;
         $row = $this->emptyDailyRow($employee, $date, $punch ? $label : (string) $label);
-        if (!$punch || $rest) {
+        if (!$punch) {
             return $row;
         }
 
@@ -314,21 +325,20 @@ class AbsensiController extends Controller
         $date = date('Y-m-d', strtotime($tanggal));
         $tomorrow = date('Y-m-d', strtotime($date . ' +1 day'));
         $schedule = (object) ['shift' => $shift, 'time_in' => $checkin, 'time_out' => $checkout];
-        $employee = (object) ['nik_karyawan' => $nik_karyawan, 'nama_lengkap' => $nama_lengkap];
-        if ($this->shouldApplyCalendarLibur($date, $this->fetchWorkingDayIndex(substr($date, 0, 4)))) {
-            return $this->buildLiburAbsensiRow($nik_karyawan, $nama_lengkap, $date);
-        }
-        if (MonthlyAbsensiDataBuilder::isRestDayShift($shift)) {
-            return $this->emptyDailyRow($employee, $date, strtoupper(trim($shift)));
-        }
-
-        $punches = $this->fetchMonthlyPunchIndex([$id], $date, $tomorrow);
+        $employee = (object) ['id' => $id, 'nik_karyawan' => $nik_karyawan, 'nama_lengkap' => $nama_lengkap];
+        $holiday = $this->shouldApplyCalendarLibur($date, $this->fetchWorkingDayIndex(substr($date, 0, 4)));
+        $punches = $this->fetchReportPunchIndex([$id], $date, $tomorrow);
+        $previous = null;
         if (isset($punches[$id][$date])) {
             // Standalone callers historically received the master identity when a punch exists.
-            $employee = MasterKaryawan::whereKey($id)->first(['nik_karyawan', 'nama_lengkap']) ?: $employee;
+            $employee = MasterKaryawan::whereKey($id)->first(['id', 'nik_karyawan', 'nama_lengkap']) ?: $employee;
+            if ($holiday || MonthlyAbsensiDataBuilder::isRestDayShift($shift)) {
+                $previous = ShiftKaryawan::where('karyawan_id', $id)->where('tanggal', date('Y-m-d', strtotime($date . ' -1 day')))->first();
+            }
         }
 
-        return $this->dailyShiftRow($employee, $date, $schedule, $punches[$id][$date] ?? null, $punches[$id][$tomorrow] ?? null);
+        return $this->dailyReportRow($employee, $date, $holiday, $schedule, $previous,
+            $punches[$id][$date] ?? null, $punches[$id][$tomorrow] ?? null, 'view');
     }
 
     public function exportAbsenDaily(Request $request)
@@ -458,6 +468,27 @@ class AbsensiController extends Controller
             $index[$row->karyawan_id][$row->tanggal] = $row;
         }
 
+        return $index;
+    }
+
+    private function fetchReportPunchIndex(array $karyawanIds, $startDate, $endDate)
+    {
+        // Keep the scan direction and source for holidays, and the legacy min/max for workdays.
+        $scans = Absensi::query()->whereIn('karyawan_id', $karyawanIds)
+            ->whereBetween('tanggal', [$startDate, $endDate])
+            ->orderBy('jam')
+            ->toBase()->get(['id', 'karyawan_id', 'tanggal', 'jam', 'status', 'kode_mesin', 'kode_kartu']);
+
+        $index = [];
+        foreach ($scans as $scan) {
+            $id = $scan->karyawan_id;
+            $date = $scan->tanggal;
+            if (!isset($index[$id][$date])) {
+                $index[$id][$date] = (object) ['min_jam' => $scan->jam, 'scans' => collect()];
+            }
+            $index[$id][$date]->max_jam = $scan->jam;
+            $index[$id][$date]->scans->push($scan);
+        }
         return $index;
     }
 
@@ -602,11 +633,10 @@ class AbsensiController extends Controller
         return $row;
     }
 
-    private function attachDailyPunchCoordinates(array $row, $karyawanId, $tanggal, array $geoIndex)
+    private function attachDailyPunchCoordinates(array $row, $karyawanId, $tanggal, array $geoIndex, $schedule)
     {
         $masukTanggal = date('Y-m-d', strtotime($tanggal));
-        $shift = strtoupper(trim((string) ($row['shift'] ?? '')));
-        $keluarTanggal = MasterShiftKaryawan::isOvernight($shift)
+        $keluarTanggal = MasterShiftKaryawan::isOvernight($schedule->shift ?? null, $schedule->time_in ?? null, $schedule->time_out ?? null)
             ? date('Y-m-d', strtotime($masukTanggal . ' +1 day'))
             : $masukTanggal;
 
@@ -724,22 +754,6 @@ class AbsensiController extends Controller
         return $this->workingDayIndexCache[$year];
     }
 
-    private function buildLiburAbsensiRow($nikKaryawan, $namaLengkap, $tanggal)
-    {
-        $tanggalKey = date('Y-m-d', strtotime($tanggal));
-
-        return [
-            'nama' => $nikKaryawan . ' - ' . $namaLengkap,
-            'tanggal' => $tanggalKey,
-            'hari' => self::hari($tanggalKey),
-            'masuk' => '',
-            'keluar' => '',
-            'selisih' => '',
-            'jam_kerja' => '',
-            'shift' => 'Libur',
-        ];
-    }
-
     private function isWeekendDate($tanggal)
     {
         if (empty($tanggal)) {
@@ -756,26 +770,6 @@ class AbsensiController extends Controller
         }
 
         return !self::isWeekendDate($tanggalKey);
-    }
-
-    private function applyCalendarLiburShift($row)
-    {
-        if (empty($row['tanggal'])) {
-            return $row;
-        }
-
-        $tanggalKey = date('Y-m-d', strtotime($row['tanggal']));
-        $workingDayIndex = $this->fetchWorkingDayIndex(date('Y', strtotime($tanggalKey)));
-
-        if (self::shouldApplyCalendarLibur($tanggalKey, $workingDayIndex)) {
-            $row['shift'] = 'Libur';
-            $row['masuk'] = '';
-            $row['keluar'] = '';
-            $row['selisih'] = '';
-            $row['jam_kerja'] = '';
-        }
-
-        return $row;
     }
 
     private function buildEmptyMonthlyRow($nikKaryawan, $namaLengkap, $tanggal, $shift = '')
@@ -813,7 +807,7 @@ class AbsensiController extends Controller
         ];
     }
 
-    private function resolveMonthlyDayRow($karyawan, $tanggal, $shiftIndex, $punchIndex, $workingDayIndex = null, array $geoIndex = [])
+    private function resolveMonthlyDayRow($karyawan, $tanggal, $shiftIndex, $punchIndex, $workingDayIndex = null, array $geoIndex = [], bool $isExport = false)
     {
         $tanggalKey = date('Y-m-d', strtotime($tanggal));
         $attach = function (array $row, $masukTanggal, $keluarTanggal) use ($karyawan, $geoIndex) {
@@ -824,19 +818,24 @@ class AbsensiController extends Controller
             $workingDayIndex = $this->fetchWorkingDayIndex(date('Y', strtotime($tanggalKey)));
         }
 
-        if (self::shouldApplyCalendarLibur($tanggalKey, $workingDayIndex)) {
-            return $attach(self::buildEmptyMonthlyRow($karyawan->nik_karyawan, $karyawan->nama_lengkap, $tanggalKey, 'Libur'), $tanggalKey, $tanggalKey);
-        }
-
         $shiftRow = isset($shiftIndex[$karyawan->id][$tanggal]) ? $shiftIndex[$karyawan->id][$tanggal] : null;
         $punch = self::getMonthlyPunch($punchIndex, $karyawan->id, $tanggal);
         $nextDate = date('Y-m-d', strtotime($tanggal . ' +1 day'));
         $nextPunch = self::getMonthlyPunch($punchIndex, $karyawan->id, $nextDate);
 
-        if ($shiftRow && MonthlyAbsensiDataBuilder::isRestDayShift($shiftRow->shift)) {
-            $shiftLabel = strtoupper(trim((string) $shiftRow->shift));
+        $holiday = self::shouldApplyCalendarLibur($tanggalKey, $workingDayIndex);
+        if ($holiday || MonthlyAbsensiDataBuilder::isRestDayShift($shiftRow->shift ?? null)) {
+            $label = $holiday ? 'Libur' : strtoupper(trim($shiftRow->shift));
+            $row = self::buildEmptyMonthlyRow($karyawan->nik_karyawan, $karyawan->nama_lengkap, $tanggalKey, $label);
+            if (!$isExport) {
+                return $attach($row, $tanggalKey, $tanggalKey);
+            }
 
-            return $attach(self::buildEmptyMonthlyRow($karyawan->nik_karyawan, $karyawan->nama_lengkap, $tanggal, $shiftLabel), $tanggal, $tanggal);
+            $previous = $shiftIndex[$karyawan->id][date('Y-m-d', strtotime($tanggal . ' -1 day'))] ?? null;
+            $report = (new MonthlyAbsensiDataBuilder())->buildReportHolidayRow(
+                $karyawan, $tanggal, $holiday, $shiftRow, $previous, $punch->scans ?? collect(), $nextPunch->scans ?? collect()
+            );
+            return $report + $row;
         }
 
         $shiftName = ($shiftRow && $shiftRow->shift) ? strtoupper(trim((string) $shiftRow->shift)) : 'SHREGULAR';
@@ -912,10 +911,10 @@ class AbsensiController extends Controller
             'nama_lengkap' => $namaLengkap,
         ];
 
-        return self::buildMonthlyAbsensiDataForKaryawans(collect([$karyawan]), $year, $month, $lastDay);
+        return self::buildMonthlyAbsensiDataForKaryawans(collect([$karyawan]), $year, $month, $lastDay, true);
     }
 
-    private function buildMonthlyAbsensiDataForKaryawans($karyawans, $year, $month, $lastDay)
+    private function buildMonthlyAbsensiDataForKaryawans($karyawans, $year, $month, $lastDay, bool $isExport = false)
     {
         if ($karyawans->isEmpty()) {
             return [];
@@ -924,8 +923,11 @@ class AbsensiController extends Controller
         $dates = self::getMonthlyDateRange($year, $month, $lastDay);
         $karyawanIds = $karyawans->pluck('id')->all();
 
-        $shiftIndex = self::fetchMonthlyShiftIndex($karyawanIds, $dates['startDate'], $dates['endDate']);
-        $punchIndex = self::fetchMonthlyPunchIndex($karyawanIds, $dates['startDate'], $dates['nextDate']);
+        $shiftStart = $isExport ? date('Y-m-d', strtotime($dates['startDate'] . ' -1 day')) : $dates['startDate'];
+        $shiftIndex = self::fetchMonthlyShiftIndex($karyawanIds, $shiftStart, $dates['endDate']);
+        $punchIndex = $isExport
+            ? $this->fetchReportPunchIndex($karyawanIds, $dates['startDate'], $dates['nextDate'])
+            : $this->fetchMonthlyPunchIndex($karyawanIds, $dates['startDate'], $dates['nextDate']);
         $geoIndex = $this->fetchMonthlyGeoIndex($karyawanIds, $dates['startDate'], $dates['nextDate']);
         $workingDayIndex = $this->fetchWorkingDayIndex($year);
         $labelMap = HrAttendanceDayExcuseLabels::mapForKaryawans($karyawanIds, $dates['startDate'], $dates['endDate']);
@@ -934,7 +936,7 @@ class AbsensiController extends Controller
         foreach ($karyawans as $karyawan) {
             for ($a = 1; $a <= $lastDay; $a++) {
                 $tanggal = $year . '-' . $dates['monthPadded'] . '-' . sprintf('%02d', $a);
-                $row = self::resolveMonthlyDayRow($karyawan, $tanggal, $shiftIndex, $punchIndex, $workingDayIndex, $geoIndex);
+                $row = self::resolveMonthlyDayRow($karyawan, $tanggal, $shiftIndex, $punchIndex, $workingDayIndex, $geoIndex, $isExport);
                 $data[] = HrAttendanceDayExcuseLabels::attach($row, (int) $karyawan->id, $labelMap);
             }
         }
@@ -1296,7 +1298,7 @@ class AbsensiController extends Controller
             $karyawans = self::filterBranchSupervisorKaryawansByBranch($allSupervisors, $branchId);
             $data = $karyawans->isEmpty()
                 ? []
-                : self::buildMonthlyAbsensiDataForKaryawans($karyawans, $year, $month, $lastDay);
+                : self::buildMonthlyAbsensiDataForKaryawans($karyawans, $year, $month, $lastDay, true);
 
             self::writeAbsensiExportGroupedByKaryawan($sheet, $data, $branchName);
             $sheet->setTitle($this->sanitizeSheetTitle($sheet, 'Branch Sup ' . $branchName, $spreadsheet));
@@ -1345,7 +1347,7 @@ class AbsensiController extends Controller
 
             $data = $karyawans->isEmpty()
                 ? []
-                : self::buildMonthlyAbsensiDataForKaryawans($karyawans, $year, $month, $lastDay);
+                : self::buildMonthlyAbsensiDataForKaryawans($karyawans, $year, $month, $lastDay, true);
             self::writeAbsensiExportGroupedByKaryawan($sheet, $data);
             $sheet->setTitle($this->sanitizeSheetTitle($sheet, $divisi->nama_divisi, $spreadsheet));
 
@@ -1440,7 +1442,7 @@ class AbsensiController extends Controller
                         ], 404);
                     }
 
-                    $data = self::buildMonthlyAbsensiDataForKaryawans($karyawans, $year, $month, $lastDay);
+                    $data = self::buildMonthlyAbsensiDataForKaryawans($karyawans, $year, $month, $lastDay, true);
                     self::writeAbsensiExportRows($sheet, $data);
 
                     $deptName = $karyawans[0]->nama_divisi ?: 'Departemen';
