@@ -27,12 +27,26 @@ class TqcApproval extends Sector
     public const MENU_EMISI_STB = 'TQC Emisi Sumber Tidak Bergerak';
     public const MENU_EMISI_ISO = 'TQC Emisi Isokinetik';
 
+    public const MENU_KEBISINGAN = 'TQC Kebisingan';
+    public const MENU_KEBISINGAN_PERSONAL = 'TQC Kebisingan Personal';
+    public const MENU_PENCAHAYAAN = 'TQC Pencahayaan';
+    public const MENU_GETARAN = 'TQC Getaran';
+    public const MENU_GETARAN_PERSONAL = 'TQC Getaran Personal';
+    public const MENU_IKLIM_KERJA = 'TQC Iklim Kerja';
+    public const MENU_MEDAN_MAGNET = 'TQC Medan Magnet';
+    public const MENU_GELOMBANG_MIKRO = 'TQC Gelombang Mikro';
+    public const MENU_SINAR_UV = 'TQC Sinar UV';
+    public const MENU_EMISI_KENDARAAN = 'TQC Emisi Kendaraan';
+
     public const KATEGORI_2_UDARA = '4-Udara';
     public const KATEGORI_2_EMISI = '5-Emisi';
     public const KATEGORI_3_ULK = '27-Udara Lingkungan Kerja';
     public const KATEGORI_3_ULH = '11-Udara Ambient';
     public const KATEGORI_3_EMISI_STB = '34-Emisi Sumber Tidak Bergerak';
     public const KATEGORI_3_EMISI_ISO = '119-Emisi Isokinetik';
+    public const KATEGORI_3_PENCAHAYAAN = '28-Pencahayaan';
+    public const KATEGORI_3_IKLIM = '21-Iklim Kerja';
+    public const KATEGORI_3_KEBISINGAN_PERSONAL = '23-Kebisingan';
 
     public function scopeActive($query)
     {

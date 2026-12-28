@@ -582,6 +582,48 @@ class TqcBakuMutuValidationService
     /**
      * @return bool|null true = melebihi, false = memenuhi, null = tidak bisa dibanding
      */
+    /**
+     * Direct: angka tunggal baku mutu mengikuti jenis default kategori
+     * (max = batas atas, min = batas bawah). Operator/range tetap dari parser.
+     *
+     * @return bool|null true = tidak memenuhi, false = memenuhi, null = tidak bisa dibanding
+     */
+    public function compareWithDefaultJenis($hasilUji, $bakuMutu, string $defaultJenis = 'max'): ?bool
+    {
+        $baku = $this->parseBakuMutuExpression((string) $bakuMutu);
+        if ($baku !== null && ($baku['type'] ?? '') === 'eq' && $defaultJenis === 'min') {
+            $hasil = $this->parseNumericExpression((string) $hasilUji);
+            if ($hasil === null) {
+                return null;
+            }
+
+            return !$this->satisfiesLowerBound($hasil['value'], $hasil['op'], $baku['value'], true);
+        }
+
+        return $this->compareValues($hasilUji, $bakuMutu);
+    }
+
+    public function detectJenisPersyaratan($bakuMutu, string $defaultJenis = 'max'): string
+    {
+        $baku = $this->parseBakuMutuExpression((string) $bakuMutu);
+        if ($baku === null) {
+            return $defaultJenis;
+        }
+
+        $type = $baku['type'] ?? '';
+        if ($type === 'range') {
+            return 'range';
+        }
+        if ($type === 'gt' || $type === 'gte') {
+            return 'min';
+        }
+        if ($type === 'lt' || $type === 'lte') {
+            return 'max';
+        }
+
+        return $defaultJenis === 'min' ? 'min' : 'max';
+    }
+
     public function compareValues($hasilUji, $bakuMutu): ?bool
     {
         $hasil = $this->parseNumericExpression((string) $hasilUji);
@@ -598,13 +640,26 @@ class TqcBakuMutuValidationService
             case 'range':
                 $min = $baku['min'];
                 $max = $baku['max'];
-                if ($hasilOp === '<' || $hasilOp === '<=') {
-                    return !$this->satisfiesLowerBound($hasilValue, $hasilOp, $min, true);
+                // Hasil dengan operator: gunakan nilai numerik sebagai titik banding
+                if ($hasilValue < $min || $hasilValue > $max) {
+                    // Kasus khusus: hasil "< X" dan X masih di dalam / di bawah max bisa memenuhi
+                    if ($hasilOp === '<' || $hasilOp === '<=') {
+                        // nilai aktual pasti < hasilValue; jika hasilValue <= max dan bisa >= min?
+                        // Ambil pendekatan konservatif: jika upper-bound hasil masih bisa di luar range bawah
+                        if ($hasilValue < $min) {
+                            return true; // pasti di bawah min
+                        }
+                        return false;
+                    }
+                    if ($hasilOp === '>' || $hasilOp === '>=') {
+                        if ($hasilValue > $max) {
+                            return true;
+                        }
+                        return false;
+                    }
+                    return true;
                 }
-                if ($hasilOp === '>' || $hasilOp === '>=') {
-                    return !$this->satisfiesUpperBound($hasilValue, $hasilOp, $max, true);
-                }
-                return $hasilValue < $min || $hasilValue > $max;
+                return false;
 
             case 'lt': // baku < X  → hasil harus < X
                 return !$this->satisfiesUpperBound($hasilValue, $hasilOp, $baku['value'], false);
@@ -629,9 +684,25 @@ class TqcBakuMutuValidationService
 
     private function satisfiesUpperBound(float $hasilValue, string $hasilOp, float $limit, bool $inclusive): bool
     {
-        if ($hasilValue === $limit) {
-            // ">5" pasti melebihi batas maksimum 5, sedangkan nilai tepat 5 masih diizinkan.
-            return $hasilOp !== '>' && ($inclusive || in_array($hasilOp, ['<', '<='], true));
+        if ($hasilOp === '<' || $hasilOp === '<=') {
+            // hasil aktual < hasilValue; jika hasilValue <= limit maka aman
+            if ($inclusive) {
+                return $hasilValue <= $limit;
+            }
+            return $hasilValue <= $limit;
+        }
+
+        if ($hasilOp === '>' || $hasilOp === '>=') {
+            // hanya tahu hasil > hasilValue; tidak bisa pastikan ≤ limit kecuali hasilValue sudah > limit
+            if ($hasilValue > $limit || (!$inclusive && $hasilValue >= $limit)) {
+                return false;
+            }
+            // ambigu — anggap tidak bisa dipastikan memenuhi; treat sebagai memenuhi hanya jika jelas
+            return $hasilValue <= $limit;
+        }
+
+        if ($inclusive) {
+            return $hasilValue <= $limit;
         }
 
         return $hasilValue < $limit;
@@ -639,8 +710,22 @@ class TqcBakuMutuValidationService
 
     private function satisfiesLowerBound(float $hasilValue, string $hasilOp, float $limit, bool $inclusive): bool
     {
-        if ($hasilValue === $limit) {
-            return $hasilOp !== '<' && ($inclusive || in_array($hasilOp, ['>', '>='], true));
+        if ($hasilOp === '>' || $hasilOp === '>=') {
+            if ($inclusive) {
+                return $hasilValue >= $limit;
+            }
+            return $hasilValue >= $limit;
+        }
+
+        if ($hasilOp === '<' || $hasilOp === '<=') {
+            if ($hasilValue < $limit || (!$inclusive && $hasilValue <= $limit)) {
+                return false;
+            }
+            return $hasilValue >= $limit;
+        }
+
+        if ($inclusive) {
+            return $hasilValue >= $limit;
         }
 
         return $hasilValue > $limit;
