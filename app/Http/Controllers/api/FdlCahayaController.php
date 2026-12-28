@@ -191,10 +191,10 @@ class FdlCahayaController extends Controller
                 
 
                 if(!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
-                    return (object)[
-                        'message'=> 'Formula is Coming Soon parameter : '.$request->parameter.'',
-                        'status' => 404
-                    ];
+                    DB::rollback();
+                    return response()->json([
+                        'message' => 'Formula is Coming Soon parameter : ' . $parameter->nama_lab,
+                    ], 404);
                 }
 
                 $headCaha = PencahayaanHeader::where('no_sampel', $no_sample)->first();
@@ -253,7 +253,7 @@ class FdlCahayaController extends Controller
                     'created_by' => $this->karyawan,
                 ]);
 
-                app(NotificationFdlService::class)->sendApproveNotification('Cahaya', $data->no_sampel, $this->karyawan, $data->created_by);
+                // app(NotificationFdlService::class)->sendApproveNotification('Cahaya', $data->no_sampel, $this->karyawan, $data->created_by);
 
                 if ($parameter->id == 309) {
                     $check = DB::table("data_lapangan_cahaya")->where("no_sampel", $no_sample)->where('is_approve', 1)->first();
