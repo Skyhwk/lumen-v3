@@ -545,7 +545,7 @@ class DraftUdaraPencahayaanController extends Controller
                     'data' => $data_entry,
                     'next_page' => $data_custom,
                     'keterangan' => [
-                        '▲ Hasil Uji berada di bawah yang diperbolehkan.',
+                        '▲ Hasil pengujian berada di bawah nilai standar minimum yang dipersyaratkan.',
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
                         'ẍ Parameter belum terakreditasi.',
                     ],
@@ -591,7 +591,7 @@ class DraftUdaraPencahayaanController extends Controller
                 'data' => $mainData,
                 'next_page' => $otherRegulations,
                 'keterangan' => [
-                    '▲ Hasil Uji berada di bawah yang diperbolehkan.',
+                    '▲ Hasil pengujian berada di bawah nilai standar minimum yang dipersyaratkan.',
                     '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
                     'ẍ Parameter belum terakreditasi.',
                 ],
