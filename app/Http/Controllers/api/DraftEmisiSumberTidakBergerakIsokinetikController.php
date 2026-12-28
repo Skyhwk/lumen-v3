@@ -196,6 +196,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                     $detail->spesifikasi_metode = $request->spesifikasi_metode[$key] ?? null;
                     $detail->satuan             = $request->satuan[$key] ?? null;
                     $detail->baku_mutu          = $request->baku_mutu[$key] ?? null;
+                    $detail->attr               = $request->attr[$key] ?? null;
 
                     $detail->save();
 
@@ -218,6 +219,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                             $custom->spesifikasi_metode = $request->custom_methode[$page][$param] ?? null;
                             $custom->satuan             = $request->custom_satuan[$page][$param] ?? null;
                             $custom->baku_mutu          = $request->custom_baku_mutu[$page][$param] ?? null;
+                            $custom->attr               = $request->custom_attr[$page][$param] ?? null;
                             $custom->save();
                         }
                     }
@@ -398,6 +400,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                         'methode'       => $val['spesifikasi_metode'],
                         'baku_mutu'     => $val['baku_mutu'],
                         'akr'           => $val['akr'],
+                        'attr'          => $val['attr'],
                     ];
 
                     $methodUsed[] = $val['spesifikasi_metode'];
@@ -461,6 +464,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                         'baku_mutu' => $val['baku_mutu'],
                                         'satuan' => $val['satuan'],
                                         'spesifikasi_method' => $val['spesifikasi_metode'] ?? '-',
+                                        'attr' => $val['attr'],
                                     ];
                                 } elseif ($page == count($regulasi_custom)) {
                                     $additionPage2[] = [
@@ -469,6 +473,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                         'baku_mutu' => $val['baku_mutu'],
                                         'satuan' => $val['satuan'],
                                         'spesifikasi_method' => $val['spesifikasi_metode'] ?? '-',
+                                        'attr' => $val['attr'],
                                     ];
                                 } else {
                                     $data_custom[$id_regulasi][] = [
@@ -482,6 +487,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                         'methode'       => $val['spesifikasi_metode'],
                                         'baku_mutu'     => $val['baku_mutu'],
                                         'akr'           => $val->akr,
+                                        'attr'          => $val['attr'],
                                     ];
                                 }
                             }
@@ -577,6 +583,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                     'baku_mutu' => '-',
                                     'satuan' => 'g/gmol',
                                     'spesifikasi_method' => 'SNI 7117.15:2009',
+                                    'attr' => '',
                                 ];
                             }
                             // kadar_uap_air
@@ -587,6 +594,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                     'baku_mutu' => '-',
                                     'satuan' => '%',
                                     'spesifikasi_method' => 'SNI 7117.16:2009',
+                                    'attr' => '',
                                 ];
                             }
                             // kecepatan_volumetrik_aktual
@@ -597,6 +605,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                     'baku_mutu' => '-',
                                     'satuan' => 'm³/s',
                                     'spesifikasi_method' => 'SNI 7117.14:2009',
+                                    'attr' => '',
                                 ];
                             }
                             // traverse_poin_partikulat
@@ -607,6 +616,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                     'baku_mutu' => '-',
                                     'satuan' => '-',
                                     'spesifikasi_method' => 'SNI 7117.13:2009',
+                                    'attr' => '',
                                 ];
                             }
                             // persen_sampling_isokinetik
@@ -617,6 +627,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                                     'baku_mutu' => '90-110',
                                     'satuan' => '%',
                                     'spesifikasi_method' => 'SNI 7117.17:2009',
+                                    'attr' => '',
                                 ];
                             }
 
@@ -706,6 +717,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                 ? (str_contains($bakumutu->akreditasi, 'AKREDITASI') ? '' : 'ẍ')
                 : 'ẍ'
             ),
+            'attr'          => '',
         ];
 
         if ($bakumutu && $bakumutu->method) {
@@ -719,6 +731,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
             $entry['terkoreksi'] = '-';
             $entry['methode'] = '-';
             $entry['baku_mutu'] = ['-'];
+            $entry['attr'] = '';
         }
 
         return $entry;
@@ -814,6 +827,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                 'baku_mutu' => '-',
                 'satuan' => $satuan,
                 'spesifikasi_method' => $method,
+                'attr' => '',
             ];
         }
 
