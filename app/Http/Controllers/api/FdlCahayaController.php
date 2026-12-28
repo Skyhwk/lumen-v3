@@ -188,12 +188,11 @@ class FdlCahayaController extends Controller
                     ->where('id_parameter', $parameter->id)
                     ->process();
 
-
                 if (!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
-                    return (object)[
-                        'message' => 'Formula is Coming Soon parameter : ' . $request->parameter . '',
-                        'status' => 404
-                    ];
+                    DB::rollback();
+                    return response()->json([
+                        'message' => 'Formula is Coming Soon parameter : ' . $parameter->nama_lab,
+                    ], 404);
                 }
 
                 $headCaha = PencahayaanHeader::where('no_sampel', $no_sample)->first();

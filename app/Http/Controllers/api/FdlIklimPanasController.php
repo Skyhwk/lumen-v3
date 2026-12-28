@@ -213,10 +213,10 @@ class FdlIklimPanasController extends Controller
 
 
                     if (!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
-                        return (object) [
-                            'message' => 'Formula is Coming Soon parameter : ' . $request->parameter . '',
-                            'status' => 404
-                        ];
+                        DB::rollback();
+                        return response()->json([
+                            'message' => 'Formula is Coming Soon parameter : ' . $parameter->nama_lab,
+                        ], 404);
                     }
 
                     $headUdara = IklimHeader::where('no_sampel', $no_sample)->where('is_active', true)->first();
@@ -265,6 +265,7 @@ class FdlIklimPanasController extends Controller
 
                 if (isset($data_kalkulasi) && is_array($data_kalkulasi)) {
                     $inputAnalis = DataLapanganIklimPanas::where('no_sampel', $no_sample)
+                        ->orderBy('id')
                         ->get([
                             'id',
                             'shift_pengujian',
@@ -285,7 +286,8 @@ class FdlIklimPanasController extends Controller
                         'is_personal' => false,
                         'jenis_pengujian' => 'Iklim Panas',
                         'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
-                        'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_iklim_panas', $data->id),
+                        // Id shift terkecil, supaya referensi tidak bergantung urutan approve
+                        'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_iklim_panas', $inputAnalis[0]['id']),
                         'percobaan_ke' => 1,
                         'input_analis' => $inputAnalis,
                         'hasil_analisa' => [
