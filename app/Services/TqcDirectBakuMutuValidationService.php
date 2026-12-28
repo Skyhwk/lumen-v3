@@ -148,14 +148,17 @@ class TqcDirectBakuMutuValidationService
         return $query;
     }
 
-    public function validateByNoLhp(string $noLhp, string $menu): array
+    public function validateByNoLhp(string $noLhp, string $menu, array $noSampelList = []): array
     {
-        $samples = $this->querySamples($menu)
+        $query = $this->querySamples($menu)
             ->where('cfr', $noLhp)
-            ->orderBy('id')
-            ->get();
+            ->orderBy('id');
 
-        return $this->buildResult($noLhp, $menu, $samples);
+        if ($noSampelList !== []) {
+            $query->whereIn('no_sampel', $noSampelList);
+        }
+
+        return $this->buildResult($noLhp, $menu, $query->get());
     }
 
     /**
