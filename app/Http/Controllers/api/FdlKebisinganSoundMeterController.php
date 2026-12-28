@@ -17,6 +17,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Yajra\Datatables\Datatables;
+use Exception;
+use App\Services\HasilAnalisaUdaraService;
 
 class FdlKebisinganSoundMeterController extends Controller
 {
@@ -97,6 +99,7 @@ class FdlKebisinganSoundMeterController extends Controller
 
         DB::beginTransaction();
         try {
+            $hasilService = app(HasilAnalisaUdaraService::class);
             $data = DataLapanganKebisinganBySoundMeter::where('id', $request->id)->first();
             if (!$data) {
                 DB::rollBack();
@@ -117,45 +120,85 @@ class FdlKebisinganSoundMeterController extends Controller
                 return response()->json(['message' => 'Data pembacaan sound meter belum tersedia'], 422);
             }
 
-            $header = KebisinganHeader::where('no_sampel', $data->no_sampel)
-                ->where('id_parameter', $parameterInfo['id'])
-                ->where('is_active', true)
-                ->first();
+            // $header = KebisinganHeader::where('no_sampel', $data->no_sampel)
+            //     ->where('id_parameter', $parameterInfo['id'])
+            //     ->where('is_active', true)
+            //     ->first();
 
-            if (!$header) {
-                $header = new KebisinganHeader();
-                $header->created_by = $this->karyawan;
-                $header->created_at = Carbon::now()->format('Y-m-d H:i:s');
-            }
+            // if (!$header) {
+            //     $header = new KebisinganHeader();
+            //     $header->created_by = $this->karyawan;
+            //     $header->created_at = Carbon::now()->format('Y-m-d H:i:s');
+            // }
 
-            $header->no_sampel = $data->no_sampel;
-            $header->no_sampel_lama = $data->no_sampel_lama;
-            $header->id_parameter = $parameterInfo['id'];
-            $header->parameter = $parameterInfo['nama'];
-            $header->leq = $calculation['leq'];
-            $header->ls = $calculation['ls'];
-            $header->lm = $calculation['lm'];
-            $header->min = $calculation['min'];
-            $header->max = $calculation['max'];
-            $header->data_per_shift = json_encode($calculation['data_per_shift']);
-            $header->suhu_udara = $data->suhu_udara;
-            $header->kelembapan_udara = $data->kelembapan_udara;
-            $header->is_approved = true;
-            $header->approved_by = $this->karyawan;
-            $header->approved_at = Carbon::now()->format('Y-m-d H:i:s');
-            $header->save();
+            // $header->no_sampel = $data->no_sampel;
+            // $header->no_sampel_lama = $data->no_sampel_lama;
+            // $header->id_parameter = $parameterInfo['id'];
+            // $header->parameter = $parameterInfo['nama'];
+            // $header->leq = $calculation['leq'];
+            // $header->ls = $calculation['ls'];
+            // $header->lm = $calculation['lm'];
+            // $header->min = $calculation['min'];
+            // $header->max = $calculation['max'];
+            // $header->data_per_shift = json_encode($calculation['data_per_shift']);
+            // $header->suhu_udara = $data->suhu_udara;
+            // $header->kelembapan_udara = $data->kelembapan_udara;
+            // $header->is_approved = true;
+            // $header->approved_by = $this->karyawan;
+            // $header->approved_at = Carbon::now()->format('Y-m-d H:i:s');
+            // $header->save();
 
-            $wsValue = WsValueUdara::where('no_sampel', $data->no_sampel)->where('is_active', true)->first();
-            if (!$wsValue) {
-                $wsValue = new WsValueUdara();
-            }
+            // $wsValue = WsValueUdara::where('no_sampel', $data->no_sampel)->where('is_active', true)->first();
+            // if (!$wsValue) {
+            //     $wsValue = new WsValueUdara();
+            // }
 
-            $wsValue->id_po = $orderDetail->id;
-            $wsValue->no_sampel = $data->no_sampel;
-            $wsValue->id_kebisingan_header = $header->id;
-            $wsValue->hasil1 = $calculation['hasil1'];
-            $wsValue->satuan = 'dBA';
-            $wsValue->save();
+            // $wsValue->id_po = $orderDetail->id;
+            // $wsValue->no_sampel = $data->no_sampel;
+            // $wsValue->id_kebisingan_header = $header->id;
+            // $wsValue->hasil1 = $calculation['hasil1'];
+            // $wsValue->satuan = 'dBA';
+            // $wsValue->save();
+
+            $approvedAt = Carbon::now()->format('Y-m-d H:i:s');
+
+            $inputAnalis = [
+                'suhu_udara' => $data->suhu_udara,
+                'kelembapan_udara' => $data->kelembapan_udara,
+                'data_per_shift' => $calculation['data_per_shift'],
+            ];
+
+            $hasilService->simpan([
+                'id_order_detail' => $orderDetail->id,
+                'no_sampel' => $orderDetail->no_sampel,
+                'no_sampel_lama' => $data->no_sampel_lama ?? null,
+                'id_parameter' => $parameterInfo['id'],
+                'nama_parameter' => $parameterInfo['nama'],
+                'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                'is_personal' => false,
+                'jenis_pengujian' => 'Kebisingan Sound Meter',
+                'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_kebisingan_by_sound_meter', $data->id),
+                'percobaan_ke' => 1,
+                'input_analis' => $inputAnalis,
+                'hasil_analisa' => [
+                    'hasil1' => $calculation['hasil1'],
+                    'satuan' => 'dBA',
+                    'leq' => $calculation['leq'],
+                    'ls' => $calculation['ls'],
+                    'lm' => $calculation['lm'],
+                    'min' => $calculation['min'],
+                    'max' => $calculation['max'],
+                    'suhu_udara' => $data->suhu_udara,
+                    'kelembapan_udara' => $data->kelembapan_udara,
+                    'shift_summary' => $calculation['shift_summary'],
+                    'data_per_shift' => $calculation['data_per_shift'],
+                ],
+                'is_approved' => 1,
+                'approved_atasan_by' => $this->karyawan,
+                'approved_atasan_at' => $approvedAt,
+                'created_by' => $this->karyawan,
+            ]);
 
             if (Schema::hasColumn($data->getTable(), 'is_approved')) {
                 $data->is_approved = true;
@@ -164,7 +207,7 @@ class FdlKebisinganSoundMeterController extends Controller
                 $data->is_approve = true;
             }
             $data->approved_by = $this->karyawan;
-            $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
+            $data->approved_at = $approvedAt;
             $data->rejected_at = null;
             $data->rejected_by = null;
             $data->save();
@@ -214,7 +257,7 @@ class FdlKebisinganSoundMeterController extends Controller
     public function rejectData(Request $request)
     {
         if (!isset($request->id) || $request->id == null) {
-            
+
             try {
                 app(\App\Services\RejectFdlService::class)->recordReject(
                     $data,
@@ -321,7 +364,7 @@ class FdlKebisinganSoundMeterController extends Controller
             DetailSoundMeter::where('no_sampel', $request->no_sampel_lama)->update([
                 'no_sampel' => $request->no_sampel_baru,
             ]);
-                FdlOrderDetailNoSampelSync::afterRename($request->no_sampel_lama, $request->no_sampel_baru);
+            FdlOrderDetailNoSampelSync::afterRename($request->no_sampel_lama, $request->no_sampel_baru);
 
 
             $data->no_sampel = $request->no_sampel_baru;
@@ -495,10 +538,10 @@ class FdlKebisinganSoundMeterController extends Controller
             if ($detail_sound_meter->isNotEmpty()) {
                 $min_timestamp = $detail_sound_meter->min('timestamp');
                 $max_timestamp = $detail_sound_meter->max('timestamp');
-               Carbon::setLocale('id');
-                $start =Carbon::parse($min_timestamp);
-                $end =Carbon::parse($max_timestamp);
-                
+                Carbon::setLocale('id');
+                $start = Carbon::parse($min_timestamp);
+                $end = Carbon::parse($max_timestamp);
+
                 $jam_pengukuran = $start->format('H:i') . ' - ' . $end->format('H:i') . ' (' . $end->translatedFormat('j F Y') . ')';
             }
 
@@ -519,12 +562,12 @@ class FdlKebisinganSoundMeterController extends Controller
                 }
             }
 
-            if(!$data_lapangan){
+            if (!$data_lapangan) {
                 return response()->json([
                     'message' => 'Silahkan lakukan input data lapangan terlebih dahulu',
                 ], 404);
             }
-            
+
             $data = [
                 'no_sampel' => $request->no_sampel,
                 'no_order' => $order_detail->no_order ?? null,
@@ -541,7 +584,6 @@ class FdlKebisinganSoundMeterController extends Controller
             ];
 
             return response()->json($data, 200);
-
         } catch (\Exception $th) {
             return response()->json([
                 'message' => $th->getMessage(),
@@ -551,7 +593,8 @@ class FdlKebisinganSoundMeterController extends Controller
         }
     }
 
-    public function approveFdl(Request $request){
+    public function approveFdl(Request $request)
+    {
         DB::beginTransaction();
         try {
             $fdl = DataLapanganKebisinganBySoundMeter::where('no_sampel', $request->no_sampel)->first();
@@ -579,7 +622,6 @@ class FdlKebisinganSoundMeterController extends Controller
                         'message' => 'Parameter tidak valid',
                     ], 400);
                 }
-
             } else {
                 return response()->json([
                     'message' => 'OrderDetail tidak ditemukan',
@@ -588,7 +630,7 @@ class FdlKebisinganSoundMeterController extends Controller
 
             $parameter = Parameter::where('nama_lab', $parameterValue)->first();
 
-            if(!$header){
+            if (!$header) {
                 return response()->json([
                     'message' => 'Silahkan lakukan kalkulasi data terlebih dahulu',
                 ], 404);
@@ -598,19 +640,19 @@ class FdlKebisinganSoundMeterController extends Controller
             $header->parameter  = $parameter->nama;
             $header->is_approved = true;
             $header->approved_by = $this->karyawan;
-            $header->approved_at = Carbon::now();   
+            $header->approved_at = Carbon::now();
             $header->save();
-            
+
             $fdl->is_approved = true;
             $fdl->approved_by = $this->karyawan;
-            $fdl->approved_at = Carbon::now();   
+            $fdl->approved_at = Carbon::now();
             $fdl->save();
-            
+
             DB::commit();
             return response()->json([
                 'message' => 'Data FDL berhasil di-approve',
             ], 200);
-            
+
             DB::rollBack();
             return response()->json([
                 'message' => 'Data FDL tidak ditemukan',
@@ -640,8 +682,4 @@ class FdlKebisinganSoundMeterController extends Controller
             $sub->where('is_approve', 0)->orWhereNull('is_approve');
         });
     }
-
 }
-
-
-
