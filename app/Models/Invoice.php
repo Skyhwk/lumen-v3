@@ -12,7 +12,8 @@ class Invoice extends Sector
 
     public $timestamps = false;
     protected $casts = [
-        'keterangan_tambahan' => 'array'
+        'keterangan_tambahan' => 'array',
+        'meta_history' => 'array',
     ];
     
     public function link()

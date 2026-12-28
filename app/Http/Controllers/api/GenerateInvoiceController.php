@@ -14,6 +14,7 @@ use App\Models\GenerateLink;
 use App\Models\Invoice;
 use App\Services\DateColumnFilterService;
 use App\Services\GenerateToken;
+use App\Services\InvoiceMetaHistoryService;
 use App\Http\Controllers\Controller;
 use App\Services\RenderInvoice;
 use App\Services\SendEmail;
@@ -674,6 +675,7 @@ class GenerateInvoiceController extends Controller
             );
 
             self::generatePDF($request->no_invoice);
+            InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_EDIT, $this->karyawan);
 
             DB::commit();
             return response()->json([
@@ -699,6 +701,8 @@ class GenerateInvoiceController extends Controller
                 ]
             );
 
+        InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_DELETE, $this->karyawan);
+
         return response()->json([
             'message' => "$updatedCount data in invoice deleted."
         ]);
@@ -714,6 +718,7 @@ class GenerateInvoiceController extends Controller
                 ]
             );
 
+        InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_ROLLBACK_CUSTOM, $this->karyawan);
         self::generatePDF($request->no_invoice);
 
         return response()->json([
@@ -774,6 +779,7 @@ class GenerateInvoiceController extends Controller
                         'emailed_at' => Carbon::now()->format('Y-m-d H:i:s'),
                         'emailed_by' => $this->karyawan,
                     ]);
+                InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_EMAIL, $this->karyawan);
 
                 return response()->json([
                     'message' => 'Email berhasil dikirim'
@@ -939,6 +945,7 @@ class GenerateInvoiceController extends Controller
                         'generated_at' => Carbon::now(),
                         'generated_by' => $this->karyawan
                     ]);
+                    InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_GENERATE, $this->karyawan);
                 }
 
 
@@ -1787,6 +1794,7 @@ class GenerateInvoiceController extends Controller
 
             // DB::table('qr_documents')->insert($dataQr);
 
+            InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_CUSTOM, $this->karyawan);
             self::generatePDF($request->no_invoice);
             DB::commit();
             return response()->json(['message' => 'Successfully Custom Invoice', 'status' => 200], 200);
@@ -1836,6 +1844,7 @@ class GenerateInvoiceController extends Controller
             $inv->upload_file = $fileName;
             // $inv->filename = $fileName;
             $inv->save();
+            InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_UPLOAD_FILE, $this->karyawan);
             DB::commit();
 
             self::generatePDF($request->no_invoice);
@@ -1877,6 +1886,7 @@ class GenerateInvoiceController extends Controller
             $file->move($folder, $fileName);
             $inv->file_pph = $fileName;
             $inv->save();
+            InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_UPLOAD_PPH, $this->karyawan);
 
             DB::commit();
             return response()->json([
@@ -1932,6 +1942,7 @@ class GenerateInvoiceController extends Controller
         $inv->file_faktur = null;
         $inv->faktur_pajak = null;
         $inv->save();
+        InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_CLEAR_FAKTUR, $this->karyawan);
 
         $this->generatePDF($request->no_invoice);
 
@@ -1946,12 +1957,25 @@ class GenerateInvoiceController extends Controller
 
         $inv->upload_file = null;
         $inv->save();
+        InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_DELETE_FILE, $this->karyawan);
 
         $this->generatePDF($request->no_invoice);
 
         return response()->json([
             'success'  => 'Sukses menghapus faktur',
         ]);
+    }
+
+    public function metaHistory(Request $request)
+    {
+        $noInvoice = trim((string) $request->input('no_invoice', ''));
+        if ($noInvoice === '') {
+            return response()->json(['message' => 'No. Invoice wajib diisi', 'data' => []], 422);
+        }
+
+        return response()->json([
+            'data' => InvoiceMetaHistoryService::get($noInvoice),
+        ], 200);
     }
 
     public function approveByManager(Request $request)
@@ -1970,6 +1994,7 @@ class GenerateInvoiceController extends Controller
         $inv->is_emailed = true;
         $inv->is_generate = true;
         $inv->save();
+        InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_APPROVE, $this->karyawan);
 
         return response()->json([
             'status' => 200,

@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\api;
 
-use App\Helpers\HelperSatuan;
 use App\Models\DetailLingkunganHidup;
 use App\Models\DirectLainHeader;
 use App\Models\HistoryAppReject;
@@ -17,8 +16,9 @@ use App\Models\Subkontrak;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
-use App\Models\MdlUdara;
 use App\Models\Parameter;
+use App\Models\TemplateSatuan;
+use App\Services\MdlUdaraService;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 
@@ -93,96 +93,134 @@ class TqcUdaraLingkunganHidupController extends Controller
     }
 
 
+    /**
+     * Preview hasil uji TQC Udara Ambient per no_sampel.
+     *
+     * Lookup Parameter, bakumutu, lapangan, dan template satuan
+     * di-batch dulu (whereIn / keyBy), baru di-loop di memori.
+     * Jangan query di dalam foreach — versi lama N+1 (~80 query) bikin endpoint >10 detik.
+     *
+     * Hasil WS diambil dari ws_udara / ws_value_linkungan. Kolom hasil mengikuti
+     * template_satuan (kategori udara). MDL hanya untuk sumber non-subkontrak:
+     * nilai subkontrak dari lab eksternal, jangan di-format "<MDL".
+     */
     public function detail(Request $request)
     {
         try {
+            $noSampel = $request->no_sampel;
+            // Nama kolom approve tidak seragam antar tabel header.
+            $selectWs = ['id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approve', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active'];
+            $selectWsApproved = ['id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approved', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active'];
+            $selectSubkontrak = ['id', 'no_sampel', 'parameter', 'lhps', 'is_approve', 'approved_by', 'approved_at', 'created_by', 'created_at', 'lhps as status', 'is_active'];
+
             $directData = DirectLainHeader::with(['ws_udara'])
-                ->where('no_sampel', $request->no_sampel)
+                ->where('no_sampel', $noSampel)
                 ->where('is_approve', 1)
                 ->where('status', 0)
                 ->where('is_active', 1)
-                ->select('id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approve', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active')
+                ->select($selectWs)
                 ->addSelect(DB::raw("'direct' as data_type"))
                 ->get();
 
             $lingkunganData = LingkunganHeader::with('ws_udara', 'ws_value_linkungan')
-                ->where('no_sampel', $request->no_sampel)
+                ->where('no_sampel', $noSampel)
                 ->where('is_approved', 1)
                 ->where('is_active', 1)
                 ->where('status', 0)
-                ->select('id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approved', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active')
+                ->select($selectWsApproved)
                 ->addSelect(DB::raw("'lingkungan' as data_type"))
                 ->get();
+
             $subkontrak = Subkontrak::with(['ws_value_linkungan'])
-                ->where('no_sampel', $request->no_sampel)
+                ->where('no_sampel', $noSampel)
                 ->where('is_approve', 1)
                 ->where('is_active', 1)
-                ->select('id', 'no_sampel', 'parameter', 'lhps', 'is_approve', 'approved_by', 'approved_at', 'created_by', 'created_at', 'lhps as status', 'is_active')
+                ->select($selectSubkontrak)
                 ->addSelect(DB::raw("'subKontrak' as data_type"))
                 ->get();
+
             $partikulat = PartikulatHeader::with(['ws_udara'])
-                ->where('no_sampel', $request->no_sampel)
+                ->where('no_sampel', $noSampel)
                 ->where('is_approve', 1)
                 ->where('is_active', 1)
-                ->select('id', 'no_sampel', 'parameter', 'lhps', 'is_approve', 'approved_by', 'approved_at', 'created_by', 'created_at', 'lhps as status', 'is_active')
+                ->select($selectSubkontrak)
                 ->addSelect(DB::raw("'partikulat' as data_type"))
                 ->get();
 
+            $sourceLabels = [
+                'lingkungan' => 'Lingkungan',
+                'subKontrak' => 'Subkontrak',
+                'direct' => 'Direct Lain',
+                'partikulat' => 'Partikulat',
+            ];
 
-            $combinedData = collect()
+            $processedData = collect()
                 ->merge($lingkunganData)
                 ->merge($subkontrak)
                 ->merge($directData)
-                ->merge($partikulat);
+                ->merge($partikulat)
+                ->map(function ($item) use ($sourceLabels) {
+                    $item->source = $sourceLabels[$item->data_type] ?? null;
+                    return $item;
+                });
 
+            // Satu query per lookup, keyed by nama parameter — dipakai di loop tanpa DB.
+            $parameterNames = $processedData->pluck('parameter')->filter()->unique()->values();
+            // Direct/lingkungan biasanya sudah punya id_parameter; subkontrak/partikulat sering tidak.
+            $missingParameterIds = $processedData
+                ->filter(fn ($item) => empty($item->id_parameter))
+                ->pluck('parameter')
+                ->filter()
+                ->unique()
+                ->values();
 
-            $processedData = $combinedData->map(function ($item) {
-                switch ($item->data_type) {
-                    case 'lingkungan':
-                        $item->source = 'Lingkungan';
-                        break;
-                    case 'subKontrak':
-                        $item->source = 'Subkontrak';
-                        break;
-                    case 'direct':
-                        $item->source = 'Direct Lain';
-                        break;
-                    case 'partikulat':
-                        $item->source = 'Partikulat';
-                        break;
-                }
-                return $item;
-            });
-            // $id_regulasi = explode("-", json_decode($request->regulasi)[0])[0];
-            $id_regulasi = $request->regulasi;
-            $getSatuan = new HelperSatuan;
+            $parameterIdByName = $missingParameterIds->isEmpty()
+                ? collect()
+                : Parameter::where('id_kategori', 4)
+                    ->where('is_active', true)
+                    ->whereIn('nama_lab', $missingParameterIds)
+                    ->pluck('id', 'nama_lab');
 
-            $parameters = $processedData->map(fn($item) => ['id' => $item->id_parameter ?: Parameter::where(['id_kategori' => 4, 'nama_lab' => $item->parameter, 'is_active' => true])->first()->id, 'parameter' => $item->parameter]);
-            $mdlUdara = MdlUdara::whereIn('parameter_id', $parameters->pluck('id'))->get();
-            
-            //penentuan MDL jika ada
-            $getHasilUji = function ($column, $parameterId, $hasilUji) use ($mdlUdara) {
-                if ($hasilUji !== null && !str_contains($hasilUji, '<')) {
-                    $colToSearch = "hasil" . ($column ?: 1);
-                    $mdlUdara = $mdlUdara->where('parameter_id', $parameterId)->whereNotNull($colToSearch)->first();
-                    if ($mdlUdara && (float) $mdlUdara->$colToSearch > (float) $hasilUji) {
-                        $hasilUji = "<" . $mdlUdara->$colToSearch;
-                    }
+            $resolvedParameterIds = $processedData->map(function ($item) use ($parameterIdByName) {
+                if (!empty($item->id_parameter)) {
+                    return $item->id_parameter;
                 }
 
-                return $hasilUji;
-            };
+                return $parameterIdByName[$item->parameter] ?? null;
+            })->filter()->unique()->values();
 
-            foreach ($processedData as $item) { // loop setiap parameter
-                $dataLapangan = DetailLingkunganHidup::where('no_sampel', $item->no_sampel)
-                    ->select('durasi_pengambilan')
-                    ->where('parameter', $item->parameter)
-                    ->first();
-                $bakuMutu = MasterBakumutu::where("parameter", $item->parameter)
-                    ->where('id_regulasi', $id_regulasi)
+            $mdlUdara = MdlUdaraService::loadForParameterIds($resolvedParameterIds);
+
+            $bakuMutuByParameter = $parameterNames->isEmpty()
+                ? collect()
+                : MasterBakumutu::where('id_regulasi', $request->regulasi)
                     ->where('is_active', 1)
-                    ->select('baku_mutu', 'satuan', 'method')
-                    ->first();
+                    ->whereIn('parameter', $parameterNames)
+                    ->get(['parameter', 'baku_mutu', 'satuan', 'method', 'nama_header'])
+                    ->keyBy('parameter');
+
+            $lapanganByParameter = $parameterNames->isEmpty()
+                ? collect()
+                : DetailLingkunganHidup::where('no_sampel', $noSampel)
+                    ->whereIn('parameter', $parameterNames)
+                    ->get(['parameter', 'durasi_pengambilan'])
+                    ->keyBy('parameter');
+
+            // Ganti HelperSatuan::udara() per baris (1 query/satuan) dengan map satuan → column_number.
+            $satuanColumnByName = TemplateSatuan::where('kategori', 'udara')
+                ->where('is_active', true)
+                ->get(['satuan', 'column_number'])
+                ->pluck('column_number', 'satuan');
+
+            $wsLingkunganMin = (int) config('column_ws.ws_value_lingkungan.min');
+            $wsLingkunganMax = (int) config('column_ws.ws_value_lingkungan.max');
+            $wsUdaraMin = (int) config('column_ws.ws_value_udara.min');
+            $wsUdaraMax = (int) config('column_ws.ws_value_udara.max');
+
+            foreach ($processedData as $item) {
+                $bakuMutu = $bakuMutuByParameter->get($item->parameter);
+                $dataLapangan = $lapanganByParameter->get($item->parameter);
+                $parameterId = $item->id_parameter ?: ($parameterIdByName[$item->parameter] ?? null);
 
                 $item->durasi = $dataLapangan->durasi_pengambilan ?? null;
                 $item->satuan = $bakuMutu->satuan ?? null;
@@ -191,85 +229,28 @@ class TqcUdaraLingkunganHidupController extends Controller
                 $item->nama_header = $bakuMutu->nama_header ?? null;
 
                 $hasil = $item->ws_udara ?? $item->ws_value_linkungan ?? null;
-                if ($hasil != null) {
-                    $hasil = $hasil->toArray();
-                    $index = $getSatuan->udara($item->satuan);
-                    $nilai = null;
-
-                    if ($index == null) {
-                        for ($i = config('column_ws.ws_value_lingkungan.min'); $i <= config('column_ws.ws_value_lingkungan.max'); $i++) {
-                            $key = $i === 0 ? 'f_koreksi_c' : "f_koreksi_c$i";
-                            if (isset($hasil[$key]) && $hasil[$key] !== null) {
-                                $nilai = $hasil[$key];
-                                break;
-                            }
-                        }
-                        if ($nilai == null) {
-                            for ($i = config('column_ws.ws_value_lingkungan.min'); $i <= config('column_ws.ws_value_lingkungan.max'); $i++) {
-                                $key = $i === 0 ? 'C' : "C$i";
-                                if (isset($hasil[$key]) && $hasil[$key] !== null) {
-                                    $nilai = $hasil[$key];
-                                    break;
-                                }
-                            }
-                        }
-
-                        if ($nilai == null) {
-                            for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
-                                $key = "f_koreksi_$i";
-                                if (isset($hasil[$key]) && $hasil[$key] !== null) {
-                                    $nilai = $hasil[$key];
-                                    break;
-                                }
-                            }
-                        }
-
-                        if ($nilai == null) {
-                            for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
-                                $key = "hasil$i";
-                                if (isset($hasil[$key]) && $hasil[$key] !== null) {
-                                    $nilai = $hasil[$key];
-                                    break;
-                                }
-                            }
-                        }
-                        
-                    } else {
-                        $fKoreksiKey = "f_koreksi_c$index";
-                        $hasilKey    = "C$index";
-                        $fKoreksiHasil = "f_koreksi_$index";
-                        $fhasil = "hasil$index";
-                        $nilai = null;
-
-                        if($index == 17) {
-                            $nilai = $hasil[$fKoreksiKey] ?? $hasil[$hasilKey] ??  $hasil[$fKoreksiHasil] ??  $hasil[$fhasil] ?? null;
-                            if($nilai == null) {
-                                $nilai = $hasil['f_koreksi_c2'] ?? $hasil['C2'] ??  $hasil['f_koreksi_2'] ??  $hasil['hasil2'] ?? '-';
-                            }
-                        } else if ($index == 16) {
-                            $nilai = $hasil[$fKoreksiKey] ?? $hasil[$hasilKey] ??  $hasil[$fKoreksiHasil] ??  $hasil[$fhasil] ?? null;
-                            if($nilai == null) {
-                                $nilai = $hasil['f_koreksi_c1'] ?? $hasil['C1'] ??  $hasil['f_koreksi_1'] ??  $hasil['hasil1'] ?? '-';
-                            }
-                        } else if ($index == 15) {
-                            $nilai = $hasil[$fKoreksiKey] ?? $hasil[$hasilKey] ??  $hasil[$fKoreksiHasil] ??  $hasil[$fhasil] ?? null;
-                            if($nilai == null) {
-                                $nilai = $hasil['f_koreksi_c3'] ?? $hasil['C3'] ??  $hasil['f_koreksi_3'] ??  $hasil['hasil3'] ?? '-';
-                            }
-                        } else {
-                            $nilai = $hasil[$fKoreksiKey] ?? $hasil[$hasilKey] ??  $hasil[$fKoreksiHasil] ??  $hasil[$fhasil] ?? null;
-                            if($nilai == null) {
-                                $nilai = $hasil['f_koreksi_c1'] ?? $hasil['C1'] ??  $hasil['f_koreksi_1'] ??  $hasil['hasil1'] ?? '-';
-                            }
-                        }
-                    }
-
-                    $item->nilai_uji = $getHasilUji($index, $item->id_parameter ?: Parameter::where(['id_kategori' => 4, 'nama_lab' => $item->parameter])->first()->id, $nilai);
-                } else {
+                if ($hasil == null) {
                     $item->nilai_uji = '-';
+                    continue;
                 }
-            }
 
+                $index = $item->satuan !== null && $item->satuan !== ''
+                    ? ($satuanColumnByName[$item->satuan] ?? null)
+                    : null;
+                $nilai = $this->pickNilaiUjiFromWs(
+                    $hasil->toArray(),
+                    $index,
+                    $wsLingkunganMin,
+                    $wsLingkunganMax,
+                    $wsUdaraMin,
+                    $wsUdaraMax
+                );
+
+                // Subkontrak: hasil lab luar, skip MDL. Sumber lain: angka di bawah MDL jadi "<{mdl}".
+                $item->nilai_uji = $item->data_type === 'subKontrak'
+                    ? $nilai
+                    : MdlUdaraService::formatHasilUjiForDisplay($nilai, (int) ($index ?: 1), $parameterId, $mdlUdara);
+            }
 
             return Datatables::of($processedData)->make(true);
         } catch (\Throwable $th) {
@@ -277,6 +258,75 @@ class TqcUdaraLingkunganHidupController extends Controller
                 'message' => $th->getMessage(),
             ], 401);
         }
+    }
+
+    /**
+     * Ambil satu nilai hasil dari baris WS (ws_udara / ws_value_lingkungan).
+     *
+     * Prioritas: faktor koreksi dulu, baru hasil mentah.
+     * $index dari template_satuan.column_number (mg/m³=17, µg/m³=16, BDS=15).
+     * Kalau satuan tidak ketemu, scan kolom C / hasil sampai ada yang terisi.
+     * Fallback 15/16/17 mengikuti konvensi kolom lama, jangan diubah tanpa cek data historis.
+     */
+    private function pickNilaiUjiFromWs(array $hasil, $index, int $lingkunganMin, int $lingkunganMax, int $udaraMin, int $udaraMax)
+    {
+        $filled = function (array $row, string $key) {
+            return isset($row[$key]) && $row[$key] !== null;
+        };
+
+        if ($index == null) {
+            for ($i = $lingkunganMin; $i <= $lingkunganMax; $i++) {
+                $key = $i === 0 ? 'f_koreksi_c' : "f_koreksi_c$i";
+                if ($filled($hasil, $key)) {
+                    return $hasil[$key];
+                }
+            }
+            for ($i = $lingkunganMin; $i <= $lingkunganMax; $i++) {
+                $key = $i === 0 ? 'C' : "C$i";
+                if ($filled($hasil, $key)) {
+                    return $hasil[$key];
+                }
+            }
+            for ($i = $udaraMin; $i <= $udaraMax; $i++) {
+                $key = "f_koreksi_$i";
+                if ($filled($hasil, $key)) {
+                    return $hasil[$key];
+                }
+            }
+            for ($i = $udaraMin; $i <= $udaraMax; $i++) {
+                $key = "hasil$i";
+                if ($filled($hasil, $key)) {
+                    return $hasil[$key];
+                }
+            }
+
+            return null;
+        }
+
+        $candidates = [
+            "f_koreksi_c$index",
+            "C$index",
+            "f_koreksi_$index",
+            "hasil$index",
+        ];
+
+        if ((int) $index === 17) {
+            $candidates = array_merge($candidates, ['f_koreksi_c2', 'C2', 'f_koreksi_2', 'hasil2']);
+        } elseif ((int) $index === 16) {
+            $candidates = array_merge($candidates, ['f_koreksi_c1', 'C1', 'f_koreksi_1', 'hasil1']);
+        } elseif ((int) $index === 15) {
+            $candidates = array_merge($candidates, ['f_koreksi_c3', 'C3', 'f_koreksi_3', 'hasil3']);
+        } else {
+            $candidates = array_merge($candidates, ['f_koreksi_c1', 'C1', 'f_koreksi_1', 'hasil1']);
+        }
+
+        foreach ($candidates as $key) {
+            if ($filled($hasil, $key)) {
+                return $hasil[$key];
+            }
+        }
+
+        return '-';
     }
 
     public function detailLapangan(Request $request)

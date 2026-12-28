@@ -37,7 +37,9 @@ class WsFinalEmisiUpdateNilaiUjiService
             $nilaiBaru = trim($request->nilai_uji);
 
             $applyNilai = function (WsValueEmisiCerobong $ws) use ($nilaiBaru) {
-                for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
+                $min = (int) config('column_ws.ws_value_emisi.min');
+                $max = (int) config('column_ws.ws_value_emisi.max');
+                for ($i = $min; $i <= $max; $i++) {
                     $key = $i === 0 ? 'f_koreksi_c' : 'f_koreksi_c' . $i;
                     $ws->{$key} = $nilaiBaru;
                 }

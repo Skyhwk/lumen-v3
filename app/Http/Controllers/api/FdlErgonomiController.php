@@ -1242,7 +1242,7 @@ class FdlErgonomiController extends Controller
         
         DB::beginTransaction();
         try {
-            $data = DataLapanganErgonomi::where('no_sampel', $request->no_sampel)->where('method', $request->method)->orderBy('id', 'desc')->first();
+            $data = DataLapanganErgonomi::where('no_sampel', $request->no_sampel)->where('method', $request->method)->where('is_approve', 1)->orderBy('id', 'desc')->first();
             $uraians = $request->input('uraian', []);
             $jams = $request->input('jam', []);
             $menits = $request->input('menit', []);
