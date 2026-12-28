@@ -26,9 +26,12 @@ use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 
+use Exception;
+use App\Services\HasilAnalisaUdaraService;
+
 class FdlKebisinganPersonalController extends Controller
 {
-    
+
     public function tabCounts()
     {
         $base = DataLapanganKebisinganPersonal::query();
@@ -44,7 +47,8 @@ class FdlKebisinganPersonalController extends Controller
         ]);
     }
 
-    public function index(Request $request){
+    public function index(Request $request)
+    {
         $this->autoBlock();
         $data = DataLapanganKebisinganPersonal::with('detail')->orderBy('id', 'desc');
         $this->applyApprovalFilter($data, $request);
@@ -97,7 +101,8 @@ class FdlKebisinganPersonalController extends Controller
             ->make(true);
     }
 
-    public function updateNoSampel(Request $request){
+    public function updateNoSampel(Request $request)
+    {
         $request->merge([
             'no_sampel_baru' => trim((string) $request->input('no_sampel_baru', '')),
         ]);
@@ -107,23 +112,23 @@ class FdlKebisinganPersonalController extends Controller
                 $data = DataLapanganKebisinganPersonal::where('id', $request->id)->first();
 
                 KebisinganHeader::where('no_sampel', $request->no_sampel_lama)
-                ->update(
-                    [
-                        'no_sampel' => $request->no_sampel_baru,
-                        'no_sampel_lama' => $request->no_sampel_lama
-                    ]
-                );
+                    ->update(
+                        [
+                            'no_sampel' => $request->no_sampel_baru,
+                            'no_sampel_lama' => $request->no_sampel_lama
+                        ]
+                    );
 
                 WsValueUdara::where('no_sampel', $request->no_sampel_lama)
-                ->update(
-                    [
-                        'no_sampel' => $request->no_sampel_baru,
-                        'no_sampel_lama' => $request->no_sampel_lama
-                    ]
-                );
+                    ->update(
+                        [
+                            'no_sampel' => $request->no_sampel_baru,
+                            'no_sampel_lama' => $request->no_sampel_lama
+                        ]
+                    );
                 FdlOrderDetailNoSampelSync::afterRename($request->no_sampel_lama, $request->no_sampel_baru);
 
-                
+
                 $data->no_sampel = $request->no_sampel_baru;
                 $data->no_sampel_lama = $request->no_sampel_lama;
                 $data->updated_by = $this->karyawan;
@@ -132,12 +137,12 @@ class FdlKebisinganPersonalController extends Controller
 
                 DB::commit();
                 return response()->json([
-                    'message' => 'Berhasil ubah no sampel '.$request->no_sampel_lama.' menjadi '.$request->no_sampel_baru
+                    'message' => 'Berhasil ubah no sampel ' . $request->no_sampel_lama . ' menjadi ' . $request->no_sampel_baru
                 ], 200);
             } catch (\Exception $e) {
                 DB::rollBack();
                 return response()->json([
-                    'message' => 'Gagal ubah no sampel '.$request->no_sampel_lama.' menjadi '.$request->no_sampel_baru,
+                    'message' => 'Gagal ubah no sampel ' . $request->no_sampel_lama . ' menjadi ' . $request->no_sampel_baru,
                     'error' => $e->getMessage()
                 ], 401);
             }
@@ -149,110 +154,155 @@ class FdlKebisinganPersonalController extends Controller
     }
 
     public function convertHourToMinute($hour)
-	{
-		if ($hour == null || $hour == "")
-			return 0;
-		$minutes = $hour * 60;
-		return $minutes;
-	}
+    {
+        if ($hour == null || $hour == "")
+            return 0;
+        $minutes = $hour * 60;
+        return $minutes;
+    }
 
-	private function getNabKebisingan($menit)
-	{
-		if ($menit >= 0.94 && $menit < 1.88) {
-			return 112;
-		} elseif ($menit >= 1.88 && $menit < 3.75) {
-			return 109;
-		} elseif ($menit >= 3.75 && $menit < 7.5) {
-			return 106;
-		} elseif ($menit >= 7.5 && $menit < 15) {
-			return 103;
-		} elseif ($menit >= 15 && $menit < 30) {
-			return 100;
-		} elseif ($menit >= 30 && $menit < 60) {
-			return 97;
-		} elseif ($menit >= 60 && $menit < 120) {
-			return 94;
-		} elseif ($menit >= 120 && $menit < 240) {
-			return 91;
-		} elseif ($menit >= 240 && $menit < 480) {
-			return 88;
-		} elseif ($menit >= 480) {
-			return 85;
-		}
-		return null;
-	}
+    private function getNabKebisingan($menit)
+    {
+        if ($menit >= 0.94 && $menit < 1.88) {
+            return 112;
+        } elseif ($menit >= 1.88 && $menit < 3.75) {
+            return 109;
+        } elseif ($menit >= 3.75 && $menit < 7.5) {
+            return 106;
+        } elseif ($menit >= 7.5 && $menit < 15) {
+            return 103;
+        } elseif ($menit >= 15 && $menit < 30) {
+            return 100;
+        } elseif ($menit >= 30 && $menit < 60) {
+            return 97;
+        } elseif ($menit >= 60 && $menit < 120) {
+            return 94;
+        } elseif ($menit >= 120 && $menit < 240) {
+            return 91;
+        } elseif ($menit >= 240 && $menit < 480) {
+            return 88;
+        } elseif ($menit >= 480) {
+            return 85;
+        }
+        return null;
+    }
 
-    public function approve(Request $request){
-        if (isset($request->id) && $request->id != null) {
-            $data = DataLapanganKebisinganPersonal::where('id', $request->id)->first();
-            $order = OrderDetail::select('parameter')->where('no_sampel', $data->no_sampel)->where('is_active', true)->first();
-            $parameterArray = json_decode($order->parameter, true);
-            // ambil item pertama (karena isinya array)
-            $firstItem = $parameterArray[0]; // "271;Kebisingan (P8J)"
+    public function approve(Request $request)
+    {
+        $hasilService = app(HasilAnalisaUdaraService::class);
+        DB::beginTransaction();
+        try {
+            if (isset($request->id) && $request->id != null) {
+                $data = DataLapanganKebisinganPersonal::where('id', $request->id)->first();
+                $order = OrderDetail::select('id', 'no_sampel', 'parameter')->where('no_sampel', $data->no_sampel)->where('is_active', true)->first();
+                $parameterArray = json_decode($order->parameter, true);
+                // ambil item pertama (karena isinya array)
+                $firstItem = $parameterArray[0]; // "271;Kebisingan (P8J)"
 
-            // pecah berdasarkan tanda ;
-            list($id, $nama) = explode(";", $firstItem);
+                // pecah berdasarkan tanda ;
+                list($id, $nama) = explode(";", $firstItem);
 
-            $jam = $data->waktu_pengukuran ?? null;
+                $jam = $data->waktu_pengukuran ?? null;
 
-            $jamOnly = (int) trim(explode('Jam', $jam)[0]);
-            
-            // Ambil menit
-            $minutePart = explode('Jam', $jam)[1];     // " 00 Menit"
-            $minuteOnly = (int) trim(str_replace('Menit', '', $minutePart));
+                $jamOnly = (int) trim(explode('Jam', $jam)[0]);
 
-            $jamToMenit = $this->convertHourToMinute($jamOnly);
-            $totalMenit = $jamOnly !== null ? $jamToMenit + $minuteOnly : null;
-            
-            // hitung NAB
-            $nab = isset($totalMenit) ? $this->getNabKebisingan($totalMenit) : null;
-            
-            $data->is_approve  = true;
-            $data->approved_by = $this->karyawan;
-            $data->approved_at = Carbon::now();
-            $data->rejected_at = null;
-            $data->rejected_by = null;
-            $data->save();
+                // Ambil menit
+                $minutePart = explode('Jam', $jam)[1];     // " 00 Menit"
+                $minuteOnly = (int) trim(str_replace('Menit', '', $minutePart));
 
-            $header = KebisinganHeader::where('no_sampel', $data->no_sampel)->where('id_parameter', $id)->where('is_active', true)->first();
-            if(!$header){
-                $header = new KebisinganHeader;
+                $jamToMenit = $this->convertHourToMinute($jamOnly);
+                $totalMenit = $jamOnly !== null ? $jamToMenit + $minuteOnly : null;
+
+                // hitung NAB
+                $nab = isset($totalMenit) ? $this->getNabKebisingan($totalMenit) : null;
+
+                $data->is_approve  = true;
+                $data->approved_by = $this->karyawan;
+                $data->approved_at = Carbon::now();
+                $data->rejected_at = null;
+                $data->rejected_by = null;
+                $data->save();
+
+                // $header = KebisinganHeader::where('no_sampel', $data->no_sampel)->where('id_parameter', $id)->where('is_active', true)->first();
+                // if(!$header){
+                //     $header = new KebisinganHeader;
+                // }
+                // $header->no_sampel = $data->no_sampel;
+                // $header->no_sampel_lama = $data->no_sampel_lama;
+                // $header->id_parameter = $id;
+                // $header->parameter = $nama;
+                // $header->created_by = $this->karyawan;
+                // $header->created_at = Carbon::now()->format('Y-m-d H:i:s');
+                // $header->is_approved = true;
+                // $header->is_personal = true;
+                // $header->approved_by = $this->karyawan;
+                // $header->approved_at = Carbon::now()->format('Y-m-d H:i:s');
+                // $header->save();
+                // $wsValue = WsValueUdara::where('no_sampel', $data->no_sampel)->where('is_active', true)->first();
+                // if(!$wsValue){
+                //     $wsValue = new WsValueUdara;
+                // }
+                // $wsValue->no_sampel = $data->no_sampel;
+                // $wsValue->id_kebisingan_header = $header->id;
+                // $wsValue->hasil1 = $data->value_kebisingan;
+                // $wsValue->nab = $nab;
+                // $wsValue->save();
+
+                $inputAnalis = [
+                    'value_kebisingan' => $data->value_kebisingan,
+                    'waktu_pengukuran' => $data->waktu_pengukuran,
+                    'waktu_paparan' => $data->waktu_paparan,
+                    'total_menit' => $totalMenit,
+                ];
+
+                $hasilService->simpan([
+                    'id_order_detail' => $order->id,
+                    'no_sampel' => $order->no_sampel,
+                    'no_sampel_lama' => $data->no_sampel_lama ?? null,
+                    'id_parameter' => (int) $id,
+                    'nama_parameter' => $nama,
+                    'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                    'is_personal' => true,
+                    'jenis_pengujian' => 'Kebisingan Personal',
+                    'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                    'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_kebisingan_personal', $data->id),
+                    'percobaan_ke' => 1,
+                    'input_analis' => $inputAnalis,
+                    'hasil_analisa' => [
+                        'hasil1' => $data->value_kebisingan,
+                        'nab' => $nab,
+                    ],
+                    'is_approved' => 1,
+                    'approved_atasan_by' => $this->karyawan,
+                    'approved_atasan_at' => $data->approved_at->format('Y-m-d H:i:s'),
+                    'created_by' => $this->karyawan,
+                ]);
+
+                app(NotificationFdlService::class)->sendApproveNotification('Kebisingan Personal', $data->no_sampel, $this->karyawan, $data->created_by);
+
+                DB::commit();
+
+                return response()->json([
+                    'message' => 'Data has ben Approved',
+                    'master_kategori' => 1
+                ], 200);
+            } else {
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Gagal Approve'
+                ], 401);
             }
-            $header->no_sampel = $data->no_sampel;
-            $header->no_sampel_lama = $data->no_sampel_lama;
-            $header->id_parameter = $id;
-            $header->parameter = $nama;
-            $header->created_by = $this->karyawan;
-            $header->created_at = Carbon::now()->format('Y-m-d H:i:s');
-            $header->is_approved = true;
-            $header->is_personal = true;
-            $header->approved_by = $this->karyawan;
-            $header->approved_at = Carbon::now()->format('Y-m-d H:i:s');
-            $header->save();
-            $wsValue = WsValueUdara::where('no_sampel', $data->no_sampel)->where('is_active', true)->first();
-            if(!$wsValue){
-                $wsValue = new WsValueUdara;
-            }
-            $wsValue->no_sampel = $data->no_sampel;
-            $wsValue->id_kebisingan_header = $header->id;
-            $wsValue->hasil1 = $data->value_kebisingan;
-            $wsValue->nab = $nab;
-            $wsValue->save();
-
-            app(NotificationFdlService::class)->sendApproveNotification('Kebisingan Personal', $data->no_sampel, $this->karyawan, $data->created_by);
-
+        } catch (\Exception $e) {
+            DB::rollBack();
             return response()->json([
-                'message' => 'Data has ben Approved',
-                'master_kategori' => 1
-            ], 200);
-        } else {
-            return response()->json([
-                'message' => 'Gagal Approve'
+                'message' => 'Gagal Approve',
+                'error' => $e->getMessage()
             ], 401);
         }
     }
 
-    public function reject(Request $request){
+    public function reject(Request $request)
+    {
         if (isset($request->id) && $request->id != null) {
             $data = DataLapanganKebisinganPersonal::where('id', $request->id)->first();
             $no_sample = $data->no_sampel;
@@ -275,13 +325,14 @@ class FdlKebisinganPersonalController extends Controller
         }
     }
 
-    public function delete(Request $request){
+    public function delete(Request $request)
+    {
         if (isset($request->id) && $request->id != null) {
             $data = DataLapanganKebisinganPersonal::where('id', $request->id)->first();
             $no_sample = $data->no_sampel;
-            $foto_lok = public_path() .'/dokumentasi/sampling/'. $data->foto_lokasi_sampel;
-            $foto_kon = public_path() .'/dokumentasi/sampling/'. $data->foto_kondisi_sampel;
-            $foto_lain = public_path() .'/dokumentasi/sampling/'.$data->foto_lain;
+            $foto_lok = public_path() . '/dokumentasi/sampling/' . $data->foto_lokasi_sampel;
+            $foto_kon = public_path() . '/dokumentasi/sampling/' . $data->foto_kondisi_sampel;
+            $foto_lain = public_path() . '/dokumentasi/sampling/' . $data->foto_lain;
             if (is_file($foto_lok)) {
                 unlink($foto_lok);
             }
@@ -312,7 +363,8 @@ class FdlKebisinganPersonalController extends Controller
         }
     }
 
-    public function block(Request $request){
+    public function block(Request $request)
+    {
         if (isset($request->id) && $request->id != null) {
             if ($request->is_blocked == true) {
                 $data = DataLapanganKebisinganPersonal::where('id', $request->id)->first();
@@ -342,9 +394,10 @@ class FdlKebisinganPersonalController extends Controller
         }
     }
 
-    public function detail(Request $request){
+    public function detail(Request $request)
+    {
         $data = DataLapanganKebisinganPersonal::with('detail')->where('id', $request->id)->first();
-        
+
         $this->resultx = 'get Detail FDL KEBISINGAN PERSONAL success';
 
         return response()->json([
@@ -366,7 +419,7 @@ class FdlKebisinganPersonalController extends Controller
             'waktu_paparan'                 => $data->waktu_paparan,
             'jam_mulai_pengujian'           => $data->jam_mulai_pengujian,
             'jam_akhir_pengujian'           => $data->jam_akhir_pengujian,
-            'total_waktu_istirahat_personal'=> $data->total_waktu_istirahat_personal,
+            'total_waktu_istirahat_personal' => $data->total_waktu_istirahat_personal,
             'sumber_kebisingan'             => $data->sumber_kebisingan,
             'jarak_sumber_kebisingan'       => $data->jarak_sumber_kebisingan,
             'foto_lokasi'                   => $data->foto_lokasi_sample,
@@ -389,32 +442,32 @@ class FdlKebisinganPersonalController extends Controller
             if (!$file || !in_array($extension, ['xls', 'xlsx'])) {
                 return response()->json(['error' => 'File tidak valid. Harus .xls atau .xlsx'], 400);
             }
-            
+
             $spreadsheet = IOFactory::load($file->getPathname());
             $sheet = $spreadsheet->getActiveSheet();
-            
+
             $values = [];
-            
-        foreach ($sheet->getRowIterator() as $rowIndex => $row) {
-            $cell = $sheet->getCell('D' . $rowIndex)->getValue();
 
-            if (is_numeric($cell)) {
-                $values[] = floatval($cell);
+            foreach ($sheet->getRowIterator() as $rowIndex => $row) {
+                $cell = $sheet->getCell('D' . $rowIndex)->getValue();
+
+                if (is_numeric($cell)) {
+                    $values[] = floatval($cell);
+                }
             }
-        }
 
-        if (count($values) === 0) {
-            return response()->json(['error' => 'Kolom D kosong atau tidak ada angka valid'], 400);
-        }
+            if (count($values) === 0) {
+                return response()->json(['error' => 'Kolom D kosong atau tidak ada angka valid'], 400);
+            }
 
-        $average = array_sum($values) / count($values);
+            $average = array_sum($values) / count($values);
 
-        return response()->json([
-            'success' => true,
-            'jumlah_data' => count($values),
-            'average' => round($average, 1),
-            'filename' => $file->getClientOriginalName(),
-        ]);
+            return response()->json([
+                'success' => true,
+                'jumlah_data' => count($values),
+                'average' => round($average, 1),
+                'filename' => $file->getClientOriginalName(),
+            ]);
         } catch (\Exception $th) {
             dd($th);
         }
@@ -429,7 +482,7 @@ class FdlKebisinganPersonalController extends Controller
 
         return response()->json([
             'message' => 'Success input data',
-        ],200);
+        ], 200);
     }
 
     public function rejectData(Request $request)
@@ -443,8 +496,8 @@ class FdlKebisinganPersonalController extends Controller
             $data->save();
 
             app(NotificationFdlService::class)->sendRejectNotification("Kebisingan Personal", $request->no_sampel, $request->reason, $this->karyawan, $data->created_by);
-            
-            
+
+
             try {
                 app(\App\Services\RejectFdlService::class)->recordReject(
                     $data,

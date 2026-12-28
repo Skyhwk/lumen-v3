@@ -151,8 +151,8 @@ class FdlCahayaController extends Controller
                 $no_sample = $data->no_sampel;
 
                 $po = OrderDetail::where('no_sampel', $data->no_sampel)
-                ->where('is_active', true)
-                ->first();
+                    ->where('is_active', true)
+                    ->first();
 
                 if ($po) {
                     // Decode parameter jika dalam format JSON
@@ -170,7 +170,6 @@ class FdlCahayaController extends Controller
                     } else {
                         dd("Parameter tidak valid atau bukan JSON");
                     }
-
                 } else {
                     dd("OrderDetail tidak ditemukan");
                 }
@@ -188,13 +187,13 @@ class FdlCahayaController extends Controller
                     ->where('data', $data_parsing)
                     ->where('id_parameter', $parameter->id)
                     ->process();
-                
 
-                if(!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
-                    DB::rollback();
-                    return response()->json([
-                        'message' => 'Formula is Coming Soon parameter : ' . $parameter->nama_lab,
-                    ], 404);
+
+                if (!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
+                    return (object)[
+                        'message' => 'Formula is Coming Soon parameter : ' . $request->parameter . '',
+                        'status' => 404
+                    ];
                 }
 
                 $headCaha = PencahayaanHeader::where('no_sampel', $no_sample)->first();
@@ -276,7 +275,6 @@ class FdlCahayaController extends Controller
                         'message' => "Data Dengan No Sampel $no_sample Berhasil di Approve oleh $this->karyawan",
                         'cat' => 1
                     ], 200);
-
                 } else {
                     return response()->json([
                         'message' => "Data Dengan No Sampel $no_sample Gagal di Approve oleh $this->karyawan"
@@ -303,8 +301,8 @@ class FdlCahayaController extends Controller
             $data->save();
 
             app(NotificationFdlService::class)->sendRejectNotification('Cahaya', $request->no_sampel, $request->reason, $this->karyawan, $data->created_by);
-            
-            
+
+
             try {
                 app(\App\Services\RejectFdlService::class)->recordReject(
                     $data,

@@ -26,10 +26,11 @@ use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 use App\Models\AnalystFormula as Formula;
 use App\Services\AnalystFormula;
+use App\Services\HasilAnalisaUdaraService;
 
 class FdlPartikulatMeterController extends Controller
 {
-    
+
     public function tabCounts()
     {
         $base = DataLapanganPartikulatMeter::query();
@@ -155,6 +156,7 @@ class FdlPartikulatMeterController extends Controller
     {
         DB::beginTransaction();
         try {
+            $hasilService = app(HasilAnalisaUdaraService::class);
             if (isset($request->id) && $request->id != null) {
 
                 $initialRecord = DataLapanganPartikulatMeter::findOrFail($request->id);
@@ -177,7 +179,7 @@ class FdlPartikulatMeterController extends Controller
 
                 $dataParameter = DataLapanganPartikulatMeter::where('no_sampel', $no_sample)
                     ->where('parameter', $parameterData)->count();
-                    
+
                 $TotalApprove = DataLapanganPartikulatMeter::where('no_sampel', $no_sample)
                     ->where('parameter', $parameterData)
                     ->where('is_approve', 1)
@@ -191,11 +193,11 @@ class FdlPartikulatMeterController extends Controller
                 $fdl->save();
 
                 // Minimal Approve Data
-                if($shift == "24 Jam"){
+                if ($shift == "24 Jam") {
                     $approveCountNeeded = $dataParameter;
-                }else if($shift == "8 Jam"){
+                } else if ($shift == "8 Jam") {
                     $approveCountNeeded = $dataParameter;
-                }else{
+                } else {
                     $approveCountNeeded = $dataParameter;
                 }
 
@@ -230,137 +232,182 @@ class FdlPartikulatMeterController extends Controller
                         $functionObj = Formula::where('id_parameter', $parameter->id)
                             ->where('is_active', true)
                             ->first();
-                        if(!$functionObj){
+                        if (!$functionObj) {
                             return response()->json(['message' => 'Formula is Coming Soon'], 404);
-                        } else{
+                        } else {
                             $function = $functionObj->function;
-                            if(in_array($parameterData, [
-                                'PM 10', 'PM 2.5', 'PM 10 (8 Jam)', 'PM 2.5 (8 Jam)', 
-                                'PM 10 (24 Jam)', 'PM 2.5 (24 Jam)'
-                            ])){
+                            if (in_array($parameterData, [
+                                'PM 10',
+                                'PM 2.5',
+                                'PM 10 (8 Jam)',
+                                'PM 2.5 (8 Jam)',
+                                'PM 10 (24 Jam)',
+                                'PM 2.5 (24 Jam)'
+                            ])) {
                                 $function = 'DirectPartikulatPM';
                             }
                         }
-    
+
                         $data_kalkulasi = AnalystFormula::where('function', $function)
                             ->where('data', $dataLapangan)
                             ->where('id_parameter', $parameter->id)
                             ->process();
-    
-                        $header = PartikulatHeader::firstOrNew([
-                            'no_sampel' => $no_sample,
-                            'parameter' => $parameterData,
-                        ]);
-    
-                        $header->fill([
+
+                        // $header = PartikulatHeader::firstOrNew([
+                        //     'no_sampel' => $no_sample,
+                        //     'parameter' => $parameterData,
+                        // ]);
+
+                        // $header->fill([
+                        //     'id_parameter' => $parameter->id,
+                        //     'is_approve' => 1,
+                        //     // 'lhps' => 1,
+                        //     'approved_by' => $this->karyawan,
+                        //     'approved_at' => Carbon::now(),
+                        //     'created_by' => $header->exists ? $header->created_by : $this->karyawan,
+                        //     'created_at' => $header->exists ? $header->created_at : Carbon::now(),
+                        //     'pengukuran' => json_encode($data_kalkulasi),
+                        //     'is_active' => 1,
+                        // ]);
+                        // $header->save();
+
+                        // WsValueUdara::updateOrCreate(
+                        //     [
+                        //         'no_sampel' => $no_sample,
+                        //         'id_partikulat_header' => $header->id,
+                        //     ],
+                        //     [
+                        //         'id_po' => $po->id,
+                        //         'is_active' => 1,
+                        //         'hasil1' => $data_kalkulasi['c1'] ?? null, // naik setelah tanggal 10-10-2025
+                        //         'hasil2' => $data_kalkulasi['c2'] ?? null, // naik setelah tanggal 10-10-2025
+                        //         'hasil16' => $data_kalkulasi['c16'] ?? null, // naik setelah tanggal 10-10-2025
+                        //         'hasil17' => $data_kalkulasi['c17'] ?? null, // naik setelah tanggal 10-10-2025
+                        //         'satuan' => $data_kalkulasi['satuan'] ?? null,
+                        //     ]
+                        // );
+
+                        $inputAnalis = [
+                            'shift' => $shift,
+                            'function' => $function,
+                            'pengukuran' => $dataLapangan->map(fn($row) => [
+                                'id' => $row->id,
+                                'shift' => $row->shift_pengambilan,
+                                'suhu' => $row->suhu,
+                                'kelembaban' => $row->kelembapan,
+                                'tekanan_udara' => $row->tekanan_udara,
+                                'flow' => $row->flow,
+                                'pengukuran' => json_decode($row->pengukuran, true),
+                            ])->values()->all(),
+                        ];
+
+                        $hasilAnalisa = [
+                            'hasil1' => $data_kalkulasi['c1'] ?? null,
+                            'hasil2' => $data_kalkulasi['c2'] ?? null,
+                            'hasil16' => $data_kalkulasi['c16'] ?? null,
+                            'hasil17' => $data_kalkulasi['c17'] ?? null,
+                            'satuan' => $data_kalkulasi['satuan'] ?? null,
+                        ];
+
+                        $hasilService->simpan([
+                            'id_order_detail' => $po->id,
+                            'no_sampel' => $po->no_sampel,
+                            'no_sampel_lama' => $initialRecord->no_sampel_lama ?? null,
                             'id_parameter' => $parameter->id,
-                            'is_approve' => 1,
-                            // 'lhps' => 1,
-                            'approved_by' => $this->karyawan,
-                            'approved_at' => Carbon::now(),
-                            'created_by' => $header->exists ? $header->created_by : $this->karyawan,
-                            'created_at' => $header->exists ? $header->created_at : Carbon::now(),
-                            'pengukuran' => json_encode($data_kalkulasi),
-                            'is_active' => 1,
+                            'nama_parameter' => $parameter->nama_lab,
+                            'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                            'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                            'is_personal' => false,
+                            'jenis_pengujian' => 'Partikulat Meter',
+                            'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_partikulat_meter', $fdl->id),
+                            'percobaan_ke' => 1,
+                            'input_analis' => $inputAnalis,
+                            'hasil_analisa' => $hasilAnalisa,
+                            'is_approved' => 1,
+                            'approved_atasan_by' => $this->karyawan,
+                            'approved_atasan_at' => $fdl->approved_at->format('Y-m-d H:i:s'),
+                            'created_by' => $this->karyawan,
                         ]);
-                        $header->save();
-    
-                        WsValueUdara::updateOrCreate(
-                            [
-                                'no_sampel' => $no_sample,
-                                'id_partikulat_header' => $header->id,
-                            ],
-                            [
-                                'id_po' => $po->id,
-                                'is_active' => 1,
-                                'hasil1' => $data_kalkulasi['c1'] ?? null, // naik setelah tanggal 10-10-2025
-                                'hasil2' => $data_kalkulasi['c2'] ?? null, // naik setelah tanggal 10-10-2025
-                                'hasil16' => $data_kalkulasi['c16'] ?? null, // naik setelah tanggal 10-10-2025
-                                'hasil17' => $data_kalkulasi['c17'] ?? null, // naik setelah tanggal 10-10-2025
-                                'satuan' => $data_kalkulasi['satuan'] ?? null,
-                            ]
-                        );
                     }
                 }
 
                 // app(NotificationFdlService::class)->sendApproveNotification("Partikulat Meter pada Shift($initialRecord->shift_pengambilan)", "$initialRecord->no_sampel($initialRecord->parameter)", $this->karyawan, $initialRecord->created_by);
-                
+
                 DB::commit();
 
                 return response()->json([
                     'message' => "Data Dengan No Sampel $no_sample Telah di Approve oleh $this->karyawan",
                     'master_kategori' => 1
                 ], 200);
-
             } else {
                 return response()->json([
                     'message' => 'Gagal Approve'
                 ], 401);
             }
-        }catch (\Exception $e) {
+        } catch (\Exception $e) {
             DB::rollBack();
             return response()->json([
                 'message' => 'Gagal Approve',
                 'error' => $e->getMessage()
             ], 401);
         }
-        
 
-            // $activeFdl = DataLapanganPartikulatMeter::where('no_sampel', $no_sample)
-            //     ->where('parameter', $data->parameter)
-            //     ->get();
 
-            // if (count($activeFdl) == count($activeFdl->where('is_approve', true))) {
-            //     $pengukuran = $activeFdl->pluck('pengukuran', 'shift_pengambilan')->toArray();
+        // $activeFdl = DataLapanganPartikulatMeter::where('no_sampel', $no_sample)
+        //     ->where('parameter', $data->parameter)
+        //     ->get();
 
-            //     $rerata = [];
-            //     foreach ($pengukuran as $shift => $json) {
-            //         $decoded = json_decode($json, true);
-            //         $values = array_map('intval', $decoded);
+        // if (count($activeFdl) == count($activeFdl->where('is_approve', true))) {
+        //     $pengukuran = $activeFdl->pluck('pengukuran', 'shift_pengambilan')->toArray();
 
-            //         $total = array_sum($values);
-            //         $count = count($values);
-            //         $rerata[$shift] = $count > 0 ? round($total / $count, 2) : null;
-            //     }
+        //     $rerata = [];
+        //     foreach ($pengukuran as $shift => $json) {
+        //         $decoded = json_decode($json, true);
+        //         $values = array_map('intval', $decoded);
 
-            //     $globalTotal = array_sum($rerata);
-            //     $globalCount = count($rerata);
-            //     $rerata_total = $globalCount > 0 ? round($globalTotal / $globalCount, 4) : null;
+        //         $total = array_sum($values);
+        //         $count = count($values);
+        //         $rerata[$shift] = $count > 0 ? round($total / $count, 2) : null;
+        //     }
 
-            //     $existingHeader = PartikulatHeader::where('no_sampel', $no_sample)
-            //         ->where('parameter', $data->parameter)
-            //         ->first();
+        //     $globalTotal = array_sum($rerata);
+        //     $globalCount = count($rerata);
+        //     $rerata_total = $globalCount > 0 ? round($globalTotal / $globalCount, 4) : null;
 
-            //     $header = PartikulatHeader::updateOrCreate(
-            //         [
-            //             'no_sampel' => $no_sample,
-            //             'parameter' => $data->parameter,
-            //         ],
-            //         [
-            //             'pengukuran' => json_encode($rerata),
-            //             'rerata' => $rerata_total,
-            //             'created_by' => $existingHeader ? $existingHeader->created_by : $this->karyawan,
-            //             'created_at' => $existingHeader ? $existingHeader->created_at : Carbon::now(),
-            //             'is_active' => true,
-            //             'lhps' => true,
-            //             'is_approve' => true,
-            //             'approved_by' => $this->karyawan,
-            //             'approved_at' => Carbon::now()->format('Y-m-d H:i:s')
-            //         ]
-            //     );
+        //     $existingHeader = PartikulatHeader::where('no_sampel', $no_sample)
+        //         ->where('parameter', $data->parameter)
+        //         ->first();
 
-            //     $wsUdara = WsValueUdara::updateOrCreate(
-            //         [
-            //             'id_partikulat_header' => $header->id,
-            //             'no_sampel' => $no_sample,
-            //             'id_po' => $data->detail->id,
-            //         ],
-            //         [
-            //             'hasil1' => $rerata_total,
-            //             'is_active' => true
-            //         ]
-            //     );
-            // }
+        //     $header = PartikulatHeader::updateOrCreate(
+        //         [
+        //             'no_sampel' => $no_sample,
+        //             'parameter' => $data->parameter,
+        //         ],
+        //         [
+        //             'pengukuran' => json_encode($rerata),
+        //             'rerata' => $rerata_total,
+        //             'created_by' => $existingHeader ? $existingHeader->created_by : $this->karyawan,
+        //             'created_at' => $existingHeader ? $existingHeader->created_at : Carbon::now(),
+        //             'is_active' => true,
+        //             'lhps' => true,
+        //             'is_approve' => true,
+        //             'approved_by' => $this->karyawan,
+        //             'approved_at' => Carbon::now()->format('Y-m-d H:i:s')
+        //         ]
+        //     );
+
+        //     $wsUdara = WsValueUdara::updateOrCreate(
+        //         [
+        //             'id_partikulat_header' => $header->id,
+        //             'no_sampel' => $no_sample,
+        //             'id_po' => $data->detail->id,
+        //         ],
+        //         [
+        //             'hasil1' => $rerata_total,
+        //             'is_active' => true
+        //         ]
+        //     );
+        // }
     }
 
     public function reject(Request $request)
