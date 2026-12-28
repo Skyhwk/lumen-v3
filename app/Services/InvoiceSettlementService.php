@@ -106,9 +106,10 @@ class InvoiceSettlementService
             $becameFinal = true;
         }
 
-        // Tanggal invoice hanya di-update saat lunas, pakai pembayaran aktif paling awal.
+        // Tanggal invoice hanya di-update saat proforma menjadi lunas, pakai pembayaran aktif paling awal.
+        // Pakai $wasProforma (status sebelum pelunasan) karena flag di atas sudah diubah ke 0.
         $tglInvoiceLama = null;
-        if ($settled) {
+        if ($settled && $wasProforma) {
             $dateTarget = $settlementDate ?: $firstCashDate;
             $tglInvoiceLama = InvoiceMetaHistoryService::syncInvoiceDate($noInvoice, $dateTarget);
         }
