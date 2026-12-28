@@ -205,7 +205,6 @@ class InformasiOperasionalController extends Controller
                     'transport_source' => $transport['source'],
                 ];
             })
-<<<<<<< HEAD
             ->addColumn('status_pengaturan', function ($row) {
                 // Sumber status: record aktif jadwal_mobilisasi yang terhubung batch_id.
                 // Independent dari isi tampilan fallback peralatan/tim.
@@ -219,9 +218,6 @@ class InformasiOperasionalController extends Controller
                     ? 'sudah_diset'
                     : 'belum_diset';
             })
-=======
-            ->addColumn('status_pengaturan', fn ($row) => $row->status_pengaturan ?? 'belum_diset')
->>>>>>> 258d720b00eadcf18f7c52b10a3d56f145ccbcaf
             ->addColumn('keterangan_qs', function ($row) {
                 $items = array_merge(
                     $this->parseJsonList($row->qs_tambahan ?? null, true),
