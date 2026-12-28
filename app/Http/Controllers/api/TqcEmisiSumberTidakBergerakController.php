@@ -315,10 +315,19 @@ class TqcEmisiSumberTidakBergerakController extends Controller
     public function detail(Request $request)
     {
         try {
-            $parameter = OrderDetail::where('no_sampel', $request->no_sampel)
-                ->where('is_active', true)
-                ->first()->parameter;
+            if (!is_string($request->no_sampel) || trim($request->no_sampel) === '') {
+                return response()->json(['message' => 'No. sampel wajib diisi.'], 422);
+            }
 
+            $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+                ->where('is_active', true)
+                ->first(['parameter']);
+
+            if (!$orderDetail) {
+                return response()->json(['message' => 'Detail order aktif untuk sampel ini tidak ditemukan.'], 404);
+            }
+
+            $parameter = $orderDetail->parameter;
             $parameterArray = json_decode($parameter, true);
             $parameterNames = array_map(function ($param) {
                 $parts = explode(';', $param);
