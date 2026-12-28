@@ -48,6 +48,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Yajra\Datatables\Datatables;
 
+use App\Services\TqcApprovalService;
+
 class DraftEmisiSumberTidakBergerakController extends Controller
 {
     public function index(Request $request)
@@ -60,6 +62,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
             ->where('kategori_2', '5-Emisi')
             ->whereIn('kategori_3', ['34-Emisi Sumber Tidak Bergerak'])
             ->where('parameter', 'not like', '%Iso-%');
+        TqcApprovalService::selectForDraftQuery($data1);
         // ->groupBy('cfr', 'no_order', 'nama_perusahaan', 'no_quotation', 'kategori_3', 'kategori_2', 'tanggal_sampling', 'tanggal_terima');
 
         // if ($request->kategori == 'ESTB') {
@@ -398,6 +401,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
     {
         try {
             $cek_lhp = LhpsEmisiCHeader::with('lhpsEmisiCDetail', 'lhpsEmisiCCustom')->where('no_sampel', $request->no_sampel)->first();
+            $tqcApproval = TqcApprovalService::resolveForDraft($cek_lhp, $request->cfr, $request->no_sampel);
             if ($cek_lhp) {
                 $data_entry   = [];
                 $data_custom  = [];
@@ -505,6 +509,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
                     'data'               => $data_entry,
                     'next_page'          => $data_custom,
                     'spesifikasi_method' => $returnMethods,
+                    'tqc_approval'       => $tqcApproval,
                     'keterangan'         => [
                         '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
@@ -563,14 +568,16 @@ class DraftEmisiSumberTidakBergerakController extends Controller
                         $colToSearch = 'C' . $index;
                         $mdlRow      = $mdlEmisiCollection
                             ->where('parameter_id', $parameterId)
-                            ->first(fn ($row) => $row->{$colToSearch} !== null && $row->{$colToSearch} !== '');
+                            ->first(fn($row) => $row->{$colToSearch} !== null && $row->{$colToSearch} !== '');
                         if (! $mdlRow && $parameterId) {
                             $mdlRow = MdlEmisi::where('parameter_id', $parameterId)
                                 ->whereNotNull($colToSearch)
                                 ->first();
                         }
-                        if ($mdlRow && $mdlRow->{$colToSearch} !== null && $mdlRow->{$colToSearch} !== ''
-                            && $hasilNumeric < (float) $mdlRow->{$colToSearch}) {
+                        if (
+                            $mdlRow && $mdlRow->{$colToSearch} !== null && $mdlRow->{$colToSearch} !== ''
+                            && $hasilNumeric < (float) $mdlRow->{$colToSearch}
+                        ) {
                             return '<' . $mdlRow->{$colToSearch};
                         }
 
@@ -608,6 +615,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
                     'data'               => $mainData,
                     'next_page'          => $otherRegulations,
                     'spesifikasi_method' => $resultMethods,
+                    'tqc_approval'       => $tqcApproval,
                     'keterangan'         => [
                         '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
@@ -655,7 +663,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
             $methodsUsed[]      = $bakumutu->method;
         }
 
-        if($entry['C'] == '##'){
+        if ($entry['C'] == '##') {
             $entry['terkoreksi'] = '-';
             $entry['methode'] = '-';
             $entry['baku_mutu'] = ['-'];
@@ -683,7 +691,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
             }
 
             // Kalau belum ketemu, cari dari C...C10
-            if($nilai === null) {
+            if ($nilai === null) {
                 for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
                     $key = $i === 0 ? 'C' : "C$i";
 
@@ -706,7 +714,7 @@ class DraftEmisiSumberTidakBergerakController extends Controller
             $fkoreksiKey = "f_koreksi_c$index";
             $nilai = $ws[$fkoreksiKey] ?? $ws[$hasilKey] ?? '-';
         }
-        
+
         $parameterId = $val->id_parameter
             ?? Parameter::where(['id_kategori' => 5, 'nama_lab' => $val->parameter, 'is_active' => true])->value('id');
         if (! $parameterId) {

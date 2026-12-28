@@ -7,10 +7,10 @@ namespace App\Http\Controllers\api;
 use App\Helpers\EmailLhpRilisHelpers;
 use App\Helpers\DraftLhpRejectHelper;
 use App\Services\MdlEmisiKendaraanService;
-use App\Models\{HistoryAppReject,KonfirmasiLhp,MasterKaryawan,LhpsEmisiHeader,LhpsEmisiDetail,LhpsEmisiHeaderHistory,LhpsEmisiDetailHistory,LhpsEmisiCHeader,LhpsEmisiCDetail,LhpsEmisiCHeaderHistory,LhpsEmisiCDetailHistory,OrderDetail,MetodeSampling,MasterBakumutu,PengesahanLhp,Subkontrak,DataLapanganEmisiCerobong,DataLapanganEmisiKendaraan,EmisiCerobongHeader,MasterRegulasi,Parameter,GenerateLink,QrDocument,LhpsEmisiCustom,LinkLhp};
+use App\Models\{HistoryAppReject, KonfirmasiLhp, MasterKaryawan, LhpsEmisiHeader, LhpsEmisiDetail, LhpsEmisiHeaderHistory, LhpsEmisiDetailHistory, LhpsEmisiCHeader, LhpsEmisiCDetail, LhpsEmisiCHeaderHistory, LhpsEmisiCDetailHistory, OrderDetail, MetodeSampling, MasterBakumutu, PengesahanLhp, Subkontrak, DataLapanganEmisiCerobong, DataLapanganEmisiKendaraan, EmisiCerobongHeader, MasterRegulasi, Parameter, GenerateLink, QrDocument, LhpsEmisiCustom, LinkLhp};
 
 // service
-use App\Services\{PrintLhp,TemplateLhps,GenerateQrDocumentLhp,LhpTemplate,SendEmail,CombineLHPService};
+use App\Services\{PrintLhp, TemplateLhps, GenerateQrDocumentLhp, LhpTemplate, SendEmail, CombineLHPService};
 
 // job
 use App\Jobs\RenderLhp;
@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
+use App\Services\TqcApprovalService;
 
 class DraftEmisiSumberBergerakController extends Controller
 {
@@ -41,11 +42,12 @@ class DraftEmisiSumberBergerakController extends Controller
             ->where('is_approve', 0)
             ->where('is_active', true)
             ->where('kategori_2', '5-Emisi')
-            ->whereNotIn('kategori_3', ['34-Emisi Sumber Tidak Bergerak','119-Emisi Isokinetik'])
+            ->whereNotIn('kategori_3', ['34-Emisi Sumber Tidak Bergerak', '119-Emisi Isokinetik'])
             ->groupBy('cfr')
             ->where('status', 2)
             ->get();
 
+        $data = \App\Services\TqcApprovalService::attachToCollection($data);
         $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_emisi');
         return Datatables::of($data)
             ->editColumn('lhps_emisi', function ($data) {
@@ -98,9 +100,9 @@ class DraftEmisiSumberBergerakController extends Controller
                 }
 
                 $pengesahan = PengesahanLhp::where('berlaku_mulai', '<=', $request->tanggal_lhp)
-                ->orderByDesc('berlaku_mulai')
-                ->first();
-                
+                    ->orderByDesc('berlaku_mulai')
+                    ->first();
+
                 try {
                     $regulasi_custom = collect($request->regulasi_custom ?? [])->map(function ($item, $page) {
                         return ['page' => (int) $page, 'regulasi' => $item];
@@ -280,7 +282,6 @@ class DraftEmisiSumberBergerakController extends Controller
                             $header->count_revisi++;
                             if ($header->count_revisi > 2) {
                                 $this->handleApprove($request, false);
-
                             }
                         }
 
@@ -422,7 +423,6 @@ class DraftEmisiSumberBergerakController extends Controller
             foreach ($custom as $item) {
                 $page = $item->page;
                 $groupedByPage[$page][] = $item->toArray();
-
             }
 
 
@@ -471,6 +471,16 @@ class DraftEmisiSumberBergerakController extends Controller
             // =============================================
             $cek_lhp = LhpsEmisiHeader::with('lhpsEmisiDetail', 'lhpsEmisiCustom')
                 ->where('no_lhp', $request->cfr)->get();
+
+            $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+                ->where('is_active', true)
+                ->first();
+
+            $tqcApproval = TqcApprovalService::resolveForDraft(
+                $cek_lhp->first(),
+                $orderDetail ? $orderDetail->cfr : $request->cfr,
+                $request->no_sampel
+            );
 
             if ($cek_lhp->isNotEmpty()) {
                 foreach ($cek_lhp as $lhp) {
@@ -633,13 +643,13 @@ class DraftEmisiSumberBergerakController extends Controller
                 'status'     => true,
                 'data'       => $data_entry,
                 'next_page'  => json_encode($data_custom),
+                'tqc_approval' => $tqcApproval,
                 'keterangan' => [
                     '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
                     '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
                     'ẍ Parameter belum terakreditasi.'
                 ]
             ], 200);
-
         } catch (\Throwable $e) {
             return response()->json([
                 'status'  => false,
@@ -771,7 +781,7 @@ class DraftEmisiSumberBergerakController extends Controller
         $extand = explode("|", $data);
         return $extand;
     }
-    
+
     public function getUser(Request $request)
     {
         $users = MasterKaryawan::with(['department', 'jabatan'])->where('id', $request->id ?: $this->user_id)->first();
@@ -916,8 +926,8 @@ class DraftEmisiSumberBergerakController extends Controller
                 ]);
 
                 $pengesahan = PengesahanLhp::where('berlaku_mulai', '<=', $data->tanggal_lhp)
-                ->orderByDesc('berlaku_mulai')
-                ->first();
+                    ->orderByDesc('berlaku_mulai')
+                    ->first();
 
                 if ($qr != null) {
                     $dataQr = json_decode($qr->data);
