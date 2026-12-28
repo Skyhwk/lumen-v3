@@ -454,6 +454,7 @@ class DraftAirController extends Controller
                         'name' => $val['parameter_lab'],
                         'no_sampel' => $request->no_sampel,
                         'akr' => $val['akr'],
+                        'attr' => $val['attr'] ?? '',
                         'keterangan' => $val['parameter'],
                         'satuan' => $val['satuan'],
                         'hasil' => $val['hasil_uji'],
@@ -517,6 +518,7 @@ class DraftAirController extends Controller
                                     'name' => $val['parameter_lab'],
                                     'no_sampel' => $request->no_sampel,
                                     'akr' => $val['akr'],
+                                    'attr' => $val['attr'] ?? '',
                                     'keterangan' => $val['parameter'],
                                     'satuan' => $val['satuan'],
                                     'hasil' => $val['hasil_uji'],
@@ -630,6 +632,22 @@ class DraftAirController extends Controller
     {
         $hasNoSampel = Schema::hasColumn('ws_final_approval_header', 'no_sampel');
         $hasNoLhp = Schema::hasColumn('ws_final_approval_header', 'no_lhp');
+        $param = $val->master_parameter_air;
+        $entry = [
+            'id' => $val->id,
+            'name' => $val->parameter,
+            'no_sampel' => $val->no_sampel,
+            'akr' => $param->status === "AKREDITASI" ? '' : 'ẍ',
+            'attr' => '',
+            'keterangan' => $param->nama_lhp ?? $param->nama_regulasi,
+            'satuan' => $param->satuan,
+            'hasil' => \str_replace('_', ' ', $val->ws_value->hasil) ?? null,
+            'hasil_koreksi' => $val->ws_value->faktor_koreksi ?? null,
+            'methode' => $param->method,
+            'baku_mutu' => ["-"],
+            'status' => $param->status,
+            'hasil_json' => $val->ws_value->hasil_json ? json_decode($val->ws_value->hasil_json, true) : null
+        ];
 
         if ($hasNoSampel && $noSampel !== '') {
             $header = WsFinalApprovalHeader::where('no_sampel', $noSampel)
@@ -792,6 +810,7 @@ class DraftAirController extends Controller
                 'name' => 'pH',
                 'no_sampel' => $lapanganAir->no_sampel,
                 'akr' => '',
+                'attr' => '',
                 'satuan' => $bakumutu->satuan ?? '-',
                 'methode' => $bakumutu->method ?? $masterParameter->method,
                 'baku_mutu' => [$bakumutu->baku_mutu ?? '-'],
@@ -829,6 +848,7 @@ class DraftAirController extends Controller
                 'name' => $parameterName,
                 'no_sampel' => $lapanganAir->no_sampel,
                 'akr' => '',
+                'attr' => '',
                 'satuan' => $bakumutu->satuan ?? '-',
                 'methode' => $bakumutu->method ?? 'IKM/ISL/7.2.109 (Perhitungan)',
                 'baku_mutu' => [$bakumutu->baku_mutu ?? '-'],
@@ -854,6 +874,7 @@ class DraftAirController extends Controller
                 'name' => 'Suhu',
                 'no_sampel' => $lapanganAir->no_sampel,
                 'akr' => '',
+                'attr' => '',
                 'satuan' => $bakumutu->satuan ?? '°C',
                 'methode' => $bakumutu->method ?? ($masterParameterSuhu->method ?? '-'),
                 'baku_mutu' => [$bakumutu->baku_mutu ?? '-'],

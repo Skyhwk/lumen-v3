@@ -143,10 +143,16 @@ class InformasiOperasionalController extends Controller
             })
             ->addColumn('mobilisasi', function ($row) use ($timIndex, $tanggal) {
                 if (empty($row->batch_id)) {
+                    $row->status_pengaturan = 'belum_diset';
                     return null;
                 }
 
-                $mob = JadwalMobilisasiService::findActiveByBatchIds($row->batch_id) ?: [];
+                $mobRecord = JadwalMobilisasiService::findActiveByBatchIds($row->batch_id);
+                $isDiset = $mobRecord !== null;
+                $row->status_pengaturan = $isDiset ? 'sudah_diset' : 'belum_diset';
+
+                // jadwal_mobilisasi bisa absen; bawaan aktual tetap dari io_peralatan_tim.
+                $mob = $mobRecord ?: [];
                 $peralatan = $this->decodePeralatan($mob['peralatan_sampling'] ?? []);
                 $aktual = $this->peralatanAktualIndex($row, $timIndex, $mob);
                 $row->status_pengaturan = $aktual['status_pengaturan'];
@@ -182,6 +188,8 @@ class InformasiOperasionalController extends Controller
                     'rute_perjalanan' => $mob['rute_perjalanan'] ?? null,
                     'estimasi_perjalanan' => $mob['estimasi_perjalanan'] ?? null,
                     'status_rilis_io' => $mob['status_rilis_io'] ?? 'draft',
+                    'status_pengaturan' => $row->status_pengaturan,
+                    'is_diset' => $isDiset,
                     'has_keterangan' => $ketOps !== '',
                     'keterangan_operasional' => $ketOps,
                     'peralatan_summary' => $this->requestSummary($peralatan),
@@ -197,7 +205,19 @@ class InformasiOperasionalController extends Controller
                     'transport_source' => $transport['source'],
                 ];
             })
-            ->addColumn('status_pengaturan', fn ($row) => $row->status_pengaturan ?? 'belum_diset')
+            ->addColumn('status_pengaturan', function ($row) {
+                // Sumber status: record aktif jadwal_mobilisasi yang terhubung batch_id.
+                // Independent dari isi tampilan fallback peralatan/tim.
+                if (empty($row->batch_id)) {
+                    return 'belum_diset';
+                }
+                if (isset($row->status_pengaturan) && in_array($row->status_pengaturan, ['belum_diset', 'sudah_diset'], true)) {
+                    return $row->status_pengaturan;
+                }
+                return JadwalMobilisasiService::findActiveRecordByBatchIds($row->batch_id)
+                    ? 'sudah_diset'
+                    : 'belum_diset';
+            })
             ->addColumn('keterangan_qs', function ($row) {
                 $items = array_merge(
                     $this->parseJsonList($row->qs_tambahan ?? null, true),
