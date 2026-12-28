@@ -4,6 +4,7 @@ namespace App\Services\Hr;
 
 use App\Models\Absensi;
 use App\Models\MasterKaryawan;
+use App\Models\PengaturanHariKerjaAbsensi;
 use App\Models\RekapLiburKalender;
 use App\Models\RekapMasukKerja;
 use App\Services\Payroll\PayrollWorkingDaysService;
@@ -17,10 +18,12 @@ class MonthlyAbsensiGenerateOrchestrator
 
     /** @var MonthlyAbsensiDataBuilder */
     private $builder;
+    private $jobHistory;
 
     public function __construct(MonthlyAbsensiDataBuilder $builder = null)
     {
         $this->builder = $builder ?? new MonthlyAbsensiDataBuilder();
+        $this->jobHistory = new AttendanceJobHistory();
     }
 
     public function resolveTargetBulanYm(?string $asOfYmd = null): string
@@ -95,14 +98,11 @@ class MonthlyAbsensiGenerateOrchestrator
             $this->applyAbsensiGenerateItems($absensiItems, $karyawanId, $bulanYm);
         }
 
-        $bulan = explode('-', $bulanYm);
-        $tahun = $bulan[0] ?? '';
-
-        $existing = RekapMasukKerja::where('karyawan_id', $karyawanId)
-            ->where('tahun', $tahun)
-            ->where('bulan', $bulanYm)
-            ->where('is_active', true)
-            ->first();
+        $tahun = substr($bulanYm, 0, 4);
+        $result = $this->calculateRekap($karyawanId, $bulanYm, $rekapRows, true);
+        $existing = $result['existing'];
+        $masukKerja = $result['tanggal'];
+        $hariKerjaExpected = $result['hari_kerja'];
 
         if ($existing) {
             RekapMasukKerja::where('karyawan_id', $karyawanId)
@@ -116,41 +116,16 @@ class MonthlyAbsensiGenerateOrchestrator
                 ]);
         }
 
-        $karyawanMeta = MasterKaryawan::select('id_jabatan', 'id_department', 'grade')->find($karyawanId);
-        $idJabatan = $karyawanMeta ? (int) $karyawanMeta->id_jabatan : null;
-        $idDepartment = $karyawanMeta ? (int) $karyawanMeta->id_department : null;
-        $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
-
-        if (!PayrollWorkingDaysService::usesAssignedShifts($idDepartment)
-            && !RekapLiburKalender::where('tahun', $tahun)->where('is_active', true)->exists()) {
-            throw new \RuntimeException('Kalender hari kerja belum di set untuk tahun ' . $tahun . '.');
-        }
-
-        $masukKerja = PayrollWorkingDaysService::collectMasukKerjaDates(
-            $rekapRows,
-            $idJabatan,
-            $bulanYm,
-            $karyawanId,
-            $grade,
-            $idDepartment
-        );
-
-        $hariKerjaExpected = PayrollWorkingDaysService::expectedHariKerjaForKaryawan(
-            $karyawanId,
-            $idJabatan,
-            $bulanYm,
-            $grade,
-            $idDepartment
-        );
-
         RekapMasukKerja::insert([
             'karyawan_id' => $karyawanId,
             'tahun' => $tahun,
             'bulan' => $bulanYm,
             'tanggal' => json_encode($masukKerja),
             'hari_kerja' => $hariKerjaExpected,
+            'workday_snapshot' => json_encode($result['snapshot'], JSON_THROW_ON_ERROR),
             'added_by' => $actorKaryawanId,
             'added_at' => date('Y-m-d H:i:s'),
+            'is_active' => true,
         ]);
     }
 
@@ -158,36 +133,99 @@ class MonthlyAbsensiGenerateOrchestrator
      * Preview hari kerja vs masuk tanpa menulis database.
      *
      * @param  array<int, mixed>  $rekapRows
-     * @return array{hari_kerja: int, masuk_kerja: int, tidak_hadir: int}
+     * @return array{hari_kerja: int, masuk_kerja: int, tidak_hadir: int, pola_hari_kerja: string, pola_hari_kerja_label: string}
      */
     public function previewRekapMetrics(int $karyawanId, string $bulanYm, array $rekapRows): array
     {
-        $karyawanMeta = MasterKaryawan::select('id_jabatan', 'id_department', 'grade')->find($karyawanId);
-        $idJabatan = $karyawanMeta ? (int) $karyawanMeta->id_jabatan : null;
-        $idDepartment = $karyawanMeta ? (int) $karyawanMeta->id_department : null;
-        $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
+        $result = $this->calculateRekap($karyawanId, $bulanYm, $rekapRows, false);
+        unset($result['existing'], $result['tanggal'], $result['snapshot']);
 
+        return $result;
+    }
+
+    private function calculateRekap(int $karyawanId, string $bulanYm, array $rekapRows, bool $lock): array
+    {
+        if (!preg_match('/^[1-9][0-9]{3}-(0[1-9]|1[0-2])$/D', $bulanYm)) {
+            throw new \DomainException('Periode absensi tidak valid.');
+        }
+        $tahun = substr($bulanYm, 0, 4);
+        $employees = MasterKaryawan::select('id_jabatan', 'id_department', 'grade', 'updated_at');
+        $active = RekapMasukKerja::where('karyawan_id', $karyawanId)
+            ->where('tahun', $tahun)->where('bulan', $bulanYm)->where('is_active', true);
+        if ($lock) {
+            $employees->lockForUpdate();
+            $active->lockForUpdate();
+        }
+        $employee = $employees->find($karyawanId);
+        if (!$employee) {
+            throw new \DomainException('Karyawan tidak ditemukan.');
+        }
+        $existing = $active->first();
+        $snapshot = $existing && $existing->workday_snapshot
+            ? json_decode($existing->workday_snapshot, true, 512, JSON_THROW_ON_ERROR) : null;
+        if (isset($snapshot['grade']) && AbsensiPeriodeService::usesSupervisorPeriod($snapshot['grade'])
+            !== AbsensiPeriodeService::usesSupervisorPeriod($employee->grade)) {
+            throw new \DomainException("Rentang periode grade berubah. Periksa rekap {$bulanYm} sebelum generate ulang.");
+        }
+        $idJabatan = $this->jobHistory->resolve(
+            $karyawanId, $bulanYm, $employee->id_jabatan, $snapshot, $existing !== null, $employee->updated_at ?? null
+        );
+        $grade = $employee->grade;
+        $idDepartment = $employee->id_department;
+        $pola = PayrollWorkingDaysService::resolvePolaHariKerja($idJabatan, $bulanYm);
+
+        if (!PayrollWorkingDaysService::usesAssignedShifts($idJabatan, $bulanYm)) {
+            $requiredYears = [$tahun];
+            if (AbsensiPeriodeService::usesSupervisorPeriod($grade)) {
+                $range = AbsensiPeriodeService::resolveRange($bulanYm, $grade);
+                $requiredYears = array_values(array_unique([
+                    substr($range['start_ymd'], 0, 4),
+                    substr($range['end_ymd'], 0, 4),
+                ]));
+            }
+
+            foreach ($requiredYears as $requiredYear) {
+                if (!RekapLiburKalender::where('tahun', $requiredYear)->where('is_active', true)->exists()) {
+                    throw new \DomainException('Kalender hari kerja belum diatur untuk tahun ' . $requiredYear . '.');
+                }
+            }
+        }
+
+        $eligibleDates = PayrollWorkingDaysService::eligibleWorkDateIndexForKaryawan(
+            $karyawanId,
+            $bulanYm,
+            $idJabatan,
+            $rekapRows,
+            $grade,
+            $idDepartment
+        );
+
+        $hariKerjaExpected = count($eligibleDates);
         $masukKerja = PayrollWorkingDaysService::collectMasukKerjaDates(
             $rekapRows,
             $idJabatan,
             $bulanYm,
             $karyawanId,
             $grade,
-            $idDepartment
-        );
-        $hariKerjaExpected = PayrollWorkingDaysService::expectedHariKerjaForKaryawan(
-            $karyawanId,
-            $idJabatan,
-            $bulanYm,
-            $grade,
-            $idDepartment
+            $idDepartment,
+            $eligibleDates
         );
         $masukCount = count($masukKerja);
 
         return [
+            'existing' => $existing,
+            'tanggal' => $masukKerja,
+            'snapshot' => [
+                'id_jabatan' => $idJabatan,
+                'grade' => $grade,
+                'pola' => $pola,
+                'dates' => array_keys($eligibleDates),
+            ],
             'hari_kerja' => $hariKerjaExpected,
             'masuk_kerja' => $masukCount,
             'tidak_hadir' => max(0, $hariKerjaExpected - $masukCount),
+            'pola_hari_kerja' => $pola,
+            'pola_hari_kerja_label' => PengaturanHariKerjaAbsensi::POLA_LABELS[$pola] ?? $pola,
         ];
     }
 
@@ -226,6 +264,9 @@ class MonthlyAbsensiGenerateOrchestrator
 
         $bulanStaff = $bulanYm ?? AbsensiPeriodeService::resolveTargetBulanYmStaff($asOfYmd);
         $bulanSupervisor = $bulanYm ?? AbsensiPeriodeService::resolveTargetBulanYmSupervisor($asOfYmd);
+
+        // Pastikan pengaturan HRD yang dibaca selalu yang terbaru untuk eksekusi batch ini
+        PayrollWorkingDaysService::clearPolaCache();
 
         $employees = MasterKaryawan::query()
             ->select('id', 'nik_karyawan', 'nama_lengkap', 'grade')
@@ -291,6 +332,8 @@ class MonthlyAbsensiGenerateOrchestrator
                         'nama' => $employee->nama_lengkap,
                         'status' => 'would_generate',
                         'message' => 'Simulasi — tidak disimpan.',
+                        'pola_hari_kerja' => $metrics['pola_hari_kerja'],
+                        'pola_hari_kerja_label' => $metrics['pola_hari_kerja_label'],
                         'hari_kerja' => $metrics['hari_kerja'],
                         'masuk_kerja' => $metrics['masuk_kerja'],
                         'tidak_hadir' => $metrics['tidak_hadir'],

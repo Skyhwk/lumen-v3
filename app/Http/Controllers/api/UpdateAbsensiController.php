@@ -3,13 +3,12 @@
 namespace App\Http\Controllers\api;
 
 use Illuminate\Http\Request;
-use \App\Models\{Absensi, RekapMasukKerja, RekapLiburKalender, ShiftKaryawan, MasterKaryawan, MasterShiftKaryawan};
+use \App\Models\{Absensi, ShiftKaryawan, MasterKaryawan, MasterShiftKaryawan};
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
 use App\Services\Hr\MonthlyAbsensiDataBuilder;
 use App\Services\Hr\MonthlyAbsensiGenerateOrchestrator;
-use App\Services\Payroll\PayrollWorkingDaysService;
 
 
 class UpdateAbsensiController extends Controller
@@ -147,10 +146,14 @@ class UpdateAbsensiController extends Controller
             return response()->json([
                 'message' => 'Berhasil Generate Absensi.!'
             ], 200);
-        } catch (\Exception $e) {
+        } catch (\DomainException $e) {
             DB::rollBack();
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            app('log')->error('Generate absensi gagal', ['exception' => $e]);
             return response()->json([
-                'message' => $e->getMessage()
+                'message' => 'Generate absensi gagal. Periksa data periode dan hubungi tim IT.'
             ], 500);
         }
     }
@@ -181,79 +184,20 @@ class UpdateAbsensiController extends Controller
 
     public function generateJadwalBackup(Request $request)
     {
-        DB::beginTransaction();
-        try {
-            $bulan = explode("-", $request->bulan);
-            $cek = RekapMasukKerja::where('karyawan_id', $request->id_karyawan)
-                ->where('tahun', $bulan[0])
-                ->where('bulan', $request->bulan)
-                ->where('is_active', true)
-                ->first();
-            if ($cek) {
-                RekapMasukKerja::where('karyawan_id', $request->id_karyawan)
-                    ->where('tahun', $bulan[0])
-                    ->where('bulan', $request->bulan)
-                    ->where('is_active', true)
-                    ->update([
-                        'rejected_by' => $this->karyawan,
-                        'rejected_at' => date('Y-m-d H:i:s'),
-                        'is_active' => false
-                    ]);
-            }
-
-            $karyawan_id = $request->id_karyawan;
-            $bulan = explode("-", $request->bulan);
-            $karyawanMeta = MasterKaryawan::select('id_jabatan', 'id_department', 'grade')->find($request->id_karyawan);
-            $idJabatan = $karyawanMeta ? (int) $karyawanMeta->id_jabatan : null;
-            $idDepartment = $karyawanMeta ? (int) $karyawanMeta->id_department : null;
-            $grade = $karyawanMeta ? (string) ($karyawanMeta->grade ?? '') : null;
-
-            $rekapRows = [];
-            foreach ($request->tanggal as $key => $value) {
-                $rekapRows[] = [
-                    'tanggal' => $value,
-                    'shift' => $request->shift[$key] ?? '',
-                    'masuk' => $request->masuk[$key] ?? '',
-                    'keluar' => $request->keluar[$key] ?? '',
-                ];
-            }
-            $masuk_kerja = PayrollWorkingDaysService::collectMasukKerjaDates(
-                $rekapRows,
-                $idJabatan,
-                $request->bulan,
-                (int) $request->id_karyawan,
-                $grade,
-                $idDepartment
-            );
-
-            $hariKerjaExpected = PayrollWorkingDaysService::expectedHariKerjaForKaryawan(
-                (int) $request->id_karyawan,
-                $idJabatan,
-                $request->bulan,
-                $grade,
-                $idDepartment
-            );
-
-            RekapMasukKerja::insert([
-                'karyawan_id' => $request->id_karyawan,
-                'tahun' => $bulan[0],
-                'bulan' => $request->bulan,
-                'tanggal' => json_encode($masuk_kerja),
-                'hari_kerja' => $hariKerjaExpected,
-                'added_by' => $this->karyawan,
-                'added_at' => date('Y-m-d H:i:s')
-            ]);
-            DB::commit();
-            return response()->json([
-                'message' => 'Berhasil Generate Absensi.!'
-            ], 200);
-        } catch (\Exception $e) {
-            DB::rollBack();
-            return response()->json([
-                'message' => $e->getMessage()
-            ], 500);
+        $rows = [];
+        foreach ((array) $request->tanggal as $key => $tanggal) {
+            $rows[] = [
+                'tanggal' => $tanggal,
+                'shift' => $request->shift[$key] ?? '',
+                'masuk' => $request->masuk[$key] ?? '',
+                'keluar' => $request->keluar[$key] ?? '',
+            ];
         }
+        $request->merge(['data' => $rows]);
+
+        return $this->generateJadwal($request);
     }
+
     public function indexAbsen(Request $request)
     {
         try {

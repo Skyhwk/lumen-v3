@@ -8,56 +8,49 @@ use App\Models\DetailLingkunganKerja;
 use App\Models\DataLapanganDebuPersonal;
 use App\Models\DirectLainHeader;
 use App\Models\HistoryAppReject;
-
 use App\Models\LingkunganHeader;
 use App\Models\MasterBakumutu;
 use App\Models\OrderDetail;
-
-
 use App\Models\Subkontrak;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
-use App\Http\Controllers\Controller;
 use App\Models\DebuPersonalHeader;
 use App\Models\LhpsLingDetail;
 use App\Models\LhpsLingHeader;
 use App\Models\MdlUdara;
+use App\Models\TqcApproval;
 use App\Models\WsValueUdara;
+use App\Services\TqcUlkBakuMutuValidationService;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use App\Http\Controllers\Controller;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 
 class TqcUdaraLingkunganKerjaController extends Controller
 {
+    private const MENU = TqcApproval::MENU_ULK;
+
     public function index(Request $request)
     {
-        $data = OrderDetail::select(
-            'cfr',
-            DB::raw('MAX(id) as max_id'),
-            'nama_perusahaan',
-            'no_quotation',
-            'no_order',
-            DB::raw('GROUP_CONCAT(DISTINCT no_sampel SEPARATOR ", ") as no_sampel'),
-            DB::raw('GROUP_CONCAT(DISTINCT kategori_3 SEPARATOR ", ") as kategori_3'),
-            DB::raw('GROUP_CONCAT(DISTINCT tanggal_sampling SEPARATOR ", ") as tanggal_sampling'),
-            DB::raw('GROUP_CONCAT(DISTINCT tanggal_terima SEPARATOR ", ") as tanggal_terima'),
-            'kategori_1',
-            'konsultan',
-            'regulasi',
-            'parameter',
-        )
-            ->where('is_active', true)
-            ->where('status', 1)
-            ->where('kategori_2', '4-Udara')
-            ->whereIn('kategori_3', ["27-Udara Lingkungan Kerja"])
-            ->where(function ($query) {
-                $query->where('parameter', 'not like', '%Power Density%')
-                    ->orWhere('parameter', 'not like', '%Medan Magnit Statis%')
-                    ->orWhere('parameter', 'not like', '%Medan Listrik%');
-            })
-            ->where('parameter', 'not like', '%Sinar UV%')
-            ->where('parameter', 'not like', '%Ergonomi%')
-            ->groupBy('cfr', 'nama_perusahaan', 'no_quotation', 'no_order', 'kategori_1', 'konsultan', "regulasi", "parameter")
-            ->orderBy('tanggal_terima');
+        $service = new TqcUlkBakuMutuValidationService();
+
+        $data = $service->queryUlkSamples()
+            ->select(
+                'cfr',
+                DB::raw('MAX(id) as max_id'),
+                DB::raw('MAX(nama_perusahaan) as nama_perusahaan'),
+                DB::raw('MAX(no_quotation) as no_quotation'),
+                DB::raw('MAX(no_order) as no_order'),
+                DB::raw('COUNT(DISTINCT no_sampel) as jumlah_sampel'),
+                DB::raw('GROUP_CONCAT(DISTINCT no_sampel ORDER BY no_sampel SEPARATOR ", ") as no_sampel'),
+                DB::raw('MAX(kategori_3) as kategori_3'),
+                DB::raw('MIN(tanggal_sampling) as tanggal_sampling'),
+                DB::raw('MIN(tanggal_terima) as tanggal_terima'),
+                DB::raw('MAX(kategori_1) as kategori_1'),
+                DB::raw('MAX(konsultan) as konsultan'),
+                DB::raw('MAX(regulasi) as regulasi')
+            )
+            ->groupBy('cfr')
+            ->orderByDesc(DB::raw('MAX(id)'));
 
         return Datatables::of($data)
             ->filter(function ($query) {
@@ -65,48 +58,101 @@ class TqcUdaraLingkunganKerjaController extends Controller
                     $name = $col['data'] ?? null;
                     $search = $col['search']['value'] ?? null;
 
-                    if ($search && in_array($name, [
-                        'no_sampel',
-                        'kategori_3',
-                        'tanggal_sampling',
-                        'tanggal_terima',
-                    ])) {
+                    if (!$search) {
+                        continue;
+                    }
+
+                    if (in_array($name, ['no_sampel', 'kategori_3', 'tanggal_sampling', 'tanggal_terima'], true)) {
                         $query->whereRaw("EXISTS (
                             SELECT 1 FROM order_detail od
                             WHERE od.cfr = order_detail.cfr
+                            AND od.is_active = 1
+                            AND od.status = 1
+                            AND od.kategori_3 = ?
                             AND od.{$name} LIKE ?
-                        )", ["%{$search}%"]);
+                        )", [TqcApproval::KATEGORI_3_ULK, "%{$search}%"]);
                     }
                 }
             })
             ->make(true);
     }
 
+    public function previewApproval(Request $request)
+    {
+        try {
+            $noLhp = trim((string) ($request->no_lhp ?? $request->cfr ?? ''));
+            if ($noLhp === '') {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'No. LHP wajib diisi.',
+                ], 422);
+            }
+
+            $service = new TqcUlkBakuMutuValidationService();
+            $result = $service->validateByNoLhp($noLhp);
+
+            if (empty($result['sample_ids'])) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Tidak ada sampel TQC ULK siap approve untuk No. LHP tersebut.',
+                ], 404);
+            }
+
+            return response()->json([
+                'status' => true,
+                'data' => $result,
+            ]);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Terjadi kesalahan: ' . $th->getMessage(),
+            ], 500);
+        }
+    }
+
+    public function detailHasil(Request $request)
+    {
+        try {
+            $noLhp = trim((string) ($request->no_lhp ?? $request->cfr ?? ''));
+            if ($noLhp === '') {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'No. LHP wajib diisi.',
+                ], 422);
+            }
+
+            $service = new TqcUlkBakuMutuValidationService();
+            $validation = $service->validateByNoLhp($noLhp);
+
+            if (empty($validation['sample_ids'])) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Data tidak ditemukan.',
+                ], 404);
+            }
+
+            $tren = $this->buildTrenByNoLhp($noLhp);
+
+            return response()->json([
+                'status' => true,
+                'data' => [
+                    'validation' => $validation,
+                    'tren' => $tren,
+                ],
+            ]);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Terjadi kesalahan: ' . $th->getMessage(),
+                'line' => $th->getLine(),
+            ], 500);
+        }
+    }
+
     public function getTrend(Request $request)
     {
-        $orderDetails = OrderDetail::where('cfr', $request->cfr)
-            ->where('status', 1)
-            ->where('is_active', 1)
-            ->get();
-
-        $data = [];
-        foreach ($orderDetails as $orderDetail) {
-            $kebisinganHeader = LingkunganHeader::where('no_sampel', $orderDetail->no_sampel)->first();
-            $lhpsKebisinganHeaderIds = LhpsLingHeader::where('nama_pelanggan', $orderDetail->nama_perusahaan)->pluck('id')->toArray();
-            $lhpsKebisinganDetail = LhpsLingDetail::whereIn('id_header', $lhpsKebisinganHeaderIds)->where('deskripsi_titik', $orderDetail->keterangan_1)
-                ->pluck('hasil_uji')
-                ->toArray();
-
-            $data[] = array_merge(
-                $orderDetail->toArray(),
-                [
-                    'history' => $lhpsKebisinganDetail,
-                    'hasil' => optional(WsValueUdara::where('no_sampel', $orderDetail->no_sampel)->orderByDesc('id')->first())->hasil1,
-                    'analyst' => optional($kebisinganHeader)->created_by,
-                    'approved_by' => optional($kebisinganHeader)->approved_by
-                ]
-            );
-        }
+        $noLhp = $request->cfr ?? $request->no_lhp;
+        $data = $this->buildTrenByNoLhp($noLhp);
 
         return response()->json([
             'data' => $data,
@@ -114,57 +160,216 @@ class TqcUdaraLingkunganKerjaController extends Controller
         ], 200);
     }
 
-    public function handleApproveSelected(Request $request)
+    private function buildTrenByNoLhp(string $noLhp): array
     {
-        OrderDetail::whereIn('no_sampel', $request->no_sampel_list)->update(['status' => 2]);
+        $service = new TqcUlkBakuMutuValidationService();
+        $orderDetails = $service->queryUlkSamples()
+            ->where('cfr', $noLhp)
+            ->get();
 
-        return response()->json([
-            'message' => 'Data berhasil diapprove.',
-            'success' => true,
-        ], 200);
+        $data = [];
+        foreach ($orderDetails as $orderDetail) {
+            $kebisinganHeader = LingkunganHeader::where('no_sampel', $orderDetail->no_sampel)->first();
+            $lhpsHeaderIds = LhpsLingHeader::where('nama_pelanggan', $orderDetail->nama_perusahaan)->pluck('id')->toArray();
+            $lhpsDetail = LhpsLingDetail::whereIn('id_header', $lhpsHeaderIds)
+                ->where('deskripsi_titik', $orderDetail->keterangan_1)
+                ->pluck('hasil_uji')
+                ->toArray();
+
+            $data[] = array_merge(
+                $orderDetail->toArray(),
+                [
+                    'history' => $lhpsDetail,
+                    'hasil' => optional(WsValueUdara::where('no_sampel', $orderDetail->no_sampel)->orderByDesc('id')->first())->hasil1,
+                    'analyst' => optional($kebisinganHeader)->created_by,
+                    'approved_by' => optional($kebisinganHeader)->approved_by,
+                    'titik_sampling' => $orderDetail->keterangan_1,
+                ]
+            );
+        }
+
+        return $data;
     }
 
+    /**
+     * Approve per No. LHP — jalur utama.
+     * Juga menutup jalur lama approveData(id) / handleApproveSelected(list).
+     */
     public function approveData(Request $request)
+    {
+        $noLhp = trim((string) ($request->no_lhp ?? $request->cfr ?? ''));
+
+        // Legacy: approve by single order_detail id → resolve ke no_lhp
+        if ($noLhp === '' && $request->filled('id')) {
+            $od = OrderDetail::where('id', $request->id)->first();
+            $noLhp = $od->cfr ?? '';
+        }
+
+        return $this->approveByNoLhp($request, $noLhp);
+    }
+
+    public function handleApproveSelected(Request $request)
+    {
+        $noLhp = trim((string) ($request->no_lhp ?? $request->cfr ?? ''));
+
+        // Legacy list sampel → pakai cfr dari sampel pertama, tetap validasi penuh No. LHP
+        if ($noLhp === '' && $request->filled('no_sampel_list')) {
+            $list = is_array($request->no_sampel_list) ? $request->no_sampel_list : [];
+            $first = OrderDetail::whereIn('no_sampel', $list)
+                ->where('kategori_3', TqcApproval::KATEGORI_3_ULK)
+                ->where('is_active', true)
+                ->first();
+            $noLhp = $first->cfr ?? '';
+        }
+
+        return $this->approveByNoLhp($request, $noLhp);
+    }
+
+    private function approveByNoLhp(Request $request, string $noLhp)
     {
         DB::beginTransaction();
         try {
-            $data = OrderDetail::where('id', $request->id)->first();
-            if ($data) {
+            $keterangan = isset($request->keterangan) ? trim((string) $request->keterangan) : '';
+
+            if ($noLhp === '') {
+                DB::rollBack();
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'No. LHP wajib diisi.',
+                ], 422);
+            }
+
+            $service = new TqcUlkBakuMutuValidationService();
+            $samples = $service->queryUlkSamples()
+                ->where('cfr', $noLhp)
+                ->lockForUpdate()
+                ->get();
+
+            if ($samples->isEmpty()) {
+                DB::rollBack();
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Tidak ada sampel siap approve untuk No. LHP ' . $noLhp,
+                ], 404);
+            }
+
+            $validation = $service->validateByNoLhp($noLhp);
+
+            if ($validation['requires_keterangan'] && $keterangan === '') {
+                DB::rollBack();
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Keterangan wajib diisi karena terdapat parameter yang melampaui baku mutu.',
+                ], 422);
+            }
+
+            TqcApproval::where('no_lhp', $noLhp)
+                ->where('menu', self::MENU)
+                ->where('is_active', true)
+                ->lockForUpdate()
+                ->get();
+
+            TqcApproval::deactivateActive($noLhp, self::MENU, null);
+
+            $first = $samples->first();
+            $now = Carbon::now();
+
+            TqcApproval::create([
+                'no_lhp' => $noLhp,
+                'kategori_2' => TqcApproval::KATEGORI_2_UDARA,
+                'kategori_3' => TqcApproval::KATEGORI_3_ULK,
+                'menu' => self::MENU,
+                'is_melebihi_baku_mutu' => (bool) $validation['is_melebihi_baku_mutu'],
+                'detail_pelanggaran' => $validation['detail_pelanggaran'] ?: null,
+                'keterangan' => $keterangan !== '' ? $keterangan : null,
+                'approved_by' => $this->karyawan,
+                'approved_at' => $now,
+                'rejected_by' => null,
+                'rejected_at' => null,
+                'is_active' => true,
+                'active_flag' => 1,
+            ]);
+
+            foreach ($samples as $data) {
                 $data->status = 2;
                 $data->save();
+
                 HistoryAppReject::insert([
                     'no_lhp' => $data->cfr,
                     'no_sampel' => $data->no_sampel,
                     'kategori_2' => $data->kategori_2,
                     'kategori_3' => $data->kategori_3,
-                    'menu' => 'TQC Udara',
+                    'menu' => self::MENU,
                     'status' => 'approve',
-                    'approved_at' => Carbon::now(),
-                    'approved_by' => $this->karyawan
-                ]);
-                DB::commit();
-                return response()->json([
-                    'status' => 'success',
-                    'message' => 'Data tqc no sample ' . $data->no_sampel . ' berhasil diapprove'
+                    'approved_at' => $now,
+                    'approved_by' => $this->karyawan,
                 ]);
             }
+
+            DB::commit();
+
+            return response()->json([
+                'status' => 'success',
+                'success' => true,
+                'message' => 'Data TQC ULK No. LHP ' . $noLhp . ' berhasil diapprove (' . $samples->count() . ' sampel).',
+                'data' => [
+                    'no_lhp' => $noLhp,
+                    'is_melebihi_baku_mutu' => $validation['is_melebihi_baku_mutu'],
+                    'sample_count' => $samples->count(),
+                ],
+            ]);
+        } catch (\Illuminate\Database\QueryException $qe) {
+            DB::rollBack();
+            if ((string) $qe->getCode() === '23000') {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Approval untuk No. LHP ini sedang diproses. Silakan refresh dan coba lagi.',
+                ], 409);
+            }
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Terjadi kesalahan ' . $qe->getMessage(),
+            ], 500);
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
                 'status' => 'error',
-                'message' => 'Terjadi kesalahan ' . $th->getMessage()
-            ]);
+                'message' => 'Terjadi kesalahan ' . $th->getMessage(),
+            ], 500);
         }
     }
 
     public function handleRejectSelected(Request $request)
     {
-        OrderDetail::whereIn('no_sampel', $request->no_sampel_list)->update(['status' => 0]);
+        DB::beginTransaction();
+        try {
+            $list = is_array($request->no_sampel_list) ? $request->no_sampel_list : [];
+            if (empty($list)) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Pilih sampel untuk direject.',
+                    'success' => false,
+                ], 422);
+            }
 
-        return response()->json([
-            'message' => 'Data berhasil direject.',
-            'success' => true,
-        ], 200);
+            OrderDetail::whereIn('no_sampel', $list)
+                ->where('kategori_3', TqcApproval::KATEGORI_3_ULK)
+                ->where('status', 1)
+                ->where('is_active', true)
+                ->update(['status' => 0]);
+
+            DB::commit();
+            return response()->json([
+                'message' => 'Data berhasil direject.',
+                'success' => true,
+            ], 200);
+        } catch (\Throwable $th) {
+            DB::rollBack();
+            return response()->json([
+                'message' => 'Terjadi kesalahan ' . $th->getMessage(),
+                'success' => false,
+            ], 500);
+        }
     }
 
     public function detail(Request $request)
@@ -233,16 +438,15 @@ class TqcUdaraLingkunganKerjaController extends Controller
 
             $parameters = $processedData->map(fn($item) => ['id' => $item->id_parameter, 'parameter' => $item->parameter]);
             $mdlUdara = MdlUdara::whereIn('parameter_id', $parameters->pluck('id'))->get();
-            
+
             $getHasilUji = function ($index, $parameterId, $hasilUji) use ($mdlUdara) {
                 if ($hasilUji && $hasilUji !== "-" && !str_contains($hasilUji, '<')) {
                     $colToSearch = "hasil" . ($index ?: 1);
-                    $mdlUdara = $mdlUdara->where('parameter_id', $parameterId)->whereNotNull($colToSearch)->first();
-                    if ($mdlUdara && (float) $mdlUdara->$colToSearch > (float) $hasilUji) {
-                        $hasilUji = "<" . $mdlUdara->$colToSearch;
+                    $mdlRow = $mdlUdara->where('parameter_id', $parameterId)->whereNotNull($colToSearch)->first();
+                    if ($mdlRow && (float) $mdlRow->$colToSearch > (float) $hasilUji) {
+                        $hasilUji = "<" . $mdlRow->$colToSearch;
                     }
                 }
-
                 return $hasilUji;
             };
 
@@ -277,7 +481,6 @@ class TqcUdaraLingkunganKerjaController extends Controller
                                 break;
                             }
                         }
-
                         if ($nilai == null) {
                             for ($i = 0; $i <= config('column_ws.ws_value_udara.max'); $i++) {
                                 $key = $i === 0 ? 'C' : "C$i";
@@ -287,7 +490,6 @@ class TqcUdaraLingkunganKerjaController extends Controller
                                 }
                             }
                         }
-
                         if ($nilai == null) {
                             for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
                                 $key = "f_koreksi_$i";
@@ -297,7 +499,6 @@ class TqcUdaraLingkunganKerjaController extends Controller
                                 }
                             }
                         }
-
                         if ($nilai == null) {
                             for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
                                 $key = "hasil$i";
@@ -358,13 +559,13 @@ class TqcUdaraLingkunganKerjaController extends Controller
             $debu = DataLapanganDebuPersonal::where('no_sampel', $request->no_sampel)->first();
             if ($data) {
                 return response()->json(['data' => $data, 'message' => 'Berhasil mendapatkan data', 'success' => true, 'status' => 200]);
-            }else if ($debu) {
+            } else if ($debu) {
                 return response()->json(['data' => $debu, 'message' => 'Berhasil mendapatkan data debu personal', 'success' => true, 'status' => 200]);
             } else {
                 return response()->json(['message' => 'Data lapangan tidak ditemukan', 'success' => false, 'status' => 404]);
             }
         } catch (\Exception $ex) {
-            dd($ex);
+            return response()->json(['message' => $ex->getMessage(), 'success' => false], 500);
         }
     }
 }
