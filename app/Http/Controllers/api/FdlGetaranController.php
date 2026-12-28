@@ -13,6 +13,7 @@ use App\Models\Parameter;
 use App\Models\GetaranHeader;
 use App\Models\WsValueUdara;
 
+use App\Services\HasilAnalisaUdaraService;
 use App\Services\NotificationFdlService;
 
 use App\Http\Controllers\Controller;
@@ -445,6 +446,26 @@ class FdlGetaranController extends Controller
                 $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
                 // dd($data, $headGet, $ws);
                 $data->save();
+
+                $hasilService = app(HasilAnalisaUdaraService::class);
+                $hasilService->simpan([
+                    'id_order_detail' => $po->id,
+                    'no_sampel' => $data->no_sampel,
+                    'id_parameter' => $param->id,
+                    'nama_parameter' => $param->nama_lab,
+                    'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                    'is_personal' => false,
+                    'jenis_pengujian' => 'Getaran',
+                    'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                    'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_getaran', $data->id),
+                    'percobaan_ke' => 1,
+                    'input_analis' => $data->nilai_pengukuran,
+                    'hasil_analisa' => $hasil,
+                    'is_approved' => 1,
+                    'approved_atasan_by' => $this->karyawan,
+                    'approved_atasan_at' => $data->approved_at,
+                    'created_by' => $this->karyawan,
+                ]);
 
                 app(NotificationFdlService::class)->sendApproveNotification('Getaran', $data->no_sampel, $this->karyawan, $data->created_by);
 

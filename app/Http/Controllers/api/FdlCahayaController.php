@@ -13,6 +13,7 @@ use App\Models\Parameter;
 use App\Models\PencahayaanHeader;
 use App\Models\WsValueUdara;
 
+use App\Services\HasilAnalisaUdaraService;
 use App\Services\NotificationFdlService;
 
 use App\Http\Controllers\Controller;
@@ -226,8 +227,31 @@ class FdlCahayaController extends Controller
 
                 $data->is_approve = 1;
                 $data->approved_by = $this->karyawan;
-                $data->approved_at = Carbon::now();
+                $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
                 $data->save();
+
+                $hasilService = app(HasilAnalisaUdaraService::class);
+                $hasilService->simpan([
+                    'id_order_detail' => $po->id,
+                    'no_sampel' => $data->no_sampel,
+                    'id_parameter' => $parameter->id,
+                    'nama_parameter' => $parameter->nama_lab,
+                    'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                    'is_personal' => false,
+                    'jenis_pengujian' => 'Pencahayaan',
+                    'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                    'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_cahaya', $data->id),
+                    'percobaan_ke' => 1,
+                    'input_analis' => $data->pengukuran ?: $data->nilai_pengukuran,
+                    'hasil_analisa' => [
+                        'hasil' => $data_kalkulasi['hasil'],
+                        'satuan' => $data_kalkulasi['satuan'] ?? null,
+                    ],
+                    'is_approved' => 1,
+                    'approved_atasan_by' => $this->karyawan,
+                    'approved_atasan_at' => $data->approved_at,
+                    'created_by' => $this->karyawan,
+                ]);
 
                 app(NotificationFdlService::class)->sendApproveNotification('Cahaya', $data->no_sampel, $this->karyawan, $data->created_by);
 
