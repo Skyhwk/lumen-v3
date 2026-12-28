@@ -26,10 +26,11 @@ use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 use App\Models\AnalystFormula as Formula;
 use App\Services\AnalystFormula;
+use App\Services\HasilAnalisaUdaraService;
 
 class FdlSinarUVController extends Controller
 {
-    
+
     public function tabCounts()
     {
         $base = DataLapanganSinarUV::query();
@@ -169,6 +170,7 @@ class FdlSinarUVController extends Controller
 
         DB::beginTransaction();
         try {
+            $hasilService = app(HasilAnalisaUdaraService::class);
             $data = DataLapanganSinarUV::where('id', $request->id)->first();
             $no_sample = $data->no_sampel;
             $po = OrderDetail::where('no_sampel', $no_sample)->first();
@@ -199,7 +201,7 @@ class FdlSinarUVController extends Controller
                 $totalMenit = $data->waktu_pemaparan ?? null;
                 // hitung NAB
                 $nab = null;
-                if ($totalMenit){
+                if ($totalMenit) {
                     $nab = isset($totalMenit) ? $this->getNab($totalMenit) : null;
                 }
 
@@ -210,36 +212,69 @@ class FdlSinarUVController extends Controller
                     ->where('id_parameter', $parameter->id)
                     ->process();
 
-                $headuv = SinarUvHeader::where('no_sampel', $no_sample)->where('is_active', true)->first();
-                $ws = WsValueUdara::where('no_sampel', $no_sample)->where('is_active', true)->first();
-                if (empty($headuv)) {
-                    $headuv = new SinarUvHeader;
-                    $ws = new WsValueUdara;
-                }
-                $headuv->no_sampel = $no_sample;
-                $headuv->id_parameter = $parameter->id;
-                $headuv->parameter = $parameter->nama_lab;
-                $headuv->is_approved = true;
-                // $headuv->lhps = true;
-                $headuv->approved_by = $this->karyawan;
-                $headuv->approved_at = Carbon::now()->format('Y-m-d H:i:s');
-                $headuv->created_by = $this->karyawan;
-                $headuv->created_at = Carbon::now()->format('Y-m-d H:i:s');
-                $headuv->save();
 
-                $ws->id_sinaruv_header = $headuv->id;
-                $ws->no_sampel = $no_sample;
-                $ws->id_po = $data->detail->id;
-                $ws->hasil1 = $calculate['hasil1']; // Mata
-                $ws->hasil2 = $calculate['hasil2']; // Siku
-                $ws->hasil3 = $calculate['hasil3']; // Betis
-                $ws->nab = $nab;
-                $ws->save();
+                // $headuv = SinarUvHeader::where('no_sampel', $no_sample)->where('is_active', true)->first();
+                // $ws = WsValueUdara::where('no_sampel', $no_sample)->where('is_active', true)->first();
+                // if (empty($headuv)) {
+                //     $headuv = new SinarUvHeader;
+                //     $ws = new WsValueUdara;
+                // }
+                // $headuv->no_sampel = $no_sample;
+                // $headuv->id_parameter = $parameter->id;
+                // $headuv->parameter = $parameter->nama_lab;
+                // $headuv->is_approved = true;
+                // // $headuv->lhps = true;
+                // $headuv->approved_by = $this->karyawan;
+                // $headuv->approved_at = Carbon::now()->format('Y-m-d H:i:s');
+                // $headuv->created_by = $this->karyawan;
+                // $headuv->created_at = Carbon::now()->format('Y-m-d H:i:s');
+                // $headuv->save();
+
+                // $ws->id_sinaruv_header = $headuv->id;
+                // $ws->no_sampel = $no_sample;
+                // $ws->id_po = $data->detail->id;
+                // $ws->hasil1 = $calculate['hasil1']; // Mata
+                // $ws->hasil2 = $calculate['hasil2']; // Siku
+                // $ws->hasil3 = $calculate['hasil3']; // Betis
+                // $ws->nab = $nab;
+                // $ws->save();
 
                 $data->is_approve = true;
                 $data->approved_by = $this->karyawan;
                 $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
                 $data->save();
+
+                $hasilService->simpan([
+                    'id_order_detail' => $po->id,
+                    'no_sampel' => $po->no_sampel,
+                    'id_parameter' => $parameter->id,
+                    'nama_parameter' => $parameter->nama_lab,
+                    'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                    'is_personal' => false,
+                    'jenis_pengujian' => 'Sinar UV',
+                    'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                    'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_sinaruv', $data->id),
+                    'percobaan_ke' => 1,
+                    'no_sampel_lama' => $data->no_sampel_lama ?? null,
+                    'input_analis' => [
+                        'mata' => json_decode($data->mata, true),
+                        'siku' => json_decode($data->siku, true),
+                        'betis' => json_decode($data->betis, true),
+                        'waktu_pemaparan' => $data->waktu_pemaparan,
+                        'waktu_pengukuran' => $data->waktu_pengukuran,
+                    ],
+                    'hasil_analisa' => [
+                        'hasil1' => $calculate['hasil1'],
+                        'hasil2' => $calculate['hasil2'],
+                        'hasil3' => $calculate['hasil3'],
+                        'nab' => $nab,
+                        'satuan' => $calculate['satuan'] ?? null,
+                    ],
+                    'is_approved' => 1,
+                    'approved_atasan_by' => $this->karyawan,
+                    'approved_atasan_at' => $data->approved_at,
+                    'created_by' => $this->karyawan,
+                ]);
 
                 app(NotificationFdlService::class)->sendApproveNotification('Sinar Uv', $data->no_sampel, $this->karyawan, $data->created_by);
 
@@ -248,7 +283,6 @@ class FdlSinarUVController extends Controller
                     'message' => "Data FDL SINAR UV dengan No Sampel $no_sample berhasil diapprove oleh $this->karyawan",
                     'cat' => 1
                 ], 200);
-
             } else {
                 return response()->json([
                     'message' => "Data FDL SINAR UV dengan No Sampel $no_sample gagal diapprove oleh $this->karyawan",
@@ -401,8 +435,8 @@ class FdlSinarUVController extends Controller
             $data->save();
 
             app(NotificationFdlService::class)->sendRejectNotification("Sinar UV", $request->no_sampel, $request->reason, $this->karyawan, $data->created_by);
-            
-            
+
+
             try {
                 app(\App\Services\RejectFdlService::class)->recordReject(
                     $data,
@@ -429,7 +463,7 @@ class FdlSinarUVController extends Controller
         // >= 8 Jam
         if ($waktu >= 480) {
             return 0.0001;
-        } 
+        }
         // >4 - <8 Jam
         elseif ($waktu > 240 && $waktu < 480) {
             return 0.0001;
@@ -437,35 +471,35 @@ class FdlSinarUVController extends Controller
         // >2 - <=4 Jam
         elseif ($waktu > 120 && $waktu <= 240) {
             return 0.0002;
-        } 
+        }
         // >1 - <=2 Jam
         elseif ($waktu > 60 && $waktu <= 120) {
             return 0.0004;
-        } 
+        }
         // >30 - <60 menit
         elseif ($waktu > 30 && $waktu <= 60) {
             return 0.0008;
-        } 
+        }
         // >15 - <30 menit
         elseif ($waktu > 15 && $waktu <= 30) {
             return 0.0017;
-        } 
+        }
         // >10 - <=15 menit
         elseif ($waktu > 10 && $waktu <= 15) {
             return 0.0033;
-        } 
+        }
         // >5 - <=10 menit
         elseif ($waktu > 5 && $waktu <= 10) {
             return 0.005;
-        } 
+        }
         // >1 - <=5 menit
         elseif ($waktu > 1 && $waktu <= 5) {
             return 0.01;
-        } 
+        }
         // >30 detik - <1 menit
         elseif ($waktu > 0.5 && $waktu <= 1) {
             return 0.05;
-        } 
+        }
         // >10 - <30 detik
         elseif ($waktu > 0.1667 && $waktu <= 0.5) {
             return 0.1;
@@ -473,15 +507,15 @@ class FdlSinarUVController extends Controller
         // >1 - <=10 detik
         elseif ($waktu > 0.0167 && $waktu <= 0.1667) {
             return 0.3;
-        } 
+        }
         // >0.5 - <=1 detik
         elseif ($waktu > 0.0083 && $waktu <= 0.0167) {
             return 3;
-        } 
+        }
         // >0.1 - <=0.5 detik
         elseif ($waktu > 0.0017 && $waktu <= 0.0083) {
             return 6;
-        } 
+        }
         // 0.1 detik
         elseif ($waktu == 0.0017) {
             return 30;
