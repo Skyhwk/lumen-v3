@@ -59,7 +59,19 @@ class InvoiceController extends Controller
                     'request_quotation_kontrak_H.kode_promo as kode_promo_kontrak'
                 );
 
-            return $this->filterInvoiceColumns(Datatables::of($data))->make(true);
+            $response = $this->filterInvoiceColumns(Datatables::of($data))->make(true);
+
+            // Penanda lunas untuk tombol switch, dihitung sekali per halaman tabel.
+            $result = $response->getData();
+            if (!empty($result->data)) {
+                $settled = InvoiceSettlementService::settledMap(array_column($result->data, 'no_invoice'));
+                foreach ($result->data as $row) {
+                    $row->is_lunas = !empty($settled[$row->no_invoice]) ? 1 : 0;
+                }
+                $response->setData($result);
+            }
+
+            return $response;
         } catch (\Throwable $th) {
             return response()->json([
                 'data' => [],
