@@ -13,6 +13,7 @@ use App\Models\Parameter;
 
 use App\Models\GetaranHeader;
 
+use App\Services\HasilAnalisaUdaraService;
 use App\Services\NotificationFdlService;
 
 use App\Http\Controllers\Controller;
@@ -192,10 +193,10 @@ class FdlGetaranPersonalController extends Controller
 
 
                 if (!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
-                    return (object) [
-                        'message' => 'Formula is Coming Soon parameter : ' . $request->parameter . '',
-                        'status' => 404
-                    ];
+                    DB::rollback();
+                    return response()->json([
+                        'message' => 'Formula is Coming Soon parameter : ' . $param->nama_lab,
+                    ], 404);
                 }
 
                 // $hasil = json_encode(["X" => $xx, "Y" => $yy, "Z" => $zz]);
@@ -230,6 +231,35 @@ class FdlGetaranPersonalController extends Controller
                 // dd($data, $headGet, $ws);
                 $data->save();
 
+                // Sebagian formula mengembalikan hasil X/Y/Z dalam bentuk string JSON
+                $hasilDecoded = json_decode($data_kalkulasi['hasil'], true);
+
+                $hasilService = app(HasilAnalisaUdaraService::class);
+                $hasilService->simpan([
+                    'id_order_detail' => $po->id,
+                    'no_sampel' => $data->no_sampel,
+                    'id_parameter' => $param->id,
+                    'nama_parameter' => $param->nama_lab,
+                    'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                    'is_personal' => true,
+                    'jenis_pengujian' => 'Getaran Personal',
+                    'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                    'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_getaran_personal', $data->id),
+                    'percobaan_ke' => 1,
+                    'input_analis' => [
+                        'pengukuran' => json_decode($data->pengukuran, true),
+                        'bobot_frekuensi' => json_decode($data->bobot_frekuensi, true),
+                        'durasi_pengukuran' => $data->durasi_pengukuran,
+                    ],
+                    'hasil_analisa' => [
+                        'hasil' => is_array($hasilDecoded) ? $hasilDecoded : $data_kalkulasi['hasil'],
+                    ],
+                    'is_approved' => 1,
+                    'approved_atasan_by' => $this->karyawan,
+                    'approved_atasan_at' => $data->approved_at,
+                    'created_by' => $this->karyawan,
+                ]);
+
                 app(NotificationFdlService::class)->sendApproveNotification('Getaran Personal', $data->no_sampel, $this->karyawan, $data->created_by);
 
                 DB::commit();
@@ -238,7 +268,9 @@ class FdlGetaranPersonalController extends Controller
                     'cat' => 1
                 ], 200);
             } catch (\Throwable $th) {
+                DB::rollback();
                 return response()->json([
+                    'message' => $th->getMessage(),
                     'error' => $th->getMessage(),
                     'line' => $th->getLine(),
                     'file' => $th->getFile()
