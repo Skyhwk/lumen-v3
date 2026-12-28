@@ -56,7 +56,8 @@ class DraftUdaraKebisinganController extends Controller
         "1740",
         "1786",
         "1981",
-        "1950"
+        "1950",
+        "2008"
     ];
 
     // done if status = 2
