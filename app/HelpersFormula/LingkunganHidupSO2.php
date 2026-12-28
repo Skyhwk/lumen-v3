@@ -8,19 +8,9 @@ class LingkunganHidupSO2
 {
     public function index($data, $id_parameter, $mdl)
     {
-        $ks = null;
-        // dd(count($data->ks));
-        if (is_array($data->ks)) {
-            $ks = $this->normalizeAverage($data->ks);
-        }else {
-            $ks = $data->ks;
-        }
-        $kb = null;
-        if (is_array($data->kb)) {
-            $kb = $this->normalizeAverage($data->kb);
-        }else {
-            $kb = $data->kb;
-        }
+        // Koreksi otomatis / input 1 shift mengirim ks & kb sebagai scalar, bukan array
+        $ks = $this->normalizeAverage(is_array($data->ks) ? $data->ks : [$data->ks]);
+        $kb = $this->normalizeAverage(is_array($data->kb) ? $data->kb : [$data->kb]);
 
         $Qs = null;
         $C = null;
@@ -73,6 +63,7 @@ class LingkunganHidupSO2
             $C15_value[] = $C15;
             $C16_value[] = $C16;
         }
+        
 
         $C = number_format(array_sum($C_value) / count($C_value), 4);
         $C1 = number_format(array_sum($C1_value) / count($C1_value), 5);

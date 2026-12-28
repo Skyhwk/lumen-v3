@@ -29,6 +29,7 @@ use App\Models\QrDocument;
 use App\Models\Subkontrak;
 use App\Services\GenerateQrDocumentLhp;
 use App\Services\LhpTemplate;
+use App\Services\TqcApprovalService;
 
 //iluminate
 
@@ -58,6 +59,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                 '119-Emisi Isokinetik',
             ])
             ->where('parameter', 'like', '%Iso-%');
+        TqcApprovalService::selectForDraftQuery($data1);
         return \App\Services\DraftLhpDatatableFilterService::apply(Datatables::of($data1), 'lhps_emisi_isokinetik')->make(true);
     }
 
@@ -377,6 +379,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
     {
         try {
             $cek_lhp = LhpsEmisiIsokinetikHeader::with('lhpsEmisiIsokinetikDetail', 'lhpsEmisiIsokinetikCustom')->where('no_sampel', $request->no_sampel)->first();
+            $tqcApproval = TqcApprovalService::resolveForDraft($cek_lhp, $request->cfr, $request->no_sampel);
             if ($cek_lhp) {
                 $data_entry   = [];
                 $data_custom  = [];
@@ -511,6 +514,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                     'addition_page_2'    => $additionPage2,
                     'id_regulasi'        => (int)$request->regulasi,
                     'spesifikasi_method' => $returnMethods,
+                    'tqc_approval'       => $tqcApproval,
                     'keterangan'         => [
                         '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
@@ -674,6 +678,7 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
                     'addition_page_2'    => $additionPage2,
                     'spesifikasi_method' => $resultMethods,
                     'id_regulasi'        => (int)$request->regulasi,
+                    'tqc_approval'       => $tqcApproval,
                     'keterangan'         => [
                         '▲ Hasil Uji melampaui nilai ambang batas yang diperbolehkan.',
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
@@ -985,6 +990,18 @@ class DraftEmisiSumberTidakBergerakIsokinetikController extends Controller
 
             $data->status = 1;
             $data->save();
+
+            // Nonaktifkan approval TQC Emisi Isokinetik aktif agar approval ulang jadi record baru
+            if (!empty($data->cfr)) {
+                $kat = (int) explode('-', (string) $data->kategori_3)[0];
+                if ($kat === 119 || $kat === 34) {
+                    \App\Models\TqcApproval::deactivateActive(
+                        $data->cfr,
+                        \App\Models\TqcApproval::MENU_EMISI_ISO,
+                        $this->karyawan
+                    );
+                }
+            }
 
             DB::commit();
             return response()->json([

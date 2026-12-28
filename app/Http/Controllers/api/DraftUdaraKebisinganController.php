@@ -39,6 +39,8 @@ use App\Models\LinkLhp;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 
+use App\Services\TqcApprovalService;
+
 class DraftUdaraKebisinganController extends Controller
 {
     // id regulasi untuk template lh
@@ -54,7 +56,8 @@ class DraftUdaraKebisinganController extends Controller
         "1740",
         "1786",
         "1981",
-        "1950"
+        "1950",
+        "2008"
     ];
 
     // done if status = 2
@@ -91,6 +94,7 @@ class DraftUdaraKebisinganController extends Controller
             return $item;
         });
 
+        $data = \App\Services\TqcApprovalService::attachToCollection($data);
         $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection(
             $data,
             'lhps_kebisingan',
@@ -487,6 +491,16 @@ class DraftUdaraKebisinganController extends Controller
                 ->where('is_active', true)
                 ->first();
 
+            $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+                ->where('is_active', true)
+                ->first();
+
+            $tqcApproval = TqcApprovalService::resolveForDraft(
+                $cekLhp,
+                $orderDetail ? $orderDetail->cfr : $request->cfr,
+                $request->no_sampel
+            );
+
             // Ambil list no_sampel dari order yang memenuhi syarat
             $orders = OrderDetail::where('cfr', $request->cfr)
                 ->where('is_approve', 0)
@@ -612,6 +626,7 @@ class DraftUdaraKebisinganController extends Controller
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
                         'ẍ Parameter belum terakreditasi.',
                     ],
+                    'tqc_approval' => $tqcApproval,
                     'success' => true,
                     'status'  => 200,
                     'message' => 'Data berhasil diambil'
@@ -647,6 +662,7 @@ class DraftUdaraKebisinganController extends Controller
                     '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
                     'ẍ Parameter belum terakreditasi.',
                 ],
+                'tqc_approval' => $tqcApproval,
                 'status'  => 200,
                 'success' => true,
                 'message' => 'Data berhasil diambil !'
@@ -849,6 +865,10 @@ class DraftUdaraKebisinganController extends Controller
                 ->update([
                     'status' => 1
                 ]);
+
+            if (!empty($request->no_lhp)) {
+                \App\Models\TqcApproval::deactivateActive($request->no_lhp, \App\Models\TqcApproval::MENU_KEBISINGAN, $this->karyawan);
+            }
 
             DB::commit();
 

@@ -1534,7 +1534,7 @@ class PortalController extends Controller
                 $idRegulasi = $regulasi ? explode('-', $regulasi[0])[0] : '';
                 $view = 'DraftKebisingan';
 
-                if (in_array($idRegulasi, [54, 151, 167, 168, 382])) {
+                if (in_array($idRegulasi, [54, 151, 167, 168, 382, 2008])) {
                     $masterRegulasi = MasterRegulasi::find($idRegulasi);
                     $deskripsi = $masterRegulasi ? $masterRegulasi->deskripsi : '';
 

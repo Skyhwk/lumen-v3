@@ -276,10 +276,10 @@ final class MaternityLeavePayrollService
             return;
         }
 
-        $gradesById = MasterKaryawan::query()
+        $employees = MasterKaryawan::query()
             ->whereIn('id', array_keys($leavesByKaryawan))
-            ->pluck('grade', 'id')
-            ->all();
+            ->get(['id', 'grade', 'id_jabatan'])->keyBy('id');
+        $workDates = PayrollWorkingDaysService::mapExpectedWorkDateIndexes($employees, $periodeYm);
 
         foreach ($rows as $row) {
             if (!empty($row->payroll_id)) {
@@ -291,7 +291,7 @@ final class MaternityLeavePayrollService
                 continue;
             }
 
-            $grade = $gradesById[$kid] ?? null;
+            $grade = $employees->get($kid)->grade ?? null;
             $matched = self::pickPrimaryPhase($leaves, $periodeYm, $grade);
             if ($matched === null) {
                 continue;
@@ -352,7 +352,8 @@ final class MaternityLeavePayrollService
                     $periodeYm,
                     $idJabatan,
                     $grade,
-                    $matched['end_date']
+                    $matched['end_date'],
+                    $workDates[$kid] ?? null
                 );
 
                 $statusKaryawan = (string) ($row->status_karyawan ?? '');
@@ -408,9 +409,10 @@ final class MaternityLeavePayrollService
         string $periodeYm,
         ?int $idJabatan,
         ?string $grade,
-        string $returnDateYmd
+        string $returnDateYmd,
+        ?array $workDateIndex = null
     ): int {
-        $eligible = PayrollWorkingDaysService::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade);
+        $eligible = $workDateIndex ?? PayrollWorkingDaysService::eligibleWorkDateIndex($periodeYm, $idJabatan, $grade);
         $count = 0;
 
         foreach (array_keys($eligible) as $ymd) {

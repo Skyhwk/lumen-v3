@@ -41,6 +41,7 @@ use App\Models\LinkLhp;
 use App\Models\PengesahanLhp;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
+use App\Services\TqcApprovalService;
 
 class DraftUdaraPencahayaanController extends Controller
 {
@@ -65,6 +66,7 @@ class DraftUdaraPencahayaanController extends Controller
             ->where('status', 2)
             ->get();
 
+        $data = \App\Services\TqcApprovalService::attachToCollection($data);
         $data = \App\Services\DraftLhpDatatableFilterService::flattenCollection($data, 'lhps_pencahayaan');
         return Datatables::of($data)
             ->editColumn('lhps_pencahayaan', function ($data) {
@@ -363,6 +365,16 @@ class DraftUdaraPencahayaanController extends Controller
                 ->where('no_lhp', $request->cfr)
                 ->first();
 
+            $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+                ->where('is_active', true)
+                ->first();
+
+            $tqcApproval = TqcApprovalService::resolveForDraft(
+                $cek_lhp,
+                $orderDetail ? $orderDetail->cfr : $request->cfr,
+                $request->no_sampel
+            );
+
             // ==============================
             // CASE 1: Jika ada cek_lhp
             // ==============================
@@ -549,6 +561,7 @@ class DraftUdaraPencahayaanController extends Controller
                         '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
                         'ẍ Parameter belum terakreditasi.',
                     ],
+                    'tqc_approval' => $tqcApproval,
                 ], 201);
             }
 
@@ -562,7 +575,7 @@ class DraftUdaraPencahayaanController extends Controller
                 'ws_udara',
                 'lapangan_cahaya',
                 'master_parameter',
-                'orderDetail' => fn ($query) => $query->where('is_active', true),
+                'orderDetail' => fn($query) => $query->where('is_active', true),
             ])
                 ->whereIn('no_sampel', $noSampel)
                 ->where('is_approved', 1)
@@ -600,6 +613,7 @@ class DraftUdaraPencahayaanController extends Controller
                     '↘ Parameter diuji langsung oleh pihak pelanggan, bukan bagian dari parameter yang dilaporkan oleh laboratorium.',
                     'ẍ Parameter belum terakreditasi.',
                 ],
+                'tqc_approval' => $tqcApproval,
             ], 201);
         } catch (\Throwable $e) {
             return response()->json([
@@ -837,6 +851,7 @@ class DraftUdaraPencahayaanController extends Controller
                     ->update([
                         'status' => 1
                     ]);
+                \App\Models\TqcApproval::deactivateActive($no_lhp, \App\Models\TqcApproval::MENU_PENCAHAYAAN, $this->karyawan);
             } else {
                 // kalau tidak ada LHP, update tetap bisa dilakukan dengan kriteria lain
                 // contoh: berdasarkan no_sampel saja
