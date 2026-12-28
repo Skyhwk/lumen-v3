@@ -37,6 +37,12 @@ class MonthlyAbsensiGenerateOrchestratorTest extends TestCase
         $employees->shouldReceive('where')->with('id', 7)->once()->andReturn($lockQuery);
         $lockQuery->shouldReceive('lockForUpdate')->once()->andReturnSelf();
         $lockQuery->shouldReceive('first')->once()->andReturn((object) ['id' => 7]);
+        \Carbon\Carbon::setTestNow('2026-09-30');
+        $employees->shouldReceive('select')->with('id_jabatan', 'id_department', 'grade', 'updated_at')->andReturnSelf();
+        $employees->shouldReceive('lockForUpdate')->andReturnSelf();
+        $employees->shouldReceive('find')->with(7)->andReturn((object) [
+            'id_jabatan' => null, 'id_department' => 20, 'grade' => 'STAFF',
+        ]);
 
         $rekap = Mockery::mock('alias:App\\Models\\RekapMasukKerja');
         $rekapQuery = Mockery::mock();
@@ -47,12 +53,15 @@ class MonthlyAbsensiGenerateOrchestratorTest extends TestCase
         if ($skipExisting) {
             $rekapQuery->shouldReceive('exists')->twice()->andReturn(false, $rekapAppeared);
         }
+        $rekapQuery->shouldReceive('lockForUpdate')->andReturnSelf();
         $rekapQuery->shouldReceive('first')->andReturn(null);
         $insert = $rekap->shouldReceive('insert');
         $rekapAppeared ? $insert->never() : $insert->once();
         $insert->withArgs(function ($row) {
             return $row['karyawan_id'] === 7
                 && $row['bulan'] === '2026-09'
+                && $row['hari_kerja'] === 2
+                && json_decode($row['workday_snapshot'], true)['dates'] === ['2026-09-01', '2026-09-02']
                 && json_decode($row['tanggal'], true) === ['2026-09-01']
                 && $row['added_by'] === null;
         })->andReturn(true);
@@ -61,7 +70,10 @@ class MonthlyAbsensiGenerateOrchestratorTest extends TestCase
         $calendarQuery = Mockery::mock();
         $calendar->shouldReceive('where')->with('tahun', '2026')->andReturn($calendarQuery);
         $calendarQuery->shouldReceive('where')->with('is_active', true)->andReturnSelf();
-        $calendarQuery->shouldReceive('first')->andReturn((object) ['tahun' => '2026']);
+        $calendarQuery->shouldReceive('exists')->andReturn(true);
+        $calendarQuery->shouldReceive('first')->andReturn((object) [
+            'tahun' => '2026', 'tanggal' => '{"2026-09":["2026-09-01","2026-09-02"]}',
+        ]);
 
         $builder = Mockery::mock(MonthlyAbsensiDataBuilder::class);
         $builder->shouldReceive('buildForKaryawan')->with(7, '2026-09')->once()->andReturn([
@@ -88,6 +100,7 @@ class MonthlyAbsensiGenerateOrchestratorTest extends TestCase
             $this->assertSame($rekapAppeared ? 1 : 0, $summary['skipped']);
             $this->assertSame(0, $summary['failed']);
         } finally {
+            \Carbon\Carbon::setTestNow();
             Mockery::close();
             DB::clearResolvedInstances();
         }

@@ -135,7 +135,10 @@ class PersistJadwalOrchestrator
             ];
         }
 
-        $ok = JadwalServices::on('addJadwal', $data)->addJadwalSP(true);
+        // add_revisi: ganti seluruh jadwal aktif di siklus QT(+periode) sebelum insert,
+        // agar kategori jadwal lama yang diganti tidak kena assert bentrok.
+        // add biasa / update / parsial tetap pada perilaku semula.
+        $ok = JadwalServices::on('addJadwal', $data)->addJadwalSP(true, $isRevisi);
         if (!$ok) {
             throw new Exception('Gagal menambah jadwal sampling.', 400);
         }

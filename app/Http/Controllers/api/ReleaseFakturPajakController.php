@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\AksesMenu;
 use App\Models\Invoice;
 use App\Models\MasterKaryawan;
+use App\Services\InvoiceMetaHistoryService;
 use App\Services\RenderInvoice;
 use App\Services\SummaryInvoiceSync;
 use Carbon\Carbon;
@@ -246,6 +247,7 @@ class ReleaseFakturPajakController extends Controller
                     'faktur_released_at' => $releasedAt,
                     'faktur_released_by' => $releasedBy,
                 ]);
+            InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_RELEASE_FAKTUR, $this->karyawan);
 
             // Race: baris lain sempat release → baca ulang
             $after = Invoice::where('no_invoice', $noInvoice)
@@ -334,6 +336,11 @@ class ReleaseFakturPajakController extends Controller
             ];
 
             Invoice::where('no_invoice', $inv->no_invoice)->update($update);
+            InvoiceMetaHistoryService::append(
+                $inv->no_invoice,
+                $isCorrection ? InvoiceMetaHistoryService::ACTION_KOREKSI_FAKTUR : InvoiceMetaHistoryService::ACTION_UPLOAD_FAKTUR,
+                $this->karyawan
+            );
 
             (new RenderInvoice())->renderInvoice($inv->no_invoice);
 

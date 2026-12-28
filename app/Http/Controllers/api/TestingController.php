@@ -7778,4 +7778,392 @@ class TestingController extends Controller
         }
         return array_values(array_unique($out));
     }
+
+    /**
+     * Dry-run Blok 3: mirror ChangeJadwalJob::perubahanJadwalKontrakRevisi
+     * (status_sp=false / retain jadwal) — TIDAK menulis DB.
+     *
+     * Body contoh:
+     * {
+     *   "mode": "virtual",
+     *   "no_quotation_lama": "ISL/QTC/.../R3",
+     *   "no_quotation_baru": "ISL/QTC/.../R4",
+     *   "strict_qt_check": false,
+     *   "new_periodes": ["2026-12","2027-01","2027-05"],
+     *   "sampling_plans": [
+     *     {"id":1,"no_document":".../6-12","periode_kontrak":"2027-04","is_active":true},
+     *     {"id":2,"no_document":".../7-12","periode_kontrak":"2027-05","is_active":true}
+     *   ],
+     *   "perubahan_periode": [{"old":"2027-04","new":"2027-05"}]
+     * }
+     *
+     * mode=db: sampling_plans diisi dari SP aktif no_quotation_lama;
+     * new_periodes default dari detail QT no_quotation_baru (bisa override).
+     */
+    public function simulateBlok3ChangeJadwalRevisi(Request $request)
+    {
+        try {
+            $mode = strtolower((string) ($request->input('mode', 'virtual')));
+            $noQtLama = (string) $request->input('no_quotation_lama', 'VIRTUAL/QTC/LAMA');
+            $noQtBaru = (string) $request->input('no_quotation_baru', 'VIRTUAL/QTC/BARU');
+            $strictQt = filter_var(
+                $request->input('strict_qt_check', $mode === 'db'),
+                FILTER_VALIDATE_BOOLEAN
+            );
+
+            $perubahan = collect($request->input('perubahan_periode', []))
+                ->map(function ($item) {
+                    $item = (object) $item;
+                    return (object) [
+                        'old' => (string) ($item->old ?? ''),
+                        'new' => (string) ($item->new ?? ''),
+                    ];
+                })
+                ->filter(fn ($item) => $item->old !== '' && $item->new !== '')
+                ->values();
+
+            $qtLamaKeys = [];
+            $qtBaruKeys = [];
+            if ($mode === 'db') {
+                $qtLamaKeys = QuotationKontrakD::join(
+                    'request_quotation_kontrak_H',
+                    'request_quotation_kontrak_D.id_request_quotation_kontrak_h',
+                    '=',
+                    'request_quotation_kontrak_H.id'
+                )
+                    ->where('request_quotation_kontrak_H.no_document', $noQtLama)
+                    ->pluck('request_quotation_kontrak_D.periode_kontrak')
+                    ->map(fn ($p) => (string) $p)
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                $qtBaruKeys = QuotationKontrakD::join(
+                    'request_quotation_kontrak_H',
+                    'request_quotation_kontrak_D.id_request_quotation_kontrak_h',
+                    '=',
+                    'request_quotation_kontrak_H.id'
+                )
+                    ->where('request_quotation_kontrak_H.no_document', $noQtBaru)
+                    ->pluck('request_quotation_kontrak_D.periode_kontrak')
+                    ->map(fn ($p) => (string) $p)
+                    ->unique()
+                    ->values()
+                    ->all();
+            } else {
+                $qtLamaKeys = array_map('strval', (array) $request->input('old_periodes', []));
+                $qtBaruKeys = array_map('strval', (array) $request->input('new_periodes', []));
+            }
+
+            if ($mode === 'db') {
+                $rows = SamplingPlan::where('no_quotation', $noQtLama)
+                    ->where('is_active', true)
+                    ->get(['id', 'no_document', 'no_quotation', 'periode_kontrak', 'is_active', 'status', 'status_jadwal'])
+                    ->map(function ($sp) {
+                        return [
+                            'id' => $sp->id,
+                            'no_document' => $sp->no_document,
+                            'no_quotation' => $sp->no_quotation,
+                            'periode_kontrak' => (string) $sp->periode_kontrak,
+                            'is_active' => (bool) $sp->is_active,
+                            'status' => $sp->status,
+                            'status_jadwal' => $sp->status_jadwal,
+                            'source' => 'db',
+                        ];
+                    })
+                    ->values()
+                    ->all();
+            } else {
+                $rows = collect($request->input('sampling_plans', []))
+                    ->values()
+                    ->map(function ($sp, $idx) use ($noQtLama) {
+                        $sp = (array) $sp;
+                        return [
+                            'id' => $sp['id'] ?? ('V' . ($idx + 1)),
+                            'no_document' => $sp['no_document'] ?? ('VIRTUAL/' . ($idx + 1) . '-N'),
+                            'no_quotation' => $sp['no_quotation'] ?? $noQtLama,
+                            'periode_kontrak' => (string) ($sp['periode_kontrak'] ?? ''),
+                            'is_active' => array_key_exists('is_active', $sp) ? (bool) $sp['is_active'] : true,
+                            'status' => $sp['status'] ?? 1,
+                            'status_jadwal' => $sp['status_jadwal'] ?? null,
+                            'source' => 'virtual',
+                        ];
+                    })
+                    ->filter(fn ($sp) => $sp['periode_kontrak'] !== '')
+                    ->values()
+                    ->all();
+
+                if (empty($qtLamaKeys)) {
+                    $qtLamaKeys = collect($rows)->pluck('periode_kontrak')->unique()->values()->all();
+                }
+            }
+
+            if (empty($rows)) {
+                return response()->json([
+                    'dry_run' => true,
+                    'message' => 'Tidak ada sampling_plan aktif untuk disimulasikan.',
+                    'mode' => $mode,
+                    'no_quotation_lama' => $noQtLama,
+                    'no_quotation_baru' => $noQtBaru,
+                ], 422);
+            }
+
+            $newPeriodes = $request->input('new_periodes');
+            if ($newPeriodes === null || $newPeriodes === []) {
+                $newPeriodes = !empty($qtBaruKeys) ? $qtBaruKeys : collect($rows)->pluck('periode_kontrak')->unique()->values()->all();
+            }
+            $newPeriodes = array_values(array_unique(array_map('strval', (array) $newPeriodes)));
+            if (empty($qtBaruKeys)) {
+                $qtBaruKeys = $newPeriodes;
+            }
+
+            $state = array_map(function ($sp) {
+                $sp['sim_periode'] = $sp['periode_kontrak'];
+                $sp['sim_no_quotation'] = $sp['no_quotation'];
+                $sp['sim_is_active'] = (bool) $sp['is_active'];
+                $sp['sim_events'] = [];
+                return $sp;
+            }, $rows);
+
+            $beforeDup = $this->blok3CountActiveByPeriode($state);
+            $steps = [];
+            $skipped = [];
+
+            foreach ($perubahan as $i => $item) {
+                $lamaOk = !$strictQt || in_array($item->old, $qtLamaKeys, true);
+                $baruOk = !$strictQt || in_array($item->new, $qtBaruKeys, true);
+
+                if (!$lamaOk || !$baruOk) {
+                    $skipped[] = [
+                        'step' => $i + 1,
+                        'old' => $item->old,
+                        'new' => $item->new,
+                        'reason' => !$lamaOk
+                            ? 'skip seperti job: periode old tidak ada di detail QT lama'
+                            : 'skip seperti job: periode new tidak ada di detail QT baru',
+                    ];
+                    continue;
+                }
+
+                $affectedIds = [];
+                $collisionBefore = [];
+                foreach ($state as $sp) {
+                    if ($sp['sim_is_active'] && $sp['sim_periode'] === $item->new && $sp['sim_no_quotation'] === $noQtLama) {
+                        $collisionBefore[] = $sp['id'];
+                    }
+                }
+
+                // Mirror ChangeJadwalJob::remapSamplingPlanPeriodeIfSafe
+                $remapped = false;
+                if (empty($collisionBefore)) {
+                    foreach ($state as &$sp) {
+                        if (
+                            $sp['sim_is_active']
+                            && $sp['sim_no_quotation'] === $noQtLama
+                            && $sp['sim_periode'] === $item->old
+                        ) {
+                            $sp['sim_periode'] = $item->new;
+                            $sp['sim_events'][] = "remap {$item->old} -> {$item->new}";
+                            $affectedIds[] = $sp['id'];
+                            $remapped = true;
+                        }
+                    }
+                    unset($sp);
+                } else {
+                    foreach ($state as &$sp) {
+                        if (
+                            $sp['sim_is_active']
+                            && $sp['sim_no_quotation'] === $noQtLama
+                            && $sp['sim_periode'] === $item->old
+                        ) {
+                            $sp['sim_events'][] = "SKIP remap {$item->old} -> {$item->new}: target occupied by SP " . implode(',', $collisionBefore);
+                            $affectedIds[] = $sp['id'];
+                        }
+                    }
+                    unset($sp);
+                }
+
+                $steps[] = [
+                    'step' => $i + 1,
+                    'action' => $remapped ? 'remap_periode' : 'skip_remap_periode_collision',
+                    'old' => $item->old,
+                    'new' => $item->new,
+                    'affected_sp_ids' => $affectedIds,
+                    'target_periode_already_had_active_sp' => !empty($collisionBefore),
+                    'existing_sp_ids_on_target_before_remap' => $collisionBefore,
+                    'remapped' => $remapped,
+                    'creates_duplicate_risk' => false,
+                    'note' => !$remapped && !empty($collisionBefore)
+                        ? 'Guard aktif: remap di-skip; SP sumber tetap di old lalu biasanya orphan-deactivate jika old tidak ada di new_periodes. SP target dipertahankan.'
+                        : null,
+                ];
+            }
+
+            // Global rename no_quotation (semua row masih no_qt_lama, aktif/nonaktif — job update semua)
+            foreach ($state as &$sp) {
+                if ($sp['sim_no_quotation'] === $noQtLama) {
+                    $sp['sim_no_quotation'] = $noQtBaru;
+                    $sp['sim_events'][] = "rename no_quotation {$noQtLama} -> {$noQtBaru}";
+                }
+            }
+            unset($sp);
+
+            $steps[] = [
+                'step' => count($steps) + 1,
+                'action' => 'rename_no_quotation',
+                'old' => $noQtLama,
+                'new' => $noQtBaru,
+                'affected_sp_ids' => array_column($state, 'id'),
+            ];
+
+            // Deactivate periode yang tidak ada di newPeriodes
+            $wouldDeactivate = [];
+            foreach ($state as &$sp) {
+                if (
+                    $sp['sim_is_active']
+                    && $sp['sim_no_quotation'] === $noQtBaru
+                    && !in_array($sp['sim_periode'], $newPeriodes, true)
+                ) {
+                    $sp['sim_is_active'] = false;
+                    $sp['sim_events'][] = 'deactivate: periode tidak ada di new_periodes';
+                    $wouldDeactivate[] = [
+                        'id' => $sp['id'],
+                        'no_document' => $sp['no_document'],
+                        'periode_kontrak' => $sp['sim_periode'],
+                    ];
+                }
+            }
+            unset($sp);
+
+            $steps[] = [
+                'step' => count($steps) + 1,
+                'action' => 'deactivate_orphan_periodes',
+                'new_periodes' => $newPeriodes,
+                'deactivated' => $wouldDeactivate,
+            ];
+
+            // Mirror resolveDuplicateActiveSamplingPlans (keep id terkecil)
+            $safetyKilled = [];
+            $byPeriode = [];
+            foreach ($state as $idx => $sp) {
+                if (!$sp['sim_is_active'] || $sp['sim_no_quotation'] !== $noQtBaru) {
+                    continue;
+                }
+                $byPeriode[$sp['sim_periode']][] = $idx;
+            }
+            foreach ($byPeriode as $periode => $indexes) {
+                if (count($indexes) <= 1) {
+                    continue;
+                }
+                usort($indexes, function ($a, $b) use ($state) {
+                    return ((int) $state[$a]['id']) <=> ((int) $state[$b]['id']);
+                });
+                $keepIdx = array_shift($indexes);
+                foreach ($indexes as $killIdx) {
+                    $state[$killIdx]['sim_is_active'] = false;
+                    $state[$killIdx]['sim_events'][] = "safety deactivate duplicate periode {$periode} (keep id {$state[$keepIdx]['id']})";
+                    $safetyKilled[] = [
+                        'id' => $state[$killIdx]['id'],
+                        'periode_kontrak' => $periode,
+                        'kept_id' => $state[$keepIdx]['id'],
+                    ];
+                }
+            }
+            $steps[] = [
+                'step' => count($steps) + 1,
+                'action' => 'resolve_duplicate_active_sampling_plans',
+                'deactivated' => $safetyKilled,
+            ];
+
+            $afterDup = $this->blok3CountActiveByPeriode($state);
+            $duplicates = array_filter($afterDup, fn ($c) => $c > 1);
+            $canDuplicate = !empty($duplicates);
+
+            $claraLike = false;
+            $activeAfter = array_values(array_filter($state, fn ($sp) => $sp['sim_is_active']));
+            if (count($duplicates) === 1) {
+                $dupPeriode = array_key_first($duplicates);
+                $dupRows = array_values(array_filter(
+                    $activeAfter,
+                    fn ($sp) => $sp['sim_periode'] === $dupPeriode
+                ));
+                if (count($dupRows) === 2) {
+                    $docs = array_column($dupRows, 'no_document');
+                    $claraLike = (bool) preg_match('/\/(\d+)-\d+$/', $docs[0] ?? '')
+                        && (bool) preg_match('/\/(\d+)-\d+$/', $docs[1] ?? '');
+                }
+            }
+
+            return response()->json([
+                'dry_run' => true,
+                'persisted' => false,
+                'mirror' => 'ChangeJadwalJob::perubahanJadwalKontrakRevisi (status_sp=false) + guard remapSamplingPlanPeriodeIfSafe + resolveDuplicateActiveSamplingPlans',
+                'mode' => $mode,
+                'strict_qt_check' => $strictQt,
+                'no_quotation_lama' => $noQtLama,
+                'no_quotation_baru' => $noQtBaru,
+                'qt_detail_periodes' => [
+                    'lama' => $qtLamaKeys,
+                    'baru' => $qtBaruKeys,
+                ],
+                'perubahan_periode' => $perubahan,
+                'skipped_remaps' => $skipped,
+                'steps' => $steps,
+                'before' => [
+                    'active_by_periode' => $beforeDup,
+                    'rows' => array_map(fn ($sp) => [
+                        'id' => $sp['id'],
+                        'no_document' => $sp['no_document'],
+                        'no_quotation' => $sp['no_quotation'],
+                        'periode_kontrak' => $sp['periode_kontrak'],
+                        'is_active' => $sp['is_active'],
+                    ], $rows),
+                ],
+                'after' => [
+                    'active_by_periode' => $afterDup,
+                    'duplicates' => (object) $duplicates,
+                    'would_deactivate' => $wouldDeactivate,
+                    'rows' => array_map(fn ($sp) => [
+                        'id' => $sp['id'],
+                        'no_document' => $sp['no_document'],
+                        'no_quotation' => $sp['sim_no_quotation'],
+                        'periode_kontrak' => $sp['sim_periode'],
+                        'is_active' => $sp['sim_is_active'],
+                        'events' => $sp['sim_events'],
+                    ], $state),
+                ],
+                'verdict' => [
+                    'can_duplicate' => $canDuplicate,
+                    'duplicate_periodes' => array_keys($duplicates),
+                    'clara_like_pattern' => $claraLike,
+                    'summary' => $canDuplicate
+                        ? 'SIMULASI: setelah remap retain, ada periode_kontrak dobel pada SP aktif (job asli akan menulis kondisi ini ke DB).'
+                        : 'SIMULASI: tidak ada duplicate periode pada SP aktif setelah alur retain.',
+                ],
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'dry_run' => true,
+                'persisted' => false,
+                'message' => $th->getMessage(),
+                'line' => $th->getLine(),
+                'file' => $th->getFile(),
+            ], 500);
+        }
+    }
+
+    private function blok3CountActiveByPeriode(array $state): array
+    {
+        $counts = [];
+        foreach ($state as $sp) {
+            $active = array_key_exists('sim_is_active', $sp) ? $sp['sim_is_active'] : $sp['is_active'];
+            $periode = array_key_exists('sim_periode', $sp) ? $sp['sim_periode'] : $sp['periode_kontrak'];
+            if (!$active) {
+                continue;
+            }
+            $counts[$periode] = ($counts[$periode] ?? 0) + 1;
+        }
+        ksort($counts);
+        return $counts;
+    }
 }

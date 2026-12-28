@@ -7,6 +7,7 @@ use App\Models\MasterKaryawan;
 use App\Models\MasterShiftKaryawan;
 use App\Models\ShiftKaryawan;
 use App\Services\Hr\HrAttendanceDayExcuseLabels;
+use Illuminate\Support\Collection;
 
 class MonthlyAbsensiDataBuilder
 {
@@ -43,10 +44,16 @@ class MonthlyAbsensiDataBuilder
 
     /**
      * @param  bool  $usePayrollPeriod  false = tampilan absensi bulan kalender (1–akhir bulan) untuk semua grade
+     * @param  callable|null  $isReportHoliday  Hanya laporan HRD menampilkan scan hari libur.
      * @return array<int, array<string, mixed>>
      */
-    public function buildForKaryawan(int $karyawanId, string $bulanYm, bool $usePayrollPeriod = true, ?callable $beforeFormat = null): array
-    {
+    public function buildForKaryawan(
+        int $karyawanId,
+        string $bulanYm,
+        bool $usePayrollPeriod = true,
+        ?callable $beforeFormat = null,
+        ?callable $isReportHoliday = null
+    ): array {
         $karyawan = MasterKaryawan::select('id', 'nik_karyawan', 'nama_lengkap', 'grade')->find($karyawanId);
         if (!$karyawan) {
             return [];
@@ -69,16 +76,18 @@ class MonthlyAbsensiDataBuilder
         $startDate = $range['start_ymd'];
         $endDate = $range['end_ymd'];
         $rangeEnd = date('Y-m-d', strtotime($endDate . ' +1 day'));
+        $shiftStart = $isReportHoliday ? date('Y-m-d', strtotime($startDate . ' -1 day')) : $startDate;
 
         $shiftByDate = ShiftKaryawan::query()
             ->select('tanggal', 'shift', 'time_in', 'time_out')
             ->where('karyawan_id', $karyawanId)
-            ->whereBetween('tanggal', [$startDate, $endDate])
+            ->whereBetween('tanggal', [$shiftStart, $endDate])
             ->get()
             ->keyBy(fn ($row) => (string) $row->tanggal);
 
         $absensiByDate = Absensi::query()
             ->select('id', 'karyawan_id', 'tanggal', 'jam', 'kode_kartu', 'kode_mesin')
+            ->when($isReportHoliday !== null, fn ($query) => $query->addSelect('status'))
             ->where('karyawan_id', $karyawanId)
             ->whereBetween('tanggal', [$startDate, $rangeEnd])
             ->orderBy('tanggal')
@@ -94,6 +103,16 @@ class MonthlyAbsensiDataBuilder
             $rowsToday = $absensiByDate->get($tanggal, collect());
             $shiftRow = $shiftByDate->get($tanggal);
             $shift = $shiftRow ? (string) $shiftRow->shift : null;
+            $plus = date('Y-m-d', strtotime($tanggal . ' +1 day'));
+            $rowsNext = $absensiByDate->get($plus, collect());
+
+            $calendarHoliday = $isReportHoliday && $isReportHoliday($tanggal);
+            if ($isReportHoliday && ($calendarHoliday || self::isRestDayShift($shift))) {
+                $previous = $shiftByDate->get(date('Y-m-d', strtotime($tanggal . ' -1 day')));
+                $row = $this->buildReportHolidayRow($karyawan, $tanggal, $calendarHoliday, $shiftRow, $previous, $rowsToday, $rowsNext);
+                $data[] = $this->mergeExcuseLabel($row, $excuseLabels, $tanggal);
+                continue;
+            }
 
             if (self::isRestDayShift($shift)) {
                 $data[] = $this->mergeExcuseLabel(
@@ -104,9 +123,6 @@ class MonthlyAbsensiDataBuilder
 
                 continue;
             }
-
-            $plus = date('Y-m-d', strtotime($tanggal . ' +1 day'));
-            $rowsNext = $absensiByDate->get($plus, collect());
 
             if (MasterShiftKaryawan::is24Jam($shift)) {
                 [$masukRow, $keluarRow] = $this->resolve24JamPunches($rowsToday, $rowsNext);
@@ -146,6 +162,80 @@ class MonthlyAbsensiDataBuilder
             $row['keluar'] = $this->formatJamHm($row['keluar']);
             return $row;
         }, $data);
+    }
+
+    /** Scan diurutkan berdasarkan jam untuk laporan Daily, Monthly, dan Excel HRD. */
+    public function buildReportHolidayRow(
+        $employee,
+        string $date,
+        bool $calendarHoliday,
+        $schedule,
+        $previous,
+        Collection $today,
+        Collection $next
+    ): array {
+        $code = $schedule->shift ?? null;
+        $label = $calendarHoliday ? 'Libur' : strtoupper(trim((string) $code));
+        $name = $employee->nik_karyawan . ' - ' . $employee->nama_lengkap;
+        // Jangan mengambil scan besok sebagai jam keluar jika hari ini tidak ada scan.
+        if ($today->isEmpty()) {
+            $row = $this->composeOffDayRow($name, $employee->id, $date, $code);
+            $row['shift'] = $label;
+            return $row;
+        }
+
+        if (MasterShiftKaryawan::is24Jam($code)) {
+            [$in, $out] = $this->resolve24JamPunches($today, $next);
+        } elseif (MasterShiftKaryawan::isNightShift($code, $schedule->time_in ?? null, $schedule->time_out ?? null)) {
+            [$in, $out] = $this->resolveNightShiftPunches($today, $next, $schedule);
+            if (!$in) {
+                $out = null;
+            }
+        } else {
+            [$in, $out] = $this->reportDayPunches($today, $schedule, $previous);
+        }
+
+        $row = $this->composeDayRow($name, $employee->id, $date, $in, $out, $label, null);
+        $row['is_rest_day'] = true;
+        return $row;
+    }
+
+    private function reportDayPunches(Collection $today, $schedule, $previous): array
+    {
+        $code = $schedule->shift ?? null;
+        $unscheduled = !$code || self::isRestDayShift($code);
+        $in = $today->firstWhere('status', 'Masuk');
+        $out = $today->last(fn ($scan) => $scan->status === 'Keluar');
+        if ($in && $out && $in->jam < $out->jam) {
+            return [$in, $out];
+        }
+
+        // Tanpa pasangan yang jelas, scan pagi setelah shift malam adalah kepulangan hari sebelumnya.
+        if ($unscheduled && $previous && MasterShiftKaryawan::isOvernight($previous->shift, $previous->time_in, $previous->time_out)) {
+            $limit = MasterShiftKaryawan::is24Jam($previous->shift) ? ShiftAbsensiPunchRules::OVERNIGHT_KELUAR_BEFORE
+                : MasterShiftKaryawan::resolveNightShiftBounds($previous->shift, $previous->time_in, $previous->time_out)['keluar_before'];
+            $today = $today->filter(fn ($scan) => $scan->jam >= $limit);
+        }
+
+        if ($today->isEmpty()) {
+            return [null, null];
+        }
+        if ($today->every(fn ($scan) => $scan->status === 'Masuk')) {
+            return [$today->first(), null];
+        }
+        if ($today->every(fn ($scan) => $scan->status === 'Keluar')) {
+            return [null, $today->last()];
+        }
+
+        if (!$unscheduled) {
+            return $this->resolveThresholdPunches($today, $this->shiftCheckinTime($schedule));
+        }
+
+        $limit = ShiftAbsensiPunchRules::OVERNIGHT_KELUAR_BEFORE;
+        return [
+            $today->first(fn ($scan) => $scan->jam <= $limit),
+            $today->last(fn ($scan) => $scan->jam > $limit),
+        ];
     }
 
     private function mergeExcuseLabel(array $row, array $excuseLabels, string $tanggal): array
@@ -270,7 +360,7 @@ class MonthlyAbsensiDataBuilder
         $masukRow,
         $keluarRow,
         string $shiftLabel,
-        string $checkin = '08:00:00'
+        ?string $checkin
     ): array {
         $jamMasuk = $masukRow ? (string) $masukRow->jam : '';
         $jamKeluar = $keluarRow ? (string) $keluarRow->jam : '';
@@ -286,8 +376,8 @@ class MonthlyAbsensiDataBuilder
             'tgl_keluar' => $keluarRow ? (string) $keluarRow->tanggal : '',
             'id_masuk' => $masukRow ? $masukRow->id : '',
             'id_keluar' => $keluarRow ? $keluarRow->id : '',
-            'selisih' => $this->formatSelisihMasuk($tanggal, $jamMasuk, $checkin),
-            'jam_kerja' => $this->formatJamKerja($masukRow, $keluarRow, $jamMasuk, $jamKeluar),
+            'selisih' => $checkin === null ? '' : $this->formatSelisihMasuk($tanggal, $jamMasuk, $checkin),
+            'jam_kerja' => $this->formatJamKerja($masukRow, $keluarRow, $jamMasuk, $jamKeluar, $checkin === null),
             'kode_kartu_masuk' => $masukRow ? $masukRow->kode_kartu : '',
             'kode_kartu_keluar' => $keluarRow ? $keluarRow->kode_kartu : '',
             'shift' => $shiftLabel,
@@ -314,9 +404,9 @@ class MonthlyAbsensiDataBuilder
         return '';
     }
 
-    private function formatJamKerja($masukRow, $keluarRow, string $jamMasuk, string $jamKeluar): string
+    private function formatJamKerja($masukRow, $keluarRow, string $jamMasuk, string $jamKeluar, bool $holiday): string
     {
-        if ($jamMasuk === '' || $jamMasuk === '00:00:00' || $jamKeluar === '' || $jamKeluar === '-') {
+        if ($jamMasuk === '' || (!$holiday && $jamMasuk === '00:00:00') || $jamKeluar === '' || $jamKeluar === '-') {
             return '';
         }
         if (!$masukRow || !$keluarRow) {
@@ -328,7 +418,8 @@ class MonthlyAbsensiDataBuilder
             date_create($keluarRow->tanggal . ' ' . $jamKeluar)
         );
 
-        return $kerja->h . 'h ' . $kerja->i . 'm';
+        $hours = $holiday ? $kerja->days * 24 + $kerja->h : $kerja->h;
+        return $hours . 'h ' . $kerja->i . 'm';
     }
 
     private function formatJamHm(?string $jam): string

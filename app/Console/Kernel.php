@@ -13,6 +13,7 @@ class Kernel extends ConsoleKernel
      * @var array
      */
     protected $commands = [
+        Commands\GeneratePayrollHeaders::class,
         Commands\SyncSamplerTracking::class,
         Commands\SeedSamplerTrackingPicTestCommand::class,
         Commands\SeedSamplerTracking24hTrialCommand::class,
@@ -129,6 +130,13 @@ class Kernel extends ConsoleKernel
 
     protected function schedule(Schedule $schedule)
     {
+        // if (env('PAYROLL_HEADER_AUTO_GENERATE', false)) {
+        //     $schedule->command('payroll:generate-headers')
+        //         ->monthlyOn(1, '00:05')
+        //         ->timezone('Asia/Jakarta')
+        //         ->withoutOverlapping(60);
+        // }
+
         // $schedule->command('sampler-tracking:collect-troubles --sync-today')
         //     ->dailyAt('00:00')->timezone('Asia/Jakarta')->withoutOverlapping(60);
         // $schedule->command('recruitment:send-pending-assessment-invitations')
