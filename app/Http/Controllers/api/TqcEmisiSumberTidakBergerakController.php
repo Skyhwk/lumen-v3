@@ -24,50 +24,9 @@ class TqcEmisiSumberTidakBergerakController extends Controller
     public function index()
     {
         $service = new TqcEmisiBakuMutuValidationService(TqcEmisiBakuMutuValidationService::MODE_STB);
+        $data = $service->querySamples()->orderByDesc('id');
 
-        $data = $service->querySamples()
-            ->select(
-                'cfr',
-                DB::raw('MAX(id) as max_id'),
-                DB::raw('MAX(nama_perusahaan) as nama_perusahaan'),
-                DB::raw('MAX(no_quotation) as no_quotation'),
-                DB::raw('MAX(no_order) as no_order'),
-                DB::raw('COUNT(DISTINCT no_sampel) as jumlah_sampel'),
-                DB::raw('GROUP_CONCAT(DISTINCT no_sampel ORDER BY no_sampel SEPARATOR ", ") as no_sampel'),
-                DB::raw('MAX(kategori_3) as kategori_3'),
-                DB::raw('MIN(tanggal_sampling) as tanggal_sampling'),
-                DB::raw('MIN(tanggal_terima) as tanggal_terima'),
-                DB::raw('MAX(kategori_1) as kategori_1'),
-                DB::raw('MAX(konsultan) as konsultan'),
-                DB::raw('MAX(regulasi) as regulasi')
-            )
-            ->groupBy('cfr')
-            ->orderByDesc(DB::raw('MAX(id)'));
-
-        return DataTables::of($data)
-            ->filter(function ($query) {
-                foreach (request('columns', []) as $col) {
-                    $name = $col['data'] ?? null;
-                    $search = $col['search']['value'] ?? null;
-
-                    if (!$search) {
-                        continue;
-                    }
-
-                    if (in_array($name, ['no_sampel', 'kategori_3', 'tanggal_sampling', 'tanggal_terima'], true)) {
-                        $query->whereRaw("EXISTS (
-                            SELECT 1 FROM order_detail od
-                            WHERE od.cfr = order_detail.cfr
-                            AND od.is_active = 1
-                            AND od.status = 1
-                            AND od.kategori_3 = ?
-                            AND od.parameter NOT LIKE '%Iso-%'
-                            AND od.{$name} LIKE ?
-                        )", [TqcApproval::KATEGORI_3_EMISI_STB, "%{$search}%"]);
-                    }
-                }
-            })
-            ->make(true);
+        return DataTables::of($data)->make(true);
     }
 
     public function previewApproval(Request $request)
@@ -356,10 +315,19 @@ class TqcEmisiSumberTidakBergerakController extends Controller
     public function detail(Request $request)
     {
         try {
-            $parameter = OrderDetail::where('no_sampel', $request->no_sampel)
-                ->where('is_active', true)
-                ->first()->parameter;
+            if (!is_string($request->no_sampel) || trim($request->no_sampel) === '') {
+                return response()->json(['message' => 'No. sampel wajib diisi.'], 422);
+            }
 
+            $orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+                ->where('is_active', true)
+                ->first(['parameter']);
+
+            if (!$orderDetail) {
+                return response()->json(['message' => 'Detail order aktif untuk sampel ini tidak ditemukan.'], 404);
+            }
+
+            $parameter = $orderDetail->parameter;
             $parameterArray = json_decode($parameter, true);
             $parameterNames = array_map(function ($param) {
                 $parts = explode(';', $param);
