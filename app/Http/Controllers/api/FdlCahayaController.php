@@ -253,7 +253,7 @@ class FdlCahayaController extends Controller
                     'created_by' => $this->karyawan,
                 ]);
 
-                // app(NotificationFdlService::class)->sendApproveNotification('Cahaya', $data->no_sampel, $this->karyawan, $data->created_by);
+                app(NotificationFdlService::class)->sendApproveNotification('Cahaya', $data->no_sampel, $this->karyawan, $data->created_by);
 
                 if ($parameter->id == 309) {
                     $check = DB::table("data_lapangan_cahaya")->where("no_sampel", $no_sample)->where('is_approve', 1)->first();

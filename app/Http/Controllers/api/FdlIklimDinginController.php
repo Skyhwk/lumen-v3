@@ -313,7 +313,7 @@ class FdlIklimDinginController extends Controller
                     'cat' => 1
                 ], 200);
 
-                // app(NotificationFdlService::class)->sendApproveNotification('Lingkungan Kerja', $data->no_sampel, $this->karyawan, $data->created_by);
+                app(NotificationFdlService::class)->sendApproveNotification('Lingkungan Kerja', $data->no_sampel, $this->karyawan, $data->created_by);
             } else {
                 return response()->json([
                     'message' => "FDL IKLIM DINGIN dengan No sample $no_sample Gagal di Approve oleh $this->karyawan"

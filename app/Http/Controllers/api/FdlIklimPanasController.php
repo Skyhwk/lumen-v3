@@ -301,7 +301,7 @@ class FdlIklimPanasController extends Controller
                     ]);
                 }
 
-                // app(NotificationFdlService::class)->sendApproveNotification("Iklim Panas pada Shift $data->shift_pengujian", $data->no_sampel, $this->karyawan, $data->created_by);
+                app(NotificationFdlService::class)->sendApproveNotification("Iklim Panas pada Shift $data->shift_pengujian", $data->no_sampel, $this->karyawan, $data->created_by);
 
                 DB::commit();
                 return response()->json([
