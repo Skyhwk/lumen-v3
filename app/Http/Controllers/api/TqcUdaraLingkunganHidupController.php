@@ -163,7 +163,10 @@ class TqcUdaraLingkunganHidupController extends Controller
         $service = new TqcUlhBakuMutuValidationService();
         $orderDetails = $service->queryUlhSamples()
             ->where('cfr', $noLhp)
-            ->get();
+            ->orderBy('no_sampel')
+            ->get()
+            ->unique('no_sampel')
+            ->values();
 
         $data = [];
         foreach ($orderDetails as $orderDetail) {
@@ -185,6 +188,7 @@ class TqcUdaraLingkunganHidupController extends Controller
                     'hasil' => optional(WsValueUdara::where('no_sampel', $orderDetail->no_sampel)->orderByDesc('id')->first())->hasil1,
                     'analyst' => optional($lingkunganHeader)->created_by,
                     'approved_by' => optional($lingkunganHeader)->approved_by,
+                    'titik' => $titik,
                     'titik_sampling' => $titik,
                 ]
             );
@@ -211,18 +215,62 @@ class TqcUdaraLingkunganHidupController extends Controller
 
     public function handleApproveSelected(Request $request)
     {
-        $noLhp = trim((string) ($request->no_lhp ?? $request->cfr ?? ''));
+        DB::beginTransaction();
+        try {
+            $list = is_array($request->no_sampel_list) ? array_values(array_unique($request->no_sampel_list)) : [];
+            if ($request->filled('no_sampel')) {
+                $list = [trim((string) $request->no_sampel)];
+            }
+            if (count($list) !== 1) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Approve hanya berlaku untuk 1 sampel.',
+                    'success' => false,
+                ], 422);
+            }
 
-        if ($noLhp === '' && $request->filled('no_sampel_list')) {
-            $list = is_array($request->no_sampel_list) ? $request->no_sampel_list : [];
-            $first = OrderDetail::whereIn('no_sampel', $list)
-                ->where('kategori_3', TqcApproval::KATEGORI_3_ULH)
-                ->where('is_active', true)
-                ->first();
-            $noLhp = $first->cfr ?? '';
+            $service = new TqcUlhBakuMutuValidationService();
+            $samples = $service->queryUlhSamples()
+                ->where('no_sampel', $list[0])
+                ->lockForUpdate()
+                ->get();
+
+            if ($samples->isEmpty()) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Sampel ' . $list[0] . ' tidak siap approve.',
+                    'success' => false,
+                ], 404);
+            }
+
+            $now = Carbon::now();
+            foreach ($samples as $data) {
+                $data->status = 2;
+                $data->save();
+                HistoryAppReject::insert([
+                    'no_lhp' => $data->cfr,
+                    'no_sampel' => $data->no_sampel,
+                    'kategori_2' => $data->kategori_2,
+                    'kategori_3' => $data->kategori_3,
+                    'menu' => self::MENU,
+                    'status' => 'approve',
+                    'approved_at' => $now,
+                    'approved_by' => $this->karyawan,
+                ]);
+            }
+
+            DB::commit();
+            return response()->json([
+                'message' => 'Data berhasil diapprove.',
+                'success' => true,
+            ], 200);
+        } catch (\Throwable $th) {
+            DB::rollBack();
+            return response()->json([
+                'message' => 'Terjadi kesalahan ' . $th->getMessage(),
+                'success' => false,
+            ], 500);
         }
-
-        return $this->approveByNoLhp($request, $noLhp);
     }
 
     private function approveByNoLhp(Request $request, string $noLhp)
@@ -342,20 +390,31 @@ class TqcUdaraLingkunganHidupController extends Controller
     {
         DB::beginTransaction();
         try {
-            $list = is_array($request->no_sampel_list) ? $request->no_sampel_list : [];
-            if (empty($list)) {
+            $list = is_array($request->no_sampel_list) ? array_values(array_unique($request->no_sampel_list)) : [];
+            if ($request->filled('no_sampel')) {
+                $list = [trim((string) $request->no_sampel)];
+            }
+            if (count($list) !== 1) {
                 DB::rollBack();
                 return response()->json([
-                    'message' => 'Pilih sampel untuk direject.',
+                    'message' => 'Reject hanya berlaku untuk 1 sampel.',
                     'success' => false,
                 ], 422);
             }
 
-            OrderDetail::whereIn('no_sampel', $list)
+            $updated = OrderDetail::where('no_sampel', $list[0])
                 ->where('kategori_3', TqcApproval::KATEGORI_3_ULH)
                 ->where('status', 1)
                 ->where('is_active', true)
                 ->update(['status' => 0]);
+
+            if ($updated < 1) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Sampel ' . $list[0] . ' tidak siap direject.',
+                    'success' => false,
+                ], 404);
+            }
 
             DB::commit();
             return response()->json([
