@@ -276,6 +276,41 @@ class JadwalServices
         );
     }
 
+    /**
+     * Nonaktifkan jadwal aktif di siklus yang sedang diganti oleh add_revisi.
+     * Scope sama dengan assert bentrok: no_quotation (+ periode untuk QTC).
+     */
+    private function deactivateActiveJadwalForRevisiCycle(object $dataAdd): void
+    {
+        $noQuotation = (string) ($dataAdd->no_quotation ?? '');
+        if ($noQuotation === '') {
+            return;
+        }
+
+        $type = explode('/', $noQuotation)[1] ?? '';
+        $periodeNorm = self::normalizePeriodeFilter($dataAdd->periode ?? null);
+
+        $query = Jadwal::where('no_quotation', $noQuotation)
+            ->where('is_active', true);
+
+        if ($type === 'QTC') {
+            if ($periodeNorm === null) {
+                throw new Exception('Periode wajib diisi untuk QTC saat revisi jadwal.', 401);
+            }
+            $query->where('periode', $periodeNorm);
+        }
+
+        $affected = $query->update(['is_active' => false]);
+        if ($affected > 0) {
+            Log::channel('sampling')->info('add_revisi: deactivated cycle jadwal before insert', [
+                'no_quotation' => $noQuotation,
+                'periode' => $periodeNorm,
+                'affected' => $affected,
+                'id_sampling' => $dataAdd->id_sampling ?? null,
+            ]);
+        }
+    }
+
     public function __call($method, $arguments)
     {
         throw new Exception("Method $method does not exist on JadwalServices. Arguments: " . implode(", ", $arguments) . "\n", 404);
@@ -1234,7 +1269,7 @@ class JadwalServices
         }
     }
 
-    public function addJadwalSP(bool $replaceActiveSchedules = false)
+    public function addJadwalSP(bool $replaceActiveSchedules = false, bool $replaceCycleOnRevisi = false)
     { // add jadwal baru
         $dataAdd = $this->addJadwal;
        
@@ -1327,6 +1362,14 @@ class JadwalServices
                     // );
                     $updateQuery->update(['is_active' => false]);
                 }
+            }
+
+            // add_revisi saja: matikan sisa jadwal aktif di siklus yang sama
+            // (no_quotation + periode QTC / seluruh QT), termasuk yang tidak
+            // terikat no_document revisi (mis. hasil update/parsial Sampling Plan).
+            // Tanpa ini, assert bentrok menolak kategori yang justru sedang diganti.
+            if ($replaceCycleOnRevisi) {
+                $this->deactivateActiveJadwalForRevisiCycle($dataAdd);
             }
             
             $wilayah = null;

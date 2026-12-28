@@ -44,14 +44,15 @@ class BackfillRekapHariKerjaCommand extends Command
         foreach ($rows as $rekap) {
             $karyawanId = (int) $rekap->karyawan_id;
             $bulanYm = (string) $rekap->bulan;
-            $meta = MasterKaryawan::select('id_jabatan', 'id_department', 'nik_karyawan', 'nama_lengkap')->find($karyawanId);
+            $meta = MasterKaryawan::select('id_jabatan', 'grade', 'nik_karyawan', 'nama_lengkap')->find($karyawanId);
             if (!$meta) {
                 $this->warn("Rekap #{$rekap->id}: karyawan {$karyawanId} tidak ditemukan.");
 
                 continue;
             }
 
-            if (PayrollWorkingDaysService::usesAssignedShifts((int) $meta->id_department)) {
+            $idJabatan = $meta->id_jabatan !== null ? (int) $meta->id_jabatan : null;
+            if (PayrollWorkingDaysService::usesAssignedShifts($idJabatan, $bulanYm)) {
                 $this->warn("Rekap #{$rekap->id}: generate ulang rekap agar hari kerja dan hari masuk sama-sama mengikuti jadwal shift.");
 
                 continue;
@@ -59,8 +60,9 @@ class BackfillRekapHariKerjaCommand extends Command
 
             $expected = PayrollWorkingDaysService::expectedHariKerjaForKaryawan(
                 $karyawanId,
-                $meta->id_jabatan !== null ? (int) $meta->id_jabatan : null,
-                $bulanYm
+                $idJabatan,
+                $bulanYm,
+                $meta->grade !== null ? (string) $meta->grade : null
             );
             $this->line(sprintf(
                 'Rekap #%d %s %s — %s → hari_kerja %d',

@@ -13,6 +13,7 @@ use App\Models\JobTask;
 use App\Models\OrderHeader;
 use App\Models\QuotationKontrakH;
 use App\Models\QuotationNonKontrak;
+use App\Services\InvoiceMetaHistoryService;
 use App\Services\InvoiceNumber;
 
 class CreateInvoiceJob extends Job
@@ -210,6 +211,7 @@ class CreateInvoiceJob extends Job
         ], InvoiceNumber::proformaFields($noInvoice));
 
         Invoice::insert($insert);
+        InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_CREATE);
         $this->generateQrInvoice($noInvoice, $insert);
 
         return $noInvoice;
@@ -306,6 +308,7 @@ class CreateInvoiceJob extends Job
         ], InvoiceNumber::proformaFields($noInvoice));
 
         Invoice::insert($insert);
+        InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_CREATE);
         $this->generateQrInvoice($noInvoice, $insert);
 
         return $noInvoice;
@@ -447,6 +450,7 @@ class CreateInvoiceJob extends Job
         }
 
         Invoice::insert($insert);
+        InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_CREATE);
         $this->generateQrInvoice($noInvoice, $insert);
 
         return $noInvoice;

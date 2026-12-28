@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
 use App\Services\ApproveAnalystService;
+use App\Services\KoreksiOtomatisService;
 use App\Services\WorksheetUdaraIndex;
 use Carbon\Carbon;
 
@@ -24,16 +25,27 @@ class SpektroUvVisUdaraController extends Controller
 
     public function approveData(Request $request)
     {
-
         DB::beginTransaction();
         try {
-            $data = LingkunganHeader::where('id', $request->id)->where('is_active', true)->first();
+            $data = LingkunganHeader::with(['ws_udara', 'ws_value'])
+                ->where('id', $request->id)
+                ->where('is_active', true)
+                ->first();
             if ($data->is_approved == 1) {
                 return response()->json([
                     'status' => false,
                     'message' => 'Data Lingkungan no sample ' . $data->no_sampel . ' sudah di approve'
                 ], 401);
             }
+
+            // Koreksi otomatis (Spektro UV-VIS): bawa LingkunganHeader + relasi ws_udara + data_shift ke service.
+            // Rumus per parameter mengacu dokumen lab (contoh SO2: SO2.xlsx).
+            $targetParameter = ['SO2'];
+
+            if (in_array($data->parameter, $targetParameter, true)) {
+                KoreksiOtomatisService::koreksiOtomatis($data);
+            }
+
             $data->is_approved = 1;
             $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
             $data->approved_by = $this->karyawan;

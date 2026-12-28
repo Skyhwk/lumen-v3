@@ -1,279 +1,332 @@
 <?php
+
 namespace App\Http\Controllers\api;
 
+use App\Helpers\HelperSatuan;
 use App\Http\Controllers\Controller;
 use App\Models\DataLapanganEmisiCerobong;
 use App\Models\EmisiCerobongHeader;
 use App\Models\HistoryAppReject;
 use App\Models\MasterBakumutu;
+use App\Models\MdlEmisi;
 use App\Models\OrderDetail;
+use App\Models\TqcApproval;
+use App\Services\TqcEmisiBakuMutuValidationService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Yajra\DataTables\DataTables;
-use App\Helpers\HelperSatuan;
-use App\Models\MdlEmisi;
 
 class TqcEmisiSumberTidakBergerakController extends Controller
 {
+    private const MENU = TqcApproval::MENU_EMISI_STB;
+
     public function index()
     {
-        $data = OrderDetail::where('is_active', true)
-            ->where('status', 1)
-            ->where('kategori_2', '5-Emisi')
-            ->where('kategori_3', '34-Emisi Sumber Tidak Bergerak')
-            ->where('parameter', 'not like', '%Iso-%')
-            ->orderBy('tanggal_terima');
+        $service = new TqcEmisiBakuMutuValidationService(TqcEmisiBakuMutuValidationService::MODE_STB);
+
+        $data = $service->querySamples()
+            ->select(
+                'cfr',
+                DB::raw('MAX(id) as max_id'),
+                DB::raw('MAX(nama_perusahaan) as nama_perusahaan'),
+                DB::raw('MAX(no_quotation) as no_quotation'),
+                DB::raw('MAX(no_order) as no_order'),
+                DB::raw('COUNT(DISTINCT no_sampel) as jumlah_sampel'),
+                DB::raw('GROUP_CONCAT(DISTINCT no_sampel ORDER BY no_sampel SEPARATOR ", ") as no_sampel'),
+                DB::raw('MAX(kategori_3) as kategori_3'),
+                DB::raw('MIN(tanggal_sampling) as tanggal_sampling'),
+                DB::raw('MIN(tanggal_terima) as tanggal_terima'),
+                DB::raw('MAX(kategori_1) as kategori_1'),
+                DB::raw('MAX(konsultan) as konsultan'),
+                DB::raw('MAX(regulasi) as regulasi')
+            )
+            ->groupBy('cfr')
+            ->orderByDesc(DB::raw('MAX(id)'));
 
         return DataTables::of($data)
             ->filter(function ($query) {
                 foreach (request('columns', []) as $col) {
-                    $name   = $col['data'] ?? null;
+                    $name = $col['data'] ?? null;
                     $search = $col['search']['value'] ?? null;
 
-                    if ($search && in_array($name, [
-                        'no_sampel',
-                        'kategori_3',
-                        'tanggal_sampling',
-                        'tanggal_terima',
-                    ])) {
+                    if (!$search) {
+                        continue;
+                    }
+
+                    if (in_array($name, ['no_sampel', 'kategori_3', 'tanggal_sampling', 'tanggal_terima'], true)) {
                         $query->whereRaw("EXISTS (
                             SELECT 1 FROM order_detail od
                             WHERE od.cfr = order_detail.cfr
+                            AND od.is_active = 1
+                            AND od.status = 1
+                            AND od.kategori_3 = ?
+                            AND od.parameter NOT LIKE '%Iso-%'
                             AND od.{$name} LIKE ?
-                        )", ["%{$search}%"]);
+                        )", [TqcApproval::KATEGORI_3_EMISI_STB, "%{$search}%"]);
                     }
                 }
             })
             ->make(true);
     }
 
-    public function detail(Request $request)
+    public function previewApproval(Request $request)
     {
         try {
-            $parameter = OrderDetail::where('no_sampel', $request->no_sampel)
-                ->where('is_active', true)
-                ->first()->parameter;
-
-            $parameterArray = json_decode($parameter, true);
-
-            $parameterNames = array_map(function ($param) {
-                $parts = explode(';', $param);
-                return trim(end($parts));
-            }, $parameterArray);
-
-            $cerobong = EmisiCerobongHeader::with(['ws_value_cerobong'])
-                ->where('no_sampel', $request->no_sampel)
-                ->where('is_approved', 1)
-                ->where('status', 0)
-                ->whereIn('parameter', $parameterNames)
-                ->select('id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approved', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active')
-                ->get();
-
-            // $id_regulasi = explode("-", json_decode($request->regulasi)[0])[0];
-            $id_regulasi = $request->regulasi;
-            $getSatuan   = new HelperSatuan;
-
-            $parameters = collect(json_decode($parameter))->map(fn($item) => ['id' => explode(";", $item)[0], 'parameter' => explode(";", $item)[1]]);
-            $mdlEmisi = MdlEmisi::whereIn('parameter_id', $parameters->pluck('id'))->get();
-            
-            $getHasilUji = function ($index, $parameterId, $hasilUji) use ($mdlEmisi) {
-                if ($hasilUji && $hasilUji !== "-" && !str_contains($hasilUji, '<')) {
-                    $colToSearch = "C$index";
-                    $mdlEmisi = $mdlEmisi->where('parameter_id', $parameterId)->whereNotNull($colToSearch)->first();
-                    if ($mdlEmisi && (float) $mdlEmisi->$colToSearch > (float) $hasilUji) {
-                        $hasilUji = "<" . $mdlEmisi->$colToSearch;
-                    }
-                }
-
-                return $hasilUji;
-            };
-
-            foreach ($cerobong as $item) {
-                $dataLapangan = DataLapanganEmisiCerobong::where('no_sampel', $item->no_sampel)
-                    ->select('waktu_pengambilan')
-                    ->first();
-                $bakuMutu = MasterBakumutu::where("id_parameter", $item->id_parameter)
-                    ->where('id_regulasi', $id_regulasi)
-                    ->where('is_active', 1)
-                    ->select('baku_mutu', 'satuan', 'method')
-                    ->first();
-                $item->durasi      = $dataLapangan->waktu_pengambilan ?? null;
-                $item->satuan      = $bakuMutu->satuan ?? null;
-                $item->baku_mutu   = $bakuMutu->baku_mutu ?? null;
-                $item->method      = $bakuMutu->method ?? null;
-                $item->nama_header = $bakuMutu->nama_header ?? null;
-
-                $index = $getSatuan->emisi($item->satuan);
-                $ws    = $item->ws_value_cerobong ?? null;
-                if (!$ws) return "noWs";
-
-                $ws    = $ws->toArray();
-                $nilai = null;
-
-                if ($index === null) {
-                    // Cari dari f_koreksi_c...f_koreksi_c10
-                    for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
-                        $key = $i === 0 ? 'f_koreksi_c' : "f_koreksi_c$i";
-                        if (! empty($ws[$key])) {
-                            $nilai = $ws[$key];
-                            break;
-                        }
-                    }
-
-                    // Kalau belum ketemu, cari dari C...C10
-                    if (empty($nilai)) {
-                        for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
-                            $key = $i === 0 ? 'C' : "C$i";
-
-                            // Khusus C3, kalau kosong ambil dari C3_persen
-                            if ($i === 3) {
-                                $nilai = ! empty($ws[$key]) ? $ws[$key] : ($ws['C3_persen'] ?? null);
-                            } elseif (! empty($ws[$key])) {
-                                $nilai = $ws[$key];
-                            }
-
-                            if (! empty($nilai)) {
-                                break;
-                            }
-
-                        }
-                    }
-
-                    $nilai = $nilai ?? '-';
-                } else {
-                    $fKoreksiKey = "f_koreksi_c$index";
-                    $hasilKey    = "C$index";
-
-                    $nilai = $ws[$fKoreksiKey] ?? $ws[$hasilKey] ?? '-';
-                }
-
-                $item->nilai_uji = $getHasilUji($index, $item->id_parameter, $nilai);
+            $noLhp = trim((string) ($request->no_lhp ?? $request->cfr ?? ''));
+            if ($noLhp === '') {
+                return response()->json(['status' => false, 'message' => 'No. LHP wajib diisi.'], 422);
             }
 
-            return Datatables::of($cerobong)
-                ->make(true);
-        } catch (\Throwable $th) {
-            return response()->json([
-                'message' => $th->getMessage(),
-            ], 401);
-        }
-    }
-    public function detailLapangan(Request $request)
-    {
-        try {
-            $data = DataLapanganEmisiCerobong::where('no_sampel', $request->no_sampel)->first();
-            if ($data) {
-                return response()->json(['data' => $data, 'message' => 'Berhasil mendapatkan data', 'success' => true, 'status' => 200]);
-            } else {
-                return response()->json(['message' => 'Data lapangan tidak ditemukan', 'success' => false, 'status' => 404]);
+            $service = new TqcEmisiBakuMutuValidationService(TqcEmisiBakuMutuValidationService::MODE_STB);
+            $result = $service->validateByNoLhp($noLhp);
+
+            if (empty($result['sample_ids'])) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Tidak ada sampel TQC Emisi STB siap approve untuk No. LHP tersebut.',
+                ], 404);
             }
-        } catch (\Exception $ex) {
-            dd($ex);
-        }
-    }
 
-    public function handleApproveSelected(Request $request)
-    {
-        DB::beginTransaction();
-        try {
-            OrderDetail::whereIn('no_sampel', $request->no_sampel_list)
-                ->update([
-                    'status' => 2,
-                ]);
-
-            DB::commit();
-            return response()->json([
-                'message' => 'Data berhasil diapprove.',
-                'success' => true,
-                'status'  => 200,
-            ], 200);
+            return response()->json(['status' => true, 'data' => $result]);
         } catch (\Throwable $th) {
-            DB::rollBack();
             return response()->json([
-                'message' => 'Gagal mengapprove data: ' . $th->getMessage(),
-                'success' => false,
-                'status'  => 500,
+                'status' => false,
+                'message' => 'Terjadi kesalahan: ' . $th->getMessage(),
             ], 500);
         }
     }
+
+    public function detailHasil(Request $request)
+    {
+        try {
+            $noLhp = trim((string) ($request->no_lhp ?? $request->cfr ?? ''));
+            if ($noLhp === '') {
+                return response()->json(['status' => false, 'message' => 'No. LHP wajib diisi.'], 422);
+            }
+
+            $service = new TqcEmisiBakuMutuValidationService(TqcEmisiBakuMutuValidationService::MODE_STB);
+            $validation = $service->validateByNoLhp($noLhp);
+
+            if (empty($validation['sample_ids'])) {
+                return response()->json(['status' => false, 'message' => 'Data tidak ditemukan.'], 404);
+            }
+
+            return response()->json([
+                'status' => true,
+                'data' => [
+                    'validation' => $validation,
+                    'tren' => $this->buildTrenByNoLhp($noLhp),
+                ],
+            ]);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Terjadi kesalahan: ' . $th->getMessage(),
+                'line' => $th->getLine(),
+            ], 500);
+        }
+    }
+
     public function getTrend(Request $request)
     {
-        $orderDetails = OrderDetail::where('cfr', $request->cfr)
-            ->where('status', 1)
-            ->where('is_active', 1)
-            ->get();
-
-        $data = [];
-        foreach ($orderDetails as $orderDetail) {
-            $dataLapanganEmisiCerobong = DataLapanganEmisiCerobong::where('no_sampel', $orderDetail->no_sampel)->get();
-            $mapHasil                  = fn($col) => $col->values()
-                ->map(fn($hasil_uji) => json_encode([
-                    'co2' => $hasil_uji->co2,
-                    'co'  => $hasil_uji->co,
-                    'hc'  => $hasil_uji->hc,
-                    'o2'  => $hasil_uji->o2,
-                ]))
-                ->toArray();
-
-            $currentDataLapangan = $dataLapanganEmisiCerobong->where('no_sampel', $orderDetail->no_sampel);
-            $hasil               = $mapHasil($currentDataLapangan);
-            $history             = $mapHasil($dataLapanganEmisiCerobong->where('no_sampel', '!=', $orderDetail->no_sampel));
-
-            $currentDataLapangan = $currentDataLapangan->first();
-
-            $data[] = [
-                'no_sampel'                     => $orderDetail->no_sampel,
-                'titik'                         => $orderDetail->keterangan_1,
-                'history'                       => $history,
-                'hasil'                         => $hasil,
-                'sampler'                       => $currentDataLapangan->created_by,
-                'approved_by'                   => $currentDataLapangan->approved_by,
-
-                'id'                            => $currentDataLapangan->id,
-                'nama_perusahaan'               => $orderDetail->nama_perusahaan,
-                'no_order'                      => $orderDetail->no_order,
-                'kategori_3'                    => $orderDetail->kategori_3,
-                'data_lapangan_emisi_kendaraan' => $currentDataLapangan,
-            ];
-        }
-
+        $noLhp = $request->cfr ?? $request->no_lhp;
         return response()->json([
-            'data'    => $data,
+            'data' => $this->buildTrenByNoLhp((string) $noLhp),
             'message' => 'Data retrieved successfully',
         ], 200);
     }
 
+    private function buildTrenByNoLhp(string $noLhp): array
+    {
+        $service = new TqcEmisiBakuMutuValidationService(TqcEmisiBakuMutuValidationService::MODE_STB);
+        $orderDetails = $service->querySamples()->where('cfr', $noLhp)->get();
+
+        $data = [];
+        foreach ($orderDetails as $orderDetail) {
+            $lapangan = DataLapanganEmisiCerobong::where('no_sampel', $orderDetail->no_sampel)->first();
+            $header = EmisiCerobongHeader::where('no_sampel', $orderDetail->no_sampel)->first();
+
+            $data[] = array_merge($orderDetail->toArray(), [
+                'history' => [],
+                'hasil' => null,
+                'sampler' => optional($lapangan)->created_by,
+                'approved_by' => optional($header)->approved_by,
+                'titik_sampling' => $orderDetail->keterangan_1
+                    ?: optional($lapangan)->titik_koordinat
+                    ?: optional($lapangan)->keterangan
+                    ?: '-',
+                'data_lapangan_emisi_cerobong' => $lapangan,
+            ]);
+        }
+
+        return $data;
+    }
+
     public function approveData(Request $request)
+    {
+        $noLhp = trim((string) ($request->no_lhp ?? $request->cfr ?? ''));
+
+        if ($noLhp === '' && $request->filled('id')) {
+            $od = OrderDetail::where('id', $request->id)->first();
+            $noLhp = $od->cfr ?? '';
+        }
+
+        return $this->approveByNoLhp($request, $noLhp);
+    }
+
+    public function handleApproveSelected(Request $request)
+    {
+        $noLhp = trim((string) ($request->no_lhp ?? $request->cfr ?? ''));
+
+        if ($noLhp === '' && $request->filled('no_sampel_list')) {
+            $list = is_array($request->no_sampel_list) ? $request->no_sampel_list : [];
+            $first = OrderDetail::whereIn('no_sampel', $list)
+                ->where('kategori_3', TqcApproval::KATEGORI_3_EMISI_STB)
+                ->where('parameter', 'not like', '%Iso-%')
+                ->where('is_active', true)
+                ->first();
+            $noLhp = $first->cfr ?? '';
+        }
+
+        return $this->approveByNoLhp($request, $noLhp);
+    }
+
+    private function approveByNoLhp(Request $request, string $noLhp)
     {
         DB::beginTransaction();
         try {
-            $data = OrderDetail::where('id', $request->id)->first();
-            if ($data) {
+            $keterangan = isset($request->keterangan) ? trim((string) $request->keterangan) : '';
+
+            if ($noLhp === '') {
+                DB::rollBack();
+                return response()->json(['status' => 'error', 'message' => 'No. LHP wajib diisi.'], 422);
+            }
+
+            $service = new TqcEmisiBakuMutuValidationService(TqcEmisiBakuMutuValidationService::MODE_STB);
+            $samples = $service->querySamples()
+                ->where('cfr', $noLhp)
+                ->lockForUpdate()
+                ->get();
+
+            if ($samples->isEmpty()) {
+                DB::rollBack();
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Tidak ada sampel siap approve untuk No. LHP ' . $noLhp,
+                ], 404);
+            }
+
+            $validation = $service->validateByNoLhp($noLhp);
+
+            if ($validation['requires_keterangan'] && $keterangan === '') {
+                DB::rollBack();
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Keterangan wajib diisi karena terdapat parameter yang melampaui baku mutu.',
+                ], 422);
+            }
+
+            TqcApproval::where('no_lhp', $noLhp)
+                ->where('menu', self::MENU)
+                ->where('is_active', true)
+                ->lockForUpdate()
+                ->get();
+
+            TqcApproval::deactivateActive($noLhp, self::MENU, null);
+
+            $now = Carbon::now();
+
+            TqcApproval::create([
+                'no_lhp' => $noLhp,
+                'kategori_2' => TqcApproval::KATEGORI_2_EMISI,
+                'kategori_3' => TqcApproval::KATEGORI_3_EMISI_STB,
+                'menu' => self::MENU,
+                'is_melebihi_baku_mutu' => (bool) $validation['is_melebihi_baku_mutu'],
+                'detail_pelanggaran' => $validation['detail_pelanggaran'] ?: null,
+                'keterangan' => $keterangan !== '' ? $keterangan : null,
+                'approved_by' => $this->karyawan,
+                'approved_at' => $now,
+                'rejected_by' => null,
+                'rejected_at' => null,
+                'is_active' => true,
+                'active_flag' => 1,
+            ]);
+
+            foreach ($samples as $data) {
                 $data->status = 2;
                 $data->save();
+
                 HistoryAppReject::insert([
-                    'no_lhp'      => $data->cfr,
-                    'no_sampel'   => $data->no_sampel,
-                    'kategori_2'  => $data->kategori_2,
-                    'kategori_3'  => $data->kategori_3,
-                    'menu'        => 'TQC Emisi Sumber Tidak Bergerak',
-                    'status'      => 'approve',
-                    'approved_at' => Carbon::now(),
+                    'no_lhp' => $data->cfr,
+                    'no_sampel' => $data->no_sampel,
+                    'kategori_2' => $data->kategori_2,
+                    'kategori_3' => $data->kategori_3,
+                    'menu' => self::MENU,
+                    'status' => 'approve',
+                    'approved_at' => $now,
                     'approved_by' => $this->karyawan,
                 ]);
-                DB::commit();
-                return response()->json([
-                    'status'  => 'success',
-                    'message' => 'Data tqc no sample ' . $data->no_sampel . ' berhasil diapprove',
-                ]);
             }
+
+            DB::commit();
+
+            return response()->json([
+                'status' => 'success',
+                'success' => true,
+                'message' => 'Data TQC Emisi STB No. LHP ' . $noLhp . ' berhasil diapprove (' . $samples->count() . ' sampel).',
+                'data' => [
+                    'no_lhp' => $noLhp,
+                    'is_melebihi_baku_mutu' => $validation['is_melebihi_baku_mutu'],
+                    'sample_count' => $samples->count(),
+                ],
+            ]);
+        } catch (\Illuminate\Database\QueryException $qe) {
+            DB::rollBack();
+            if ((string) $qe->getCode() === '23000') {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Approval untuk No. LHP ini sedang diproses. Silakan refresh dan coba lagi.',
+                ], 409);
+            }
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Terjadi kesalahan ' . $qe->getMessage(),
+            ], 500);
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
-                'status'  => 'error',
+                'status' => 'error',
                 'message' => 'Terjadi kesalahan ' . $th->getMessage(),
-            ]);
+            ], 500);
+        }
+    }
+
+    public function handleRejectSelected(Request $request)
+    {
+        DB::beginTransaction();
+        try {
+            $list = is_array($request->no_sampel_list) ? $request->no_sampel_list : [];
+            if (empty($list)) {
+                DB::rollBack();
+                return response()->json(['message' => 'Pilih sampel untuk direject.', 'success' => false], 422);
+            }
+
+            OrderDetail::whereIn('no_sampel', $list)
+                ->where('kategori_3', TqcApproval::KATEGORI_3_EMISI_STB)
+                ->where('parameter', 'not like', '%Iso-%')
+                ->where('status', 1)
+                ->where('is_active', true)
+                ->update(['status' => 0]);
+
+            DB::commit();
+            return response()->json(['message' => 'Data berhasil direject.', 'success' => true], 200);
+        } catch (\Throwable $th) {
+            DB::rollBack();
+            return response()->json([
+                'message' => 'Terjadi kesalahan ' . $th->getMessage(),
+                'success' => false,
+            ], 500);
         }
     }
 
@@ -287,16 +340,127 @@ class TqcEmisiSumberTidakBergerakController extends Controller
                 $data->save();
                 DB::commit();
                 return response()->json([
-                    'status'  => 'success',
+                    'status' => 'success',
                     'message' => 'Data tqc no sample ' . $data->no_sampel . ' berhasil direject',
                 ]);
             }
         } catch (\Throwable $th) {
             DB::rollBack();
             return response()->json([
-                'status'  => 'error',
+                'status' => 'error',
                 'message' => 'Terjadi kesalahan ' . $th->getMessage(),
             ]);
+        }
+    }
+
+    public function detail(Request $request)
+    {
+        try {
+            $parameter = OrderDetail::where('no_sampel', $request->no_sampel)
+                ->where('is_active', true)
+                ->first()->parameter;
+
+            $parameterArray = json_decode($parameter, true);
+            $parameterNames = array_map(function ($param) {
+                $parts = explode(';', $param);
+                return trim(end($parts));
+            }, $parameterArray);
+
+            $cerobong = EmisiCerobongHeader::with(['ws_value_cerobong'])
+                ->where('no_sampel', $request->no_sampel)
+                ->where('is_approved', 1)
+                ->where('status', 0)
+                ->whereIn('parameter', $parameterNames)
+                ->select('id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approved', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active')
+                ->get();
+
+            $id_regulasi = $request->regulasi;
+            $getSatuan = new HelperSatuan;
+
+            $parameters = collect(json_decode($parameter))->map(fn($item) => ['id' => explode(';', $item)[0], 'parameter' => explode(';', $item)[1]]);
+            $mdlEmisi = MdlEmisi::whereIn('parameter_id', $parameters->pluck('id'))->get();
+
+            $getHasilUji = function ($index, $parameterId, $hasilUji) use ($mdlEmisi) {
+                if ($hasilUji && $hasilUji !== '-' && !str_contains($hasilUji, '<')) {
+                    $colToSearch = 'C' . ($index ?: 1);
+                    $mdlRow = $mdlEmisi->where('parameter_id', $parameterId)->whereNotNull($colToSearch)->first();
+                    if ($mdlRow && (float) $mdlRow->$colToSearch > (float) $hasilUji) {
+                        $hasilUji = '<' . $mdlRow->$colToSearch;
+                    }
+                }
+                return $hasilUji;
+            };
+
+            foreach ($cerobong as $item) {
+                $dataLapangan = DataLapanganEmisiCerobong::where('no_sampel', $item->no_sampel)
+                    ->select('waktu_pengambilan')
+                    ->first();
+                $bakuMutu = MasterBakumutu::where('id_parameter', $item->id_parameter)
+                    ->where('id_regulasi', $id_regulasi)
+                    ->where('is_active', 1)
+                    ->select('baku_mutu', 'satuan', 'method', 'nama_header')
+                    ->first();
+                $item->durasi = $dataLapangan->waktu_pengambilan ?? null;
+                $item->satuan = $bakuMutu->satuan ?? null;
+                $item->baku_mutu = $bakuMutu->baku_mutu ?? null;
+                $item->method = $bakuMutu->method ?? null;
+                $item->nama_header = $bakuMutu->nama_header ?? null;
+
+                $index = $getSatuan->emisi($item->satuan);
+                $ws = $item->ws_value_cerobong ?? null;
+                if (!$ws) {
+                    $item->nilai_uji = '-';
+                    continue;
+                }
+
+                $ws = $ws->toArray();
+                $nilai = null;
+
+                if ($index === null || $index === '') {
+                    for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
+                        $key = $i === 0 ? 'f_koreksi_c' : "f_koreksi_c$i";
+                        if (!empty($ws[$key])) {
+                            $nilai = $ws[$key];
+                            break;
+                        }
+                    }
+                    if (empty($nilai)) {
+                        for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
+                            $key = $i === 0 ? 'C' : "C$i";
+                            if ($i === 3) {
+                                $nilai = !empty($ws[$key]) ? $ws[$key] : ($ws['C3_persen'] ?? null);
+                            } elseif (!empty($ws[$key])) {
+                                $nilai = $ws[$key];
+                            }
+                            if (!empty($nilai)) {
+                                break;
+                            }
+                        }
+                    }
+                    $nilai = $nilai ?? '-';
+                } else {
+                    $nilai = $ws["f_koreksi_c$index"] ?? $ws["C$index"] ?? '-';
+                }
+
+                $item->nilai_uji = $getHasilUji($index, $item->id_parameter, $nilai);
+            }
+
+            return Datatables::of($cerobong)->make(true);
+        } catch (\Throwable $th) {
+            return response()->json(['message' => $th->getMessage()], 401);
+        }
+    }
+
+    public function detailLapangan(Request $request)
+    {
+        try {
+            $data = DataLapanganEmisiCerobong::where('no_sampel', $request->no_sampel)->first();
+            if ($data) {
+                return response()->json(['data' => $data, 'message' => 'Berhasil mendapatkan data', 'success' => true, 'status' => 200]);
+            }
+            return response()->json(['message' => 'Data lapangan tidak ditemukan', 'success' => false, 'status' => 404]);
+        } catch (\Exception $ex) {
+            return response()->json(['message' => $ex->getMessage(), 'success' => false], 500);
         }
     }
 }

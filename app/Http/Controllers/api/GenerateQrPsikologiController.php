@@ -55,7 +55,7 @@ class GenerateQrPsikologiController extends Controller
                     MAX(od.nama_perusahaan) as nama_perusahaan,
                     MAX(od.periode) as periode,
                     MAX(j.kategori) as kategori,
-                    MAX(j.sampler) as sampler,
+                    GROUP_CONCAT(DISTINCT j.sampler ORDER BY j.sampler SEPARATOR \', \') as sampler,
                     MAX(j.tanggal) as jadwal,
                     MAX(qp.id_quotation) as id_quotation,
                     COUNT(qp.id) > 0 as is_exist,
@@ -69,6 +69,7 @@ class GenerateQrPsikologiController extends Controller
                 ->leftJoin('jadwal as j', function ($join) {
                     $join->on('j.no_quotation', '=', 'od.no_quotation')
                         ->where('j.is_active', 1)
+                        ->where('j.kategori', 'like', '%Psikologi%')
                         ->where(function ($query) {
                             $query->whereColumn('od.periode', '=', 'j.periode') // Ketika keduanya non-NULL dan sama
                                 ->orWhere(function ($q) {

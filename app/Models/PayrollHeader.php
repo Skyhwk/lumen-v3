@@ -12,6 +12,8 @@ class PayrollHeader extends Sector{
     protected $fillable = [
         'no_document',
         'status_karyawan',
+        'jadwal_penggajian',
+        'is_exit',
         'periode_payroll',
         'status',
         'tgl_transfer',

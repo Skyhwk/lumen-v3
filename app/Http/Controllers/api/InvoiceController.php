@@ -6,6 +6,8 @@ use SimpleSoftwareIO\QrCode\Facades\QrCode;
 use App\Models\Invoice;
 use App\Models\RecordPembayaranInvoice;
 use App\Http\Controllers\Controller;
+use App\Services\InvoiceMetaHistoryService;
+use App\Services\InvoiceSettlementService;
 use App\Models\SummaryInvoice;
 use App\Services\DateColumnFilterService;
 use App\Services\RenderInvoice;
@@ -139,6 +141,18 @@ class InvoiceController extends Controller
         ;
     }
 
+    public function metaHistory(Request $request)
+    {
+        $noInvoice = trim((string) $request->input('no_invoice', ''));
+        if ($noInvoice === '') {
+            return response()->json(['message' => 'No. Invoice wajib diisi', 'data' => []], 422);
+        }
+
+        return response()->json([
+            'data' => InvoiceMetaHistoryService::get($noInvoice),
+        ], 200);
+    }
+
     public function pelunasan(Request $request)
     {
         DB::beginTransaction();
@@ -185,38 +199,26 @@ class InvoiceController extends Controller
 
             RecordPembayaranInvoice::insert($insert);
 
-            //update ke tabel invoice
             $update = [
                 'tgl_pelunasan' => $request->tgl_pelunasan,
                 'nilai_pelunasan' => $nilaiPembayaran + preg_replace('/[Rp., ]/', '', $request->nilai_pengurangan),
                 'keterangan_pelunasan' => $request->keterangan_pelunasan,
             ];
 
-            // Lunas / kelebihan → keluar dari status proforma
-            if ((float) $sisaPembayaran <= 0) {
-                $update['is_proforma_invoice'] = 0;
-            }
-
             Invoice::where('no_invoice', $request->no_invoice)
                 ->update($update);
 
-            // Token link tetap; fileName_pdf diganti ke PDF final saat lunas.
-            if ((float) $sisaPembayaran <= 0) {
-                $finalRow = Invoice::where('no_invoice', $request->no_invoice)
-                    ->where('is_active', true)
-                    ->first(['id_token', 'upload_file', 'filename']);
-                $finalPdf = $finalRow
-                    ? trim((string) ($finalRow->upload_file ?: $finalRow->filename ?: ''))
-                    : '';
-                if ($finalRow && !empty($finalRow->id_token) && $finalPdf !== '') {
-                    DB::table('generate_link_quotation')
-                        ->where('id', $finalRow->id_token)
-                        ->where('quotation_status', 'INVOICE')
-                        ->update(['fileName_pdf' => $finalPdf]);
-                }
-            }
+            $sync = InvoiceSettlementService::syncFromPayments($request->no_invoice, $this->karyawan, [
+                'updated_by' => $this->karyawan,
+            ]);
 
-            \App\Services\SummaryInvoiceSync::upsertByNoInvoice($request->no_invoice);
+            InvoiceMetaHistoryService::append(
+                $request->no_invoice,
+                InvoiceMetaHistoryService::ACTION_PELUNASAN,
+                $this->karyawan,
+                !empty($sync['tgl_invoice_lama']) ? ['tgl_invoice_lama' => $sync['tgl_invoice_lama']] : []
+            );
+            InvoiceSettlementService::appendSwitchHistory($sync, $this->karyawan);
 
             DB::commit();
             return response()->json(['message' => 'Successfully Create Pelunasan', 'status' => 200], 200);
@@ -241,6 +243,8 @@ class InvoiceController extends Controller
                 ]
             );
 
+        InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_VOID, $this->karyawan);
+
         return response()->json([
             'message' => "Invoice " . $request->no_invoice . " Has Been Rejected."
         ]);
@@ -254,6 +258,8 @@ class InvoiceController extends Controller
                     'tgl_jatuh_tempo' => $request->tgl_jatuh_tempo,
                 ]
             );
+
+        InvoiceMetaHistoryService::append($request->no_invoice, InvoiceMetaHistoryService::ACTION_EDIT, $this->karyawan);
 
         return response()->json([
             'message' => "Invoice " . $request->no_invoice . " Has Been Updated."

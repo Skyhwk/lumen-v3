@@ -114,7 +114,8 @@ class WsNilaiUjiResolver
 
     private static function applyMdlLimit(?int $index, $parameterId, string $hasilUji, array $mdlLimitMap): string
     {
-        if (!$hasilUji || $hasilUji === '-' || strpos($hasilUji, '<') !== false || !$parameterId) {
+        // Hasil beroperator seperti ">5" harus tetap utuh untuk validasi baku mutu.
+        if (!$hasilUji || !$parameterId || !is_numeric($hasilUji)) {
             return $hasilUji;
         }
 
