@@ -9,8 +9,11 @@ use App\Models\LhpsAirHeader;
 use App\Models\HistoryWsValueAir;
 use App\Models\TqcApproval;
 use App\Services\TqcBakuMutuValidationService;
+use App\Models\WsFinalApprovalHeader;
+use App\Models\WsFinalApprovalDetail;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use App\Http\Controllers\Controller;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
@@ -18,6 +21,12 @@ use Yajra\Datatables\Datatables;
 class TqcAirController extends Controller
 {
     private const MENU = TqcApproval::MENU_AIR;
+    /**
+     * true  = preview TQC Air: Hasil hanya dari ws_final_approval_detail
+     * false = kembali ke logic lama (worksheet + lapangan)
+     * Setelah disetujui tinggal biarkan true, lalu hapus method backup.
+     */
+    private const USE_WS_FINAL_APPROVAL_PREVIEW = true;
 
     public function index(Request $request)
     {
@@ -288,8 +297,7 @@ class TqcAirController extends Controller
     public function trenData(Request $request)
     {
         try {
-            $data_order = OrderDetail::with('wsValueAir', 'dataLapanganAir')
-                ->where('no_sampel', $request->no_sampel)
+            $data_order = OrderDetail::where('no_sampel', $request->no_sampel)
                 ->where('is_active', true)
                 ->first();
 
@@ -314,8 +322,125 @@ class TqcAirController extends Controller
         }
     }
 
+    /**
+     * Preview TQC Air dari snapshot WS Final.
+     * Hasil diambil hanya dari ws_final_approval_detail.
+     */
+    private function buildTrenDataFromWsFinalApproval(OrderDetail $dataOrder): array
+    {
+        $dataLhps = LhpsAirHeader::with('lhpsAirDetail')
+            ->where('nama_pelanggan', $dataOrder->nama_perusahaan)
+            ->where('sub_kategori', explode('-', $dataOrder->kategori_3)[1] ?? '')
+            ->where('deskripsi_titik', 'like', '%' . $dataOrder->keterangan_1 . '%')
+            ->whereNotNull('tanggal_sampling')
+            ->when($dataOrder->tanggal_terima != null, fn($query) => $query->where('tanggal_sampling', '<=', $dataOrder->tanggal_terima))
+            ->where('is_active', true)
+            ->get();
+
+        $header = $this->findWsFinalApprovalHeader($dataOrder);
+        $snapshot = [];
+        if ($header) {
+            $details = WsFinalApprovalDetail::where('ws_final_approval_header_id', $header->id)
+                ->where('no_sampel', $dataOrder->no_sampel)
+                ->whereNotNull('snapshot')
+                ->when(
+                    Schema::hasColumn('ws_final_approval_detail', 'is_active'),
+                    fn ($query) => $query->where('is_active', true)
+                )
+                ->orderBy('id')
+                ->get();
+
+            foreach ($details as $detail) {
+                $content = $detail->snapshot;
+                if (is_string($content)) {
+                    $content = json_decode($content, true);
+                } elseif (is_object($content)) {
+                    $content = json_decode(json_encode($content), true);
+                }
+
+                if (!is_array($content) || $content === []) {
+                    continue;
+                }
+
+                $snapshotParameter = trim((string) ($content['parameter'] ?? ''));
+                if ($snapshotParameter === '') {
+                    $snapshotParameter = trim((string) ($detail->parameter_lab ?? ''));
+                }
+                $row = [
+                    'content' => $content,
+                    'approved_by' => $detail->approved_by,
+                ];
+                foreach ([$snapshotParameter, trim((string) ($detail->parameter_lab ?? ''))] as $name) {
+                    $key = mb_strtolower($name);
+                    if ($key !== '') {
+                        $snapshot[$key] = $row;
+                    }
+                }
+            }
+        }
+
+        $data = [];
+        foreach (json_decode($dataOrder->parameter ?? '[]', true) ?: [] as $value) {
+            $parameter = explode(';', $value)[1] ?? $value;
+            $key = mb_strtolower(trim((string) $parameter));
+            $snapshotRow = $snapshot[$key] ?? null;
+            $content = $snapshotRow['content'] ?? [];
+
+            $hasilValue = $content['hasil'] ?? '';
+            $hasil = is_array($hasilValue) ? json_encode($hasilValue, JSON_UNESCAPED_UNICODE) : trim((string) $hasilValue);
+
+            $decoded = null;
+            if (is_array($hasilValue)) {
+                $decoded = $hasilValue;
+            } elseif ($hasil !== '' && ($hasil[0] === '[' || $hasil[0] === '{')) {
+                $parsed = json_decode($hasil, true);
+                if (is_array($parsed)) {
+                    $decoded = $parsed;
+                }
+            }
+
+            $addBy = trim((string) ($content['analyst'] ?? ''));
+            $approveBy = $snapshotRow ? trim((string) ($snapshotRow['approved_by'] ?? '')) : '';
+
+            $trend = [];
+            if ($dataLhps->isNotEmpty()) {
+                foreach ($dataLhps as $value3) {
+                    if ($value3->lhpsAirDetail != null) {
+                        foreach ($value3->lhpsAirDetail as $value4) {
+                            if ($value4->parameter_lab == $parameter) {
+                                array_push($trend, $value4->hasil_uji);
+                            }
+                        }
+                    }
+                }
+            }
+
+            array_push($data, (object) [
+                'no_sample' => $dataOrder->no_sampel,
+                'parameter' => $snapshotRow ? ($content['parameter'] ?? $parameter) : $parameter,
+                'add_by' => $addBy,
+                'approve_by' => $approveBy,
+                'hasil1' => $decoded ? '' : $hasil,
+                'hasil2' => '',
+                'hasil3' => '',
+                'hasil_koreksi' => '',
+                'trend_hasil' => $trend,
+                'hasil_json' => $decoded
+            ]);
+        }
+
+        return $data;
+    }
+
     private function buildTrenData(OrderDetail $data_order): array
     {
+        if (self::USE_WS_FINAL_APPROVAL_PREVIEW && $data_order->kategori_2 === '1-Air') {
+            return (int) $data_order->status === 1
+                ? $this->buildTrenDataFromWsFinalApproval($data_order)
+                : [];
+        }
+
+        $data_order->loadMissing(['wsValueAir', 'dataLapanganAir']);
         $dataLhps = LhpsAirHeader::with('lhpsAirDetail')
             ->where('nama_pelanggan', $data_order->nama_perusahaan)
             ->where('sub_kategori', explode('-', $data_order->kategori_3)[1] ?? '')
@@ -412,6 +537,32 @@ class TqcAirController extends Controller
         }
 
         return $data;
+    }
+
+    private function findWsFinalApprovalHeader(OrderDetail $dataOrder)
+    {
+        $hasNoSampel = Schema::hasColumn('ws_final_approval_header', 'no_sampel');
+        $hasNoLhp = Schema::hasColumn('ws_final_approval_header', 'no_lhp');
+
+        if ($hasNoSampel && !empty($dataOrder->no_sampel)) {
+            $header = WsFinalApprovalHeader::where('no_sampel', $dataOrder->no_sampel)->first();
+            if ($header) {
+                return $header;
+            }
+        }
+
+        if ($hasNoLhp && !empty($dataOrder->cfr)) {
+            $header = WsFinalApprovalHeader::where('no_lhp', $dataOrder->cfr)->first();
+            if ($header) {
+                return $header;
+            }
+        }
+
+        if ($hasNoLhp && !empty($dataOrder->no_sampel) && $dataOrder->no_sampel !== $dataOrder->cfr) {
+            return WsFinalApprovalHeader::where('no_lhp', $dataOrder->no_sampel)->first();
+        }
+
+        return null;
     }
 
     public function getHistoryHasil(Request $request)

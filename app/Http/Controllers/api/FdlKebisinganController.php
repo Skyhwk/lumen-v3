@@ -26,6 +26,8 @@ use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 use App\Models\AnalystFormula as Formula;
 use App\Services\AnalystFormula;
+use Exception;
+use App\Services\HasilAnalisaUdaraService;
 
 class FdlKebisinganController extends Controller
 {
@@ -100,6 +102,7 @@ class FdlKebisinganController extends Controller
     {
         DB::beginTransaction();
         try {
+            $hasilService = app(HasilAnalisaUdaraService::class);
             // ==== Validasi Awal ====
             if (empty($request->id)) {
                 return response()->json([
@@ -178,7 +181,7 @@ class FdlKebisinganController extends Controller
                 ->count();
 
             $function = null;
-            
+
             if ($jenis_durasi === "24 Jam") {
                 if ($approvedCount >= 6) {
                     $function = 'DirectKebisingan24L7';
@@ -208,60 +211,105 @@ class FdlKebisinganController extends Controller
                     throw new Exception("Formula tidak valid atau belum diimplementasikan");
                 }
 
-                $dataHeader = KebisinganHeader::where('no_sampel', $no_sample)
-                    ->where('id_parameter', $param->id)
-                    ->where('is_active', true)
-                    ->first();
+                // $dataHeader = KebisinganHeader::where('no_sampel', $no_sample)
+                //     ->where('id_parameter', $param->id)
+                //     ->where('is_active', true)
+                //     ->first();
 
-                if (!$dataHeader) {
-                    $dataHeader = new KebisinganHeader();
-                    $dataHeader->created_by = $this->karyawan;
-                    $dataHeader->created_at = Carbon::now();
-                }
+                // if (!$dataHeader) {
+                //     $dataHeader = new KebisinganHeader();
+                //     $dataHeader->created_by = $this->karyawan;
+                //     $dataHeader->created_at = Carbon::now();
+                // }
 
-                $dataHeader->no_sampel        = $no_sample;
-                $dataHeader->id_parameter     = $param->id;
-                $dataHeader->parameter        = $param->nama_lab;
-                $dataHeader->min              = $nilaiMin;
-                $dataHeader->max              = $nilaiMax;
-                $dataHeader->suhu_udara       = $reratasuhu;
-                $dataHeader->kelembapan_udara = $reratakelemb;
-                $dataHeader->ls               = $calculate['totalLSM'] ?? null;
-                $dataHeader->lm               = $calculate['rerataLSM'] ?? null;
-                $dataHeader->leq_ls           = $calculate['leqLS'] ?? null;
-                $dataHeader->leq_lm           = $calculate['leqLM'] ?? null;
-                $dataHeader->leq              = $calculate['jumlah_leq'] ?? null;
+                // $dataHeader->no_sampel        = $no_sample;
+                // $dataHeader->id_parameter     = $param->id;
+                // $dataHeader->parameter        = $param->nama_lab;
+                // $dataHeader->min              = $nilaiMin;
+                // $dataHeader->max              = $nilaiMax;
+                // $dataHeader->suhu_udara       = $reratasuhu;
+                // $dataHeader->kelembapan_udara = $reratakelemb;
+                // $dataHeader->ls               = $calculate['totalLSM'] ?? null;
+                // $dataHeader->lm               = $calculate['rerataLSM'] ?? null;
+                // $dataHeader->leq_ls           = $calculate['leqLS'] ?? null;
+                // $dataHeader->leq_lm           = $calculate['leqLM'] ?? null;
+                // $dataHeader->leq              = $calculate['jumlah_leq'] ?? null;
 
-                $dataHeader->is_approved      = true;
-                $dataHeader->is_active        = true;
-                $dataHeader->approved_by      = $this->karyawan;
-                $dataHeader->approved_at      = Carbon::now();
-                $dataHeader->save();
+                // $dataHeader->is_approved      = true;
+                // $dataHeader->is_active        = true;
+                // $dataHeader->approved_by      = $this->karyawan;
+                // $dataHeader->approved_at      = Carbon::now();
+                // $dataHeader->save();
 
-                $ws = WsValueUdara::where('no_sampel', $no_sample)
-                    ->where('id_kebisingan_header', $dataHeader->id)
-                    ->where('is_active', true)
-                    ->first();
+                // $ws = WsValueUdara::where('no_sampel', $no_sample)
+                //     ->where('id_kebisingan_header', $dataHeader->id)
+                //     ->where('is_active', true)
+                //     ->first();
 
-                if (!$ws) {
-                    $ws = new WsValueUdara();
-                }
+                // if (!$ws) {
+                //     $ws = new WsValueUdara();
+                // }
 
-                $ws->no_sampel            = $no_sample;
-                $ws->id_kebisingan_header = $dataHeader->id;
-                $ws->id_po                = $po->id;
-                $ws->hasil1               = $calculate['hasil'] ?? null;
-                $ws->hasil2               = $calculate['hasil2'] ?? null;
-                $ws->satuan               = $calculate['satuan'] ?? null;
-                $ws->is_active            = true;
-                $ws->save();
+                // $ws->no_sampel            = $no_sample;
+                // $ws->id_kebisingan_header = $dataHeader->id;
+                // $ws->id_po                = $po->id;
+                // $ws->hasil1               = $calculate['hasil'] ?? null;
+                // $ws->hasil2               = $calculate['hasil2'] ?? null;
+                // $ws->satuan               = $calculate['satuan'] ?? null;
+                // $ws->is_active            = true;
+                // $ws->save();
+
+                $inputAnalis = [
+                    'jenis_durasi' => $jenis_durasi,
+                    'function' => $function,
+                    'pengukuran' => $countL->map(fn($row) => [
+                        'id' => $row->id,
+                        'jenis_durasi_sampling' => $row->jenis_durasi_sampling,
+                        'suhu_udara' => $row->suhu_udara,
+                        'kelembapan_udara' => $row->kelembapan_udara,
+                        'value_kebisingan' => json_decode($row->value_kebisingan, true),
+                    ])->values()->all(),
+                ];
+
+                $hasilService->simpan([
+                    'id_order_detail' => $po->id,
+                    'no_sampel' => $po->no_sampel,
+                    'id_parameter' => $param->id,
+                    'nama_parameter' => $param->nama_lab,
+                    'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                    'is_personal' => false,
+                    'jenis_pengujian' => 'Kebisingan',
+                    'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                    'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_kebisingan', $dataLapangan->id),
+                    // 'percobaan_ke' => 1,
+                    'no_sampel_lama' => $dataLapangan->no_sampel_lama ?? null,
+                    'input_analis' => $inputAnalis,
+                    'hasil_analisa' => [
+                        'hasil1' => $calculate['hasil'] ?? null,
+                        'hasil2' => $calculate['hasil2'] ?? null,
+                        'satuan' => $calculate['satuan'] ?? null,
+                        'min' => $nilaiMin,
+                        'max' => $nilaiMax,
+                        'suhu_udara' => $reratasuhu,
+                        'kelembapan_udara' => $reratakelemb,
+                        'ls' => $calculate['totalLSM'] ?? null,
+                        'lm' => $calculate['rerataLSM'] ?? null,
+                        'leq_ls' => $calculate['leqLS'] ?? null,
+                        'leq_lm' => $calculate['leqLM'] ?? null,
+                        'leq' => $calculate['jumlah_leq'] ?? null,
+                    ],
+                    'is_approved' => 1,
+                    'approved_atasan_by' => $this->karyawan,
+                    'approved_atasan_at' => $dataLapangan->approved_at,
+                    'created_by' => $this->karyawan,
+                ]);
             }
 
             // ==== Update status Approve ====
             $dataLapangan->update([
                 'is_approve' => true,
                 'approved_by' => $this->karyawan,
-                'approved_at' => Carbon::now(),
+                'approved_at' => Carbon::now()->format('Y-m-d H:i:s'),
             ]);
 
             // ==== Kirim Notifikasi ====
@@ -279,7 +327,6 @@ class FdlKebisinganController extends Controller
                 'status' => "Berhasil Di Approve",
                 'message' => "Data Lapangan Kebisingan {$no_sample} berhasil diapprove oleh {$this->karyawan}",
             ], 200);
-
         } catch (Exception $e) {
             DB::rollBack();
             return response()->json([
@@ -478,8 +525,8 @@ class FdlKebisinganController extends Controller
             $data->save();
 
             app(NotificationFdlService::class)->sendRejectNotification("Kebisingan pada Shift $data->jenis_durasi_sampling", $request->no_sampel, $request->reason, $this->karyawan, $data->created_by);
-            
-            
+
+
             try {
                 app(\App\Services\RejectFdlService::class)->recordReject(
                     $data,

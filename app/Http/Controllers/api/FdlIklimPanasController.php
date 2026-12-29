@@ -13,6 +13,7 @@ use App\Models\Parameter;
 use App\Models\IklimHeader;
 use App\Models\WsValueUdara;
 
+use App\Services\HasilAnalisaUdaraService;
 use App\Services\NotificationFdlService;
 
 use App\Http\Controllers\Controller;
@@ -212,10 +213,10 @@ class FdlIklimPanasController extends Controller
 
 
                     if (!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
-                        return (object) [
-                            'message' => 'Formula is Coming Soon parameter : ' . $request->parameter . '',
-                            'status' => 404
-                        ];
+                        DB::rollback();
+                        return response()->json([
+                            'message' => 'Formula is Coming Soon parameter : ' . $parameter->nama_lab,
+                        ], 404);
                     }
 
                     $headUdara = IklimHeader::where('no_sampel', $no_sample)->where('is_active', true)->first();
@@ -260,6 +261,44 @@ class FdlIklimPanasController extends Controller
                     $data->approved_at = Carbon::now();
                     $data->save();
 
+                }
+
+                if (isset($data_kalkulasi) && is_array($data_kalkulasi)) {
+                    $inputAnalis = DataLapanganIklimPanas::where('no_sampel', $no_sample)
+                        ->orderBy('id')
+                        ->get([
+                            'id',
+                            'shift_pengujian',
+                            'pengukuran',
+                            'akumulasi_waktu_paparan',
+                            'terpapar_panas_matahari',
+                            'pakaian_yang_digunakan',
+                        ])
+                        ->toArray();
+
+                    $hasilService = app(HasilAnalisaUdaraService::class);
+                    $hasilService->simpan([
+                        'id_order_detail' => $po->id,
+                        'no_sampel' => $data->no_sampel,
+                        'id_parameter' => $parameter->id,
+                        'nama_parameter' => $parameter->nama_lab,
+                        'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                        'is_personal' => false,
+                        'jenis_pengujian' => 'Iklim Panas',
+                        'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                        // Id shift terkecil, supaya referensi tidak bergantung urutan approve
+                        'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_iklim_panas', $inputAnalis[0]['id']),
+                        // 'percobaan_ke' => 1,
+                        'input_analis' => $inputAnalis,
+                        'hasil_analisa' => [
+                            'hasil' => $data_kalkulasi['hasil'] ?? null,
+                            'hasil_2' => $data_kalkulasi['hasil_2'] ?? null,
+                        ],
+                        'is_approved' => 1,
+                        'approved_atasan_by' => $this->karyawan,
+                        'approved_atasan_at' => Carbon::parse($data->approved_at)->format('Y-m-d H:i:s'),
+                        'created_by' => $this->karyawan,
+                    ]);
                 }
 
                 app(NotificationFdlService::class)->sendApproveNotification("Iklim Panas pada Shift $data->shift_pengujian", $data->no_sampel, $this->karyawan, $data->created_by);

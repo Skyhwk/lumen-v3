@@ -13,6 +13,7 @@ use App\Models\Parameter;
 use App\Models\PencahayaanHeader;
 use App\Models\WsValueUdara;
 
+use App\Services\HasilAnalisaUdaraService;
 use App\Services\NotificationFdlService;
 
 use App\Http\Controllers\Controller;
@@ -150,8 +151,8 @@ class FdlCahayaController extends Controller
                 $no_sample = $data->no_sampel;
 
                 $po = OrderDetail::where('no_sampel', $data->no_sampel)
-                ->where('is_active', true)
-                ->first();
+                    ->where('is_active', true)
+                    ->first();
 
                 if ($po) {
                     // Decode parameter jika dalam format JSON
@@ -169,7 +170,6 @@ class FdlCahayaController extends Controller
                     } else {
                         dd("Parameter tidak valid atau bukan JSON");
                     }
-
                 } else {
                     dd("OrderDetail tidak ditemukan");
                 }
@@ -187,11 +187,11 @@ class FdlCahayaController extends Controller
                     ->where('data', $data_parsing)
                     ->where('id_parameter', $parameter->id)
                     ->process();
-                
 
-                if(!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
+
+                if (!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
                     return (object)[
-                        'message'=> 'Formula is Coming Soon parameter : '.$request->parameter.'',
+                        'message' => 'Formula is Coming Soon parameter : ' . $request->parameter . '',
                         'status' => 404
                     ];
                 }
@@ -226,8 +226,31 @@ class FdlCahayaController extends Controller
 
                 $data->is_approve = 1;
                 $data->approved_by = $this->karyawan;
-                $data->approved_at = Carbon::now();
+                $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
                 $data->save();
+
+                $hasilService = app(HasilAnalisaUdaraService::class);
+                $hasilService->simpan([
+                    'id_order_detail' => $po->id,
+                    'no_sampel' => $data->no_sampel,
+                    'id_parameter' => $parameter->id,
+                    'nama_parameter' => $parameter->nama_lab,
+                    'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                    'is_personal' => false,
+                    'jenis_pengujian' => 'Pencahayaan',
+                    'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                    'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_cahaya', $data->id),
+                    // 'percobaan_ke' => 1,
+                    'input_analis' => $data->pengukuran ?: $data->nilai_pengukuran,
+                    'hasil_analisa' => [
+                        'hasil' => $data_kalkulasi['hasil'],
+                        'satuan' => $data_kalkulasi['satuan'] ?? null,
+                    ],
+                    'is_approved' => 1,
+                    'approved_atasan_by' => $this->karyawan,
+                    'approved_atasan_at' => $data->approved_at,
+                    'created_by' => $this->karyawan,
+                ]);
 
                 app(NotificationFdlService::class)->sendApproveNotification('Cahaya', $data->no_sampel, $this->karyawan, $data->created_by);
 
@@ -252,7 +275,6 @@ class FdlCahayaController extends Controller
                         'message' => "Data Dengan No Sampel $no_sample Berhasil di Approve oleh $this->karyawan",
                         'cat' => 1
                     ], 200);
-
                 } else {
                     return response()->json([
                         'message' => "Data Dengan No Sampel $no_sample Gagal di Approve oleh $this->karyawan"
@@ -279,8 +301,8 @@ class FdlCahayaController extends Controller
             $data->save();
 
             app(NotificationFdlService::class)->sendRejectNotification('Cahaya', $request->no_sampel, $request->reason, $this->karyawan, $data->created_by);
-            
-            
+
+
             try {
                 app(\App\Services\RejectFdlService::class)->recordReject(
                     $data,

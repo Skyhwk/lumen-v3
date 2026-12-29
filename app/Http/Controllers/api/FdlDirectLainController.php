@@ -26,10 +26,11 @@ use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 use App\Models\AnalystFormula as Formula;
 use App\Services\AnalystFormula;
+use App\Services\HasilAnalisaUdaraService;
 
 class FdlDirectLainController extends Controller
 {
-    
+
     public function tabCounts()
     {
         $base = DataLapanganDirectLain::query();
@@ -138,6 +139,7 @@ class FdlDirectLainController extends Controller
     {
         DB::beginTransaction();
         try {
+            $hasilService = app(HasilAnalisaUdaraService::class);
             if (!$request->filled('id')) {
                 throw new \Exception('Invalid request: Missing ID');
             }
@@ -161,12 +163,12 @@ class FdlDirectLainController extends Controller
                 ->where('shift', 'LIKE', $shift . '%')
                 ->get();
 
-                
+
             $TotalApprove = DataLapanganDirectLain::where('no_sampel', $no_sample)
                 ->where('parameter', $parameterData)
                 ->where('is_approve', 1)
                 ->count();
-                
+
             $approveCountNeeded = count($dataLapangan);
 
             // Always approve current record
@@ -180,9 +182,9 @@ class FdlDirectLainController extends Controller
                 $functionObj = Formula::where('id_parameter', $parameter->id)
                     ->where('is_active', true)
                     ->first();
-                if(!$functionObj){
+                if (!$functionObj) {
                     return response()->json(['message' => 'Formula is Coming Soon'], 404);
-                } else{
+                } else {
                     $function = $functionObj->function;
                 }
 
@@ -191,44 +193,90 @@ class FdlDirectLainController extends Controller
                     ->where('id_parameter', $parameter->id)
                     ->process();
 
-                $header = DirectLainHeader::firstOrNew([
-                    'no_sampel' => $no_sample,
-                    'parameter' => $parameterData,
-                ]);
+                // $header = DirectLainHeader::firstOrNew([
+                //     'no_sampel' => $no_sample,
+                //     'parameter' => $parameterData,
+                // ]);
 
-                if($data_kalkulasi){
-                    $header->fill([
+                if ($data_kalkulasi) {
+                    // $header->fill([
+                    //     'id_parameter' => $parameter->id,
+                    //     'is_approve' => 1,
+                    //     // 'lhps' => 1,
+                    //     'approved_by' => $this->karyawan,
+                    //     'approved_at' => Carbon::now(),
+                    //     'created_by' => $header->exists ? $header->created_by : $this->karyawan,
+                    //     'created_at' => $header->exists ? $header->created_at : Carbon::now(),
+                    //     'is_active' => 1,
+                    // ]);
+                    // $header->save();
+
+                    // WsValueUdara::updateOrCreate(
+                    //     [
+                    //         'no_sampel' => $no_sample,
+                    //         'id_direct_lain_header' => $header->id,
+                    //     ],
+                    //     [
+                    //         'id_po' => $po->id,
+                    //         'is_active' => 1,
+                    //         'hasil1' => $data_kalkulasi['c1'] ?? null,
+                    //         'hasil2' => $data_kalkulasi['c2'] ?? null,
+                    //         'hasil3' => $data_kalkulasi['c3'] ?? null,
+                    //         'hasil4' => $data_kalkulasi['c4'] ?? null,
+                    //         'hasil5' => $data_kalkulasi['c5'] ?? null,
+                    //         'hasil15' => $data_kalkulasi['c15'] ?? null,
+                    //         'hasil16' => $data_kalkulasi['c16'] ?? null,
+                    //         'hasil17' => $data_kalkulasi['c17'] ?? null,
+                    //         'hasil23' => $data_kalkulasi['c23'] ?? null,
+                    //         'satuan' => $data_kalkulasi['satuan'] ?? null,
+                    //     ]
+                    // );
+
+                    $inputAnalis = [
+                        'shift' => $shift,
+                        'function' => $functionObj->function,
+                        'pengukuran' => $dataLapangan->map(fn($row) => [
+                            'id' => $row->id,
+                            'shift' => $row->shift,
+                            'suhu' => $row->suhu,
+                            'kelembaban' => $row->kelembaban,
+                            'tekanan_udara' => $row->tekanan_udara,
+                            'pengukuran' => json_decode($row->pengukuran, true),
+                        ])->values()->all(),
+                    ];
+
+                    $hasilAnalisa = [
+                        'hasil1' => $data_kalkulasi['c1'] ?? null,
+                        'hasil2' => $data_kalkulasi['c2'] ?? null,
+                        'hasil3' => $data_kalkulasi['c3'] ?? null,
+                        'hasil4' => $data_kalkulasi['c4'] ?? null,
+                        'hasil5' => $data_kalkulasi['c5'] ?? null,
+                        'hasil15' => $data_kalkulasi['c15'] ?? null,
+                        'hasil16' => $data_kalkulasi['c16'] ?? null,
+                        'hasil17' => $data_kalkulasi['c17'] ?? null,
+                        'hasil23' => $data_kalkulasi['c23'] ?? null,
+                        'satuan' => $data_kalkulasi['satuan'] ?? null,
+                    ];
+
+                    $hasilService->simpan([
+                        'id_order_detail' => $po->id,
+                        'no_sampel' => $po->no_sampel,
+                        'no_sampel_lama' => $initialRecord->no_sampel_lama ?? null,
                         'id_parameter' => $parameter->id,
-                        'is_approve' => 1,
-                        // 'lhps' => 1,
-                        'approved_by' => $this->karyawan,
-                        'approved_at' => Carbon::now(),
-                        'created_by' => $header->exists ? $header->created_by : $this->karyawan,
-                        'created_at' => $header->exists ? $header->created_at : Carbon::now(),
-                        'is_active' => 1,
+                        'nama_parameter' => $parameter->nama_lab,
+                        'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                        'is_personal' => false,
+                        'jenis_pengujian' => 'Direct Lain',
+                        'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                        'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_direct_lain', $fdl->id),
+                        // 'percobaan_ke' => 1,
+                        'input_analis' => $inputAnalis,
+                        'hasil_analisa' => $hasilAnalisa,
+                        'is_approved' => 1,
+                        'approved_atasan_by' => $this->karyawan,
+                        'approved_atasan_at' => $fdl->approved_at->format('Y-m-d H:i:s'),
+                        'created_by' => $this->karyawan,
                     ]);
-                    $header->save();
-    
-                    WsValueUdara::updateOrCreate(
-                        [
-                            'no_sampel' => $no_sample,
-                            'id_direct_lain_header' => $header->id,
-                        ],
-                        [
-                            'id_po' => $po->id,
-                            'is_active' => 1,
-                            'hasil1' => $data_kalkulasi['c1'] ?? null, 
-                            'hasil2' => $data_kalkulasi['c2'] ?? null, 
-                            'hasil3' => $data_kalkulasi['c3'] ?? null, 
-                            'hasil4' => $data_kalkulasi['c4'] ?? null, 
-                            'hasil5' => $data_kalkulasi['c5'] ?? null, 
-                            'hasil15' => $data_kalkulasi['c15'] ?? null, 
-                            'hasil16' => $data_kalkulasi['c16'] ?? null, 
-                            'hasil17' => $data_kalkulasi['c17'] ?? null, 
-                            'hasil23' => $data_kalkulasi['c23'] ?? null, 
-                            'satuan' => $data_kalkulasi['satuan'] ?? null,
-                        ]
-                    );
                 }
             }
 
@@ -240,7 +288,6 @@ class FdlDirectLainController extends Controller
                 'message' => 'Data has been Approved',
                 'status' => 'success'
             ], 200);
-
         } catch (\Exception $e) {
             DB::rollBack();
             return response()->json([
@@ -282,7 +329,8 @@ class FdlDirectLainController extends Controller
         return $headUdara;
     }
 
-    private function processAndUpdateWorkspace($no_sample, $po, $parameter, $headUdara, $request){
+    private function processAndUpdateWorkspace($no_sample, $po, $parameter, $headUdara, $request)
+    {
         // Collect data for specific parameter
         $records = DataLapanganDirectLain::where('no_sampel', $no_sample)
             ->where('parameter', $parameter->nama_lab)
@@ -292,15 +340,15 @@ class FdlDirectLainController extends Controller
         $data_parsing = $request->all();
         $data_parsing = (object) $data_parsing;
         $data_parsing->records = $records->collect()->toArray();
-        
+
         $data_kalkulasi = AnalystFormula::where('function', $function)
             ->where('data', $data_parsing)
             ->where('id_parameter', $parameter->id)
             ->process();
 
-        if(!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
+        if (!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
             return (object)[
-                'message'=> 'Formula is Coming Soon parameter : '.$request->parameter.'',
+                'message' => 'Formula is Coming Soon parameter : ' . $request->parameter . '',
                 'status' => 404
             ];
         }
@@ -632,8 +680,8 @@ class FdlDirectLainController extends Controller
             $data->save();
 
             app(NotificationFdlService::class)->sendRejectNotification("Direct Lain dengan shift($data->shift)", "$request->no_sampel($data->parameter)", $request->reason, $this->karyawan, $data->created_by);
-            
-            
+
+
             try {
                 app(\App\Services\RejectFdlService::class)->recordReject(
                     $data,

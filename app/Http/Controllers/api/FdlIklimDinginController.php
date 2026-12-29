@@ -13,6 +13,7 @@ use App\Models\Parameter;
 use App\Models\IklimHeader;
 use App\Models\WsValueUdara;
 
+use App\Services\HasilAnalisaUdaraService;
 use App\Services\NotificationFdlService;
 
 use App\Http\Controllers\Controller;
@@ -207,10 +208,10 @@ class FdlIklimDinginController extends Controller
                         ->first();
 
                     if (!$formula) {
-                        return (object)[
-                            'message' => 'Formula tidak ditemukan untuk parameter: ' . $parameter->id,
-                            'status' => 404
-                        ];
+                        DB::rollback();
+                        return response()->json([
+                            'message' => 'Formula tidak ditemukan untuk parameter: ' . $parameter->nama_lab,
+                        ], 404);
                     }
 
                     // 2. Kalkulasi Data
@@ -220,10 +221,10 @@ class FdlIklimDinginController extends Controller
                         ->process();
 
                     if (!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
-                        return (object)[
-                            'message' => 'Formula is Coming Soon parameter : ' . $request->parameter,
-                            'status' => 404
-                        ];
+                        DB::rollback();
+                        return response()->json([
+                            'message' => 'Formula is Coming Soon parameter : ' . $parameter->nama_lab,
+                        ], 404);
                     }
 
                     // 3. Update atau Create Header (IklimHeader)
@@ -263,16 +264,56 @@ class FdlIklimDinginController extends Controller
                 // Bagian ini dijalankan baik di 'if' maupun 'else' (DRY Principle)
                 $data->is_approve = true;
                 $data->approved_by = $this->karyawan;
-                $data->approved_at = Carbon::now();
+                $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
                 $data->save();
-                
+
+                // Hasil baru dihitung saat shift terakhir di-approve
+                if (isset($data_kalkulasi) && is_array($data_kalkulasi)) {
+                    $semuaShift = DataLapanganIklimDingin::where('no_sampel', $no_sample)
+                        ->orderBy('id')
+                        ->get(['id', 'shift_pengambilan', 'pengukuran', 'akumulasi_waktu_paparan']);
+
+                    $inputAnalis = $semuaShift->map(function ($shift) {
+                        return [
+                            'id' => $shift->id,
+                            'shift_pengambilan' => $shift->shift_pengambilan,
+                            'pengukuran' => json_decode($shift->pengukuran, true),
+                            'akumulasi_waktu_paparan' => $shift->akumulasi_waktu_paparan,
+                        ];
+                    })->all();
+
+                    $hasilService = app(HasilAnalisaUdaraService::class);
+                    $hasilService->simpan([
+                        'id_order_detail' => $po->id,
+                        'no_sampel' => $no_sample,
+                        'id_parameter' => $parameter->id,
+                        'nama_parameter' => $parameter->nama_lab,
+                        'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                        'is_personal' => false,
+                        'jenis_pengujian' => 'Iklim Dingin',
+                        'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                        // Id shift terkecil, supaya referensi tidak bergantung urutan approve
+                        'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_iklim_dingin', $semuaShift->first()->id),
+                        // 'percobaan_ke' => 1,
+                        'input_analis' => $inputAnalis,
+                        'hasil_analisa' => [
+                            'hasil' => $data_kalkulasi['hasil'],
+                            'raw_data' => $data_kalkulasi['raw_data'],
+                        ],
+                        'is_approved' => 1,
+                        'approved_atasan_by' => $this->karyawan,
+                        'approved_atasan_at' => $data->approved_at,
+                        'created_by' => $this->karyawan,
+                    ]);
+                }
+
                 DB::commit();
+                app(NotificationFdlService::class)->sendApproveNotification('Lingkungan Kerja', $data->no_sampel, $this->karyawan, $data->created_by);
                 return response()->json([
                     'message' => "FDL IKLIM DINGIN dengan No sample $no_sample Telah di Approve oleh $this->karyawan",
                     'cat' => 1
                 ], 200);
 
-                app(NotificationFdlService::class)->sendApproveNotification('Lingkungan Kerja', $data->no_sampel, $this->karyawan, $data->created_by);
             } else {
                 return response()->json([
                     'message' => "FDL IKLIM DINGIN dengan No sample $no_sample Gagal di Approve oleh $this->karyawan"
