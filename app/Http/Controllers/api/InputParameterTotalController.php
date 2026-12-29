@@ -289,7 +289,6 @@ class InputParameterTotalController extends Controller
 				$data_kalkulasi['id_colorimetri'] = $data->id;
 				$data_kalkulasi['no_sampel'] = $request->no_sample;
 				if (isset($data_kalkulasi['hasil_mpn'])) unset($data_kalkulasi['hasil_mpn']);
-				$kalkulasi1 = WsValueAir::create($data_kalkulasi);
             } else if ($stp->name == 'TITRIMETRI' && $stp->sample->nama_kategori == 'Air'){
                 $check = Titrimetri::where('no_sampel', $request->no_sample)
                     ->where('parameter', $request->parameter_child)
@@ -364,7 +363,6 @@ class InputParameterTotalController extends Controller
                 // Simpan hasil kalkulasi
                 $data_kalkulasi['id_titrimetri'] = $data->id;
                 $data_kalkulasi['no_sampel'] = $request->no_sample;
-                WsValueAir::create($data_kalkulasi);
             } else if($stp->name == 'GRAVIMETRI' && $stp->sample->nama_kategori == 'Air'){
                 $check = Gravimetri::where('no_sampel', $request->no_sample)
                     ->where('parameter', $request->parameter_child)
@@ -425,8 +423,6 @@ class InputParameterTotalController extends Controller
 
 				$data_kalkulasi['id_gravimetri'] = $data->id;
 				$data_kalkulasi['no_sampel'] = $request->no_sample;
-                // dd('berhasil');
-				WsValueAir::create($data_kalkulasi);
             }
 
             $parameterList = json_decode($cekOrder->parameter);
@@ -537,21 +533,22 @@ class InputParameterTotalController extends Controller
                 }
             }
 
-            // $tkn_parameter = [
-            //     'NO2-N', 'NO2-N (NA)',
-            //     'NO3-N', 'NO3-N (APHA-E-23)', 'NO3-N (IKM-SP)', 'NO3-N (SNI-7-03)',
-            //     'NH3-N', 'NH3-N (3-03-NA)', 'NH3-N (3-03)', 'NH3-N (30-25-NA)', 'NH3-N (30-25)',
-            //     'N-Organik', 'N-Organik (NA)'
-            // ];
-            // if(in_array($request->parameter_child, $tkn_parameter) && in_array('TKN', $filteredParameter)){
-            //     $hitung_otomatis = AutomatedFormula::where('parameter', 'TKN')
-            //         ->where('required_parameter', $tkn_parameter)
-            //         ->where('no_sampel', $request->no_sample)
-            //         ->where('class_calculate', 'TKN')
-            //         ->where('tanggal_terima', $tgl_terima)
-            //         ->calculate();
-            // }
+            // Handling Formula TKN
+            $tkn_parameter = [
+                'NH3-N', 'NH3-N (3-03-NA)', 'NH3-N (3-03)', 'NH3-N (30-25-NA)', 'NH3-N (30-25)',
+                'N-Organik', 'N-Organik (NA)'
+            ];
+            if(in_array($request->parameter_child, $tkn_parameter) && in_array('TKN', $filteredParameter)){
+                $hitung_otomatis = AutomatedFormula::where('parameter', 'TKN')
+                    ->where('required_parameter', $tkn_parameter)
+                    ->where('no_sampel', $request->no_sample)
+                    ->where('class_calculate', 'TKN')
+                    ->where('tanggal_terima', $tgl_terima)
+                    ->calculate();
+            }
+            // End Handling Formula TKN
 
+            // Handling Formula M.Nabati
             $m_nabati = ['OG', 'M.Mineral'];
             if (in_array($request->parameter_child, $m_nabati) && in_array('M.Nabati', $filteredParameter)) {
                 $hitung_otomatis = AutomatedFormula::where('parameter', $request->parameter)
@@ -561,8 +558,7 @@ class InputParameterTotalController extends Controller
                     ->where('tanggal_terima', $tgl_terima)
                     ->calculate();
             }
-            // dd($data, $kalkulasi1);
-            // dd($data);
+            // End Handling Formula M.Nabati
             DB::commit();
             return response()->json([
                 'message' => 'Data berhasil disimpan',
