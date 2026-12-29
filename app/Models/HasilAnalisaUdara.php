@@ -14,6 +14,8 @@ class HasilAnalisaUdara extends Sector
 
     protected $casts = [
         'input_analis' => 'array',
+        'data_perhitungan' => 'array',
+        'tipe_koreksi' => 'integer',
         'hasil_analisa' => 'array',
         'hasil_analisa_koreksi' => 'array',
         'input_koreksi' => 'array',
@@ -23,7 +25,6 @@ class HasilAnalisaUdara extends Sector
         'is_approved' => 'boolean',
         'is_retest' => 'boolean',
         'lhps' => 'boolean',
-        'percobaan_ke' => 'integer',
     ];
 
     public function orderDetail()
