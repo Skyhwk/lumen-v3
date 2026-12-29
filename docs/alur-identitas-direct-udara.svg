@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1160" width="1440" height="1160" role="img" aria-labelledby="title desc">
+<title id="title">Keputusan simpan hasil Direct</title>
+<desc id="desc">Validasi approval, turunkan identitas aktif, cek konflik, insert atau update dalam transaksi dan simpan riwayat nonaktif.</desc>
+<defs>
+<marker id="tip" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+<path d="M0 0L8 4L0 8Z" fill="#47627a"/>
+</marker>
+</defs>
+<style>text{font-family:Segoe UI,Arial,sans-serif;fill:#152f49}.h{font-size:22px;font-weight:700}.b{font-size:17px;fill:#415b70}.k{font-size:14px;letter-spacing:1.7px;font-weight:700}.f{font:600 19px Consolas,monospace}.link{fill:none;stroke:#47627a;stroke-width:2.5;marker-end:url(#tip)}</style>
+<rect x="0" y="0" width="1440" height="1160" fill="#f5f8fc" stroke="none" rx="16"/>
+<text x="48" y="45" class="k" style="fill:#306594">DIRECT FDL   /   14 MENU   /   9 KELOMPOK</text>
+<text x="48" y="92" class="h" style="font-size:36px">Kapan hasil dibuat atau diperbarui?</text>
+<text x="48" y="129" class="b" style="">Jalur penulisan Direct saat aktif. Satu transaksi untuk seluruh parameter yang dihasilkan oleh satu approval.</text>
+<rect x="48" y="168" width="400" height="120" fill="#fff" stroke="#aec3d4" rx="16"/>
+<text x="68" y="203" class="h" style="">1   Approve FDL</text>
+<text x="68" y="234" class="b" style="">Mulai transaksi dan kunci order.</text>
+<text x="68" y="259" class="b" style="">Validasi sumber, parameter dan status.</text>
+<rect x="520" y="168" width="400" height="120" fill="#fff" stroke="#aec3d4" rx="16"/>
+<text x="540" y="203" class="h" style="">2   Periksa kelengkapan</text>
+<text x="540" y="234" class="b" style="">Hitung persetujuan yang sah.</text>
+<text x="540" y="259" class="b" style="">Klik ulang selesai tanpa perubahan.</text>
+<rect x="992" y="168" width="400" height="120" fill="#fff" stroke="#aec3d4" rx="16"/>
+<text x="1012" y="203" class="h" style="">Parsial yang diizinkan</text>
+<text x="1012" y="234" class="b" style="">Simpan status FDL saja dan commit.</text>
+<text x="1012" y="259" class="b" style="">Belum ada hasil akhir.</text>
+<path class="link" d="M448 228H518"/>
+<path class="link" d="M920 228H990"/>
+<path class="link" d="M720 288V345"/>
+<text x="739" y="324" class="b" style="">Siap terbit</text>
+<rect x="48" y="348" width="1344" height="210" fill="#dbf3ed" stroke="none" rx="16"/>
+<text x="70" y="382" class="h" style="">3   Jalankan rumus lama sekali per hasil dan tentukan identitas aktif</text>
+<text x="70" y="417" class="f" style="fill:#006653">UNIQUE  (id_order_detail, kelompok_hasil, parameter_kunci)</text>
+<rect x="70" y="438" width="605" height="101" fill="#fff" stroke="#86caba" rx="16"/>
+<text x="90" y="473" class="h" style="">Parameter kunci = 0</text>
+<text x="90" y="504" class="b" style="">Pencahayaan, Getaran termasuk Personal, dan Sinar UV.</text>
+<rect x="696" y="438" width="672" height="101" fill="#fff" stroke="#86caba" rx="16"/>
+<text x="716" y="473" class="h" style="">Parameter kunci = ID parameter asli</text>
+<text x="716" y="504" class="b" style="">Lingkungan, Direct Lain, Partikulat, Kebisingan, Iklim dan Medan LM.</text>
+<path class="link" d="M720 558V602"/>
+<rect x="48" y="604" width="1344" height="103" fill="#fff" stroke="#aec3d4" rx="16"/>
+<text x="68" y="639" class="h" style="">4   Cari hasil aktif dan pastikan sumbernya sesuai</text>
+<text x="68" y="670" class="b" style="">Kedua menu Iklim harus memeriksa seluruh hasil Iklim aktif pada order yang dikunci. Panas hanya boleh memiliki satu hasil per order.</text>
+<path class="link" d="M720 707V735H248V769"/>
+<path class="link" d="M720 707V769"/>
+<path class="link" d="M720 735H1192V769"/>
+<rect x="48" y="771" width="400" height="122" fill="#e5f6f1" stroke="#86caba" rx="16"/>
+<text x="68" y="806" class="h" style="">Kunci tersedia</text>
+<text x="68" y="837" class="b" style="">Insert hasil baru bila pengujian sah.</text>
+<text x="68" y="862" class="b" style="">Simpan semua ID pengukuran.</text>
+<rect x="520" y="771" width="400" height="122" fill="#e5f6f1" stroke="#86caba" rx="16"/>
+<text x="540" y="806" class="h" style="">Hasil yang sama</text>
+<text x="540" y="837" class="b" style="">Update ID yang sama saat perbaikan.</text>
+<text x="540" y="862" class="b" style="">Lindungi evaluasi dan pilihan laporan.</text>
+<rect x="992" y="771" width="400" height="122" fill="#fff1ec" stroke="#e2ada1" rx="16"/>
+<text x="1012" y="806" class="h" style="">Konflik atau gagal validasi</text>
+<text x="1012" y="837" class="b" style="">Rollback seluruh transaksi.</text>
+<text x="1012" y="862" class="b" style="">Jangan menimpa hasil sumber lain.</text>
+<path class="link" d="M248 893V926H485V957"/>
+<path class="link" d="M720 893V926H485"/>
+<rect x="48" y="959" width="872" height="123" fill="#fff" stroke="#aec3d4" rx="16"/>
+<text x="68" y="994" class="h" style="">5   Simpan status, lalu commit jika semua operasi berhasil</text>
+<text x="68" y="1025" class="b" style="">Saat dual, simpan juga header dan WS lama dalam transaksi yang sama.</text>
+<text x="68" y="1050" class="b" style="">Jika satu operasi gagal, rollback semuanya. Kirim notifikasi sesuai aturan setelah commit.</text>
+<rect x="992" y="959" width="400" height="123" fill="#fff" stroke="#aec3d4" rx="16"/>
+<text x="1012" y="994" class="h" style="">Saat hasil dinonaktifkan</text>
+<text x="1012" y="1025" class="b" style="">Parameter kunci menjadi NULL.</text>
+<text x="1012" y="1050" class="b" style="">Riwayat tetap ada. Reject biasa berbeda.</text>
+<text x="48" y="1124" class="b" style="">ID header lama dan ID pengukuran terakhir tidak digunakan sebagai kunci. Persetujuan ulang biasa mempertahankan ID hasil.</text>
+</svg>
