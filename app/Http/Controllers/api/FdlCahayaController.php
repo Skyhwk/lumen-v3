@@ -13,8 +13,9 @@ use App\Models\Parameter;
 use App\Models\PencahayaanHeader;
 use App\Models\WsValueUdara;
 
-use App\Services\HasilAnalisaUdaraService;
+use App\Services\HasilDirectUdaraWriter;
 use App\Services\NotificationFdlService;
+use App\Models\HasilDirectUdara;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
@@ -154,6 +155,12 @@ class FdlCahayaController extends Controller
                     ->where('is_active', true)
                     ->first();
 
+                $menu = 'PENCAHAYAAN';
+                $writer = app(HasilDirectUdaraWriter::class);
+                if ($po) {
+                    $writer->lockOrder($menu, $po);
+                }
+
                 if ($po) {
                     // Decode parameter jika dalam format JSON
                     $decoded = json_decode($po->parameter, true);
@@ -189,9 +196,10 @@ class FdlCahayaController extends Controller
                     ->process();
 
                 if (!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
-                    DB::rollback();
+                    DB::rollBack();
                     return response()->json([
-                        'message' => 'Formula is Coming Soon parameter : ' . $parameter->nama_lab,
+                        'message' => 'Formula is Coming Soon parameter : ' . $request->parameter . '',
+                        'status' => 404
                     ], 404);
                 }
 
@@ -228,34 +236,10 @@ class FdlCahayaController extends Controller
                 $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
                 $data->save();
 
-                $hasilService = app(HasilAnalisaUdaraService::class);
-                $hasilService->simpan([
-                    'id_order_detail' => $po->id,
-                    'no_sampel' => $data->no_sampel,
-                    'id_parameter' => $parameter->id,
-                    'nama_parameter' => $parameter->nama_lab,
-                    'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
-                    'is_personal' => false,
-                    'jenis_pengujian' => 'Pencahayaan',
-                    'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
-                    'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_cahaya', $data->id),
-                    // 'percobaan_ke' => 1,
-                    'input_analis' => $data->pengukuran ?: $data->nilai_pengukuran,
-                    'hasil_analisa' => [
-                        'hasil' => $data_kalkulasi['hasil'],
-                        'satuan' => $data_kalkulasi['satuan'] ?? null,
-                    ],
-                    'is_approved' => 1,
-                    'approved_atasan_by' => $this->karyawan,
-                    'approved_atasan_at' => $data->approved_at,
-                    'created_by' => $this->karyawan,
-                ]);
-
-                app(NotificationFdlService::class)->sendApproveNotification('Cahaya', $data->no_sampel, $this->karyawan, $data->created_by);
-
                 if ($parameter->id == 309) {
                     $check = DB::table("data_lapangan_cahaya")->where("no_sampel", $no_sample)->where('is_approve', 1)->first();
                     if (is_null($check)) {
+                        DB::rollBack();
                         return response()->json([
                             'message' => 'Data lapangan Sudah dilakukan approve.!'
                         ], 401);
@@ -268,13 +252,80 @@ class FdlCahayaController extends Controller
                     $header->lhps = 1;
                     $header->save();
 
+                    if ($writer->enabled($menu)) {
+                        $titik = DataLapanganCahaya::where('no_sampel', $no_sample)
+                            ->orderBy('id')
+                            ->get();
+                        $existing = HasilDirectUdara::where('id_order_detail', $po->id)
+                            ->where('kode_menu', $menu)
+                            ->where('is_active', 1)
+                            ->first();
+                        if ($existing && $existing->is_approved) {
+                            $sumberLama = (int) (($existing->input_fdl['id_fdl'][0] ?? $data->id));
+                            $writer->reject($menu, $po, $parameter, $sumberLama, $this->karyawan);
+                        }
+
+                        $inputFdl = [
+                            'id_fdl' => $titik->pluck('id')->sort()->values()->all(),
+                            'lhps' => (int) $header->lhps,
+                            'pengukuran' => $titik->map(function ($row) {
+                                $nilai = $row->pengukuran ?: $row->nilai_pengukuran;
+                                return [
+                                    'id' => $row->id,
+                                    'keterangan' => $row->keterangan,
+                                    'jenis_cahaya' => $row->jenis_cahaya,
+                                    'jumlah_titik_pengujian' => $row->jumlah_titik_pengujian,
+                                    'pengukuran' => json_decode($nilai, true) ?: $nilai,
+                                ];
+                            })->values()->all(),
+                        ];
+
+                        $titikHasil = [];
+                        if ($existing && is_array($existing->hasil_analisa['titik'] ?? null)) {
+                            foreach ($existing->hasil_analisa['titik'] as $item) {
+                                if (isset($item['id'])) {
+                                    $titikHasil[(int) $item['id']] = $item;
+                                }
+                            }
+                        }
+                        $titikHasil[(int) $data->id] = [
+                            'id' => $data->id,
+                            'hasil' => $data_kalkulasi['hasil'],
+                            'satuan' => $data_kalkulasi['satuan'] ?? null,
+                        ];
+
+                        $hasilAnalisa = [
+                            'hasil1' => $ws->hasil1,
+                            'satuan' => $ws->satuan,
+                            'lhps' => (int) $header->lhps,
+                            'titik' => array_values($titikHasil),
+                        ];
+
+                        $writer->write(
+                            $menu,
+                            $po,
+                            $parameter,
+                            $inputFdl,
+                            $hasilAnalisa,
+                            $this->karyawan,
+                            [
+                                'approved_at' => $data->approved_at,
+                                'lhps' => (int) $header->lhps === 1,
+                                'legacy_header_type' => $header->getTable(),
+                                'legacy_header_id' => $header->getKey(),
+                                'legacy_ws_value_udara_id' => $ws->getKey(),
+                            ]
+                        );
+                    }
 
                     DB::commit();
+                    app(NotificationFdlService::class)->sendApproveNotification('Cahaya', $data->no_sampel, $this->karyawan, $data->created_by);
                     return response()->json([
                         'message' => "Data Dengan No Sampel $no_sample Berhasil di Approve oleh $this->karyawan",
                         'cat' => 1
                     ], 200);
                 } else {
+                    DB::rollBack();
                     return response()->json([
                         'message' => "Data Dengan No Sampel $no_sample Gagal di Approve oleh $this->karyawan"
                     ], 401);
@@ -326,20 +377,44 @@ class FdlCahayaController extends Controller
     public function reject(Request $request)
     {
         if (isset($request->id) && $request->id != null) {
-            $data = DataLapanganCahaya::where('id', $request->id)->first();
-            $no_sample = $data->no_sampel;
+            DB::beginTransaction();
+            try {
+                $data = DataLapanganCahaya::where('id', $request->id)->first();
+                $no_sample = $data->no_sampel;
 
-            $data->is_approve = false;
-            $data->rejected_at = Carbon::now();
-            $data->rejected_by = $this->karyawan;
-            $data->approved_by = null;
-            $data->approved_at = null;
-            $data->save();
+                $data->is_approve = false;
+                $data->rejected_at = Carbon::now();
+                $data->rejected_by = $this->karyawan;
+                $data->approved_by = null;
+                $data->approved_at = null;
+                $data->save();
 
-            return response()->json([
-                'message' => 'Data has ben Reject',
-                'master_kategori' => 1
-            ], 201);
+                $menu = 'PENCAHAYAAN';
+                $writer = app(HasilDirectUdaraWriter::class);
+                if ($writer->enabled($menu)) {
+                    $po = OrderDetail::where('no_sampel', $no_sample)->where('is_active', true)->first();
+                    if ($po) {
+                        $decoded = json_decode($po->parameter, true);
+                        $parts = explode(';', $decoded[0] ?? '');
+                        $parameter = Parameter::where('nama_lab', $parts[1] ?? '')->first();
+                        if ($parameter) {
+                            $writer->reject($menu, $po, $parameter, (int) $data->id, $this->karyawan);
+                        }
+                    }
+                }
+
+                DB::commit();
+
+                return response()->json([
+                    'message' => 'Data has ben Reject',
+                    'master_kategori' => 1
+                ], 201);
+            } catch (\Exception $e) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => $e->getMessage(),
+                ], 401);
+            }
         } else {
             return response()->json([
                 'message' => 'Gagal Approve'
