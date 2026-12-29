@@ -48,15 +48,28 @@
                     {!! $akr !!}&nbsp;{{ htmlspecialchars($yy['parameter'] ?? '') }}
                 </td>
 
-                {{-- hasil ukur --}}
-                <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{!! $yy['C'] ?? '' !!}</td>
+                {{-- Attr ikut hasil uji bila baris ini tidak punya hasil terkoreksi --}}
+                @php
+                    $attr = trim((string) ($yy['attr'] ?? ''));
+                    $hasilTerukur = (string) ($yy['C'] ?? '');
+                    $hasilTerkoreksi = trim((string) ($yy['terkoreksi'] ?? ''));
+                    $rowHasTerkoreksi = $hasilTerkoreksi !== '' && $hasilTerkoreksi !== '-';
+                    $attrSuffix = $attr !== '' ? ' ' . $attr : '';
+                    $hasilDisplay = trim($hasilTerukur . ($rowHasTerkoreksi ? '' : $attrSuffix));
+                    $terkoreksiDisplay = $rowHasTerkoreksi
+                        ? trim($hasilTerkoreksi . $attrSuffix)
+                        : $hasilTerkoreksi;
+                @endphp
+                <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{!! $hasilDisplay !!}</td>
 
-                {{-- hasil terkoreksi (hanya jika ada koreksi) --}}
+                {{-- hasil terkoreksi + attr hanya jika baris ini punya nilai terkoreksi --}}
                 @if ($hasTerkoreksi)
-                    <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{!! $yy['terkoreksi'] ?? '' !!}</td>
+                    <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{!! $terkoreksiDisplay !!}</td>
                 @endif
 
-                <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{{ htmlspecialchars($yy['baku_mutu'] ?? '') }}</td>
+                <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">
+                    {{ htmlspecialchars(($yy['baku_mutu'] ?? '') !== '' ? $yy['baku_mutu'] : '-') }}
+                </td>
                 <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{{ htmlspecialchars($yy['satuan'] ?? '') }}</td>
                 <td class="pd-5-{{ $rowClass }}-center" style="white-space: nowrap;">{{ htmlspecialchars($yy['spesifikasi_metode'] ?? '') }}</td>
             </tr>

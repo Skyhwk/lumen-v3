@@ -15,6 +15,7 @@ use App\Models\Invoice;
 use App\Services\DateColumnFilterService;
 use App\Services\GenerateToken;
 use App\Services\InvoiceMetaHistoryService;
+use App\Services\InvoiceSettlementService;
 use App\Http\Controllers\Controller;
 use App\Services\RenderInvoice;
 use App\Services\SendEmail;
@@ -39,6 +40,34 @@ class GenerateInvoiceController extends Controller
                 WHEN (SUM(invoice.nilai_tagihan) - (COALESCE(MAX(invoice.nilai_pelunasan), 0))) < 0 THEN 'Kelebihan Pembayaran'
                 WHEN (SUM(invoice.nilai_tagihan) - (COALESCE(MAX(invoice.nilai_pelunasan), 0))) > 0 THEN 'Belum Lunas'
                 ELSE 'Lunas'
+            END
+        ";
+    }
+
+    /**
+     * Versi SQL dari InvoiceSettlementService::isSettled() untuk tombol switch di tabel.
+     * Butuh join subquery pay (record pembayaran) dan wd (withdraw).
+     */
+    private function generateInvoiceIsLunasSql(): string
+    {
+        $paid = "(
+            CASE
+                WHEN COALESCE(MAX(pay.jumlah_record), 0) = 0 THEN COALESCE(MAX(invoice.nilai_pelunasan), 0)
+                ELSE COALESCE(MAX(pay.total_kas), 0)
+            END
+            + CASE
+                WHEN COALESCE(MAX(wd.total_withdraw), 0) > 0 THEN MAX(wd.total_withdraw)
+                ELSE COALESCE(MAX(pay.total_pengurangan), 0)
+            END
+        )";
+        $tolerance = (int) InvoiceSettlementService::LUNAS_TOLERANCE;
+
+        return "
+            CASE
+                WHEN SUM(invoice.nilai_tagihan) > 0
+                    AND {$paid} > 0
+                    AND {$paid} + {$tolerance} >= SUM(invoice.nilai_tagihan) THEN 1
+                ELSE 0
             END
         ";
     }
@@ -274,6 +303,7 @@ class GenerateInvoiceController extends Controller
                             ELSE 'Lunas'
                         END AS status_lunas
                     "),
+                DB::raw($this->generateInvoiceIsLunasSql() . ' AS is_lunas'),
 
                 DB::raw('SUM(invoice.nilai_tagihan) AS nilai_tagihan'),
                 DB::raw('MAX(order_header.is_revisi) AS is_revisi'),
@@ -286,6 +316,28 @@ class GenerateInvoiceController extends Controller
                 ->leftJoin('summary_invoice', 'invoice.no_invoice', '=', 'summary_invoice.no_invoice')
                 ->leftJoin('request_quotation as rq_non', 'invoice.no_quotation', '=', 'rq_non.no_document')
                 ->leftJoin('request_quotation_kontrak_H as rq_kon', 'invoice.no_quotation', '=', 'rq_kon.no_document')
+                ->leftJoinSub(
+                    DB::table('record_pembayaran_invoice')
+                        ->select('no_invoice')
+                        ->selectRaw('COUNT(*) AS jumlah_record')
+                        ->selectRaw('SUM(CASE WHEN is_active = 1 THEN COALESCE(nilai_pembayaran, 0) ELSE 0 END) AS total_kas')
+                        ->selectRaw('SUM(CASE WHEN is_active = 1 THEN COALESCE(nilai_pengurangan, 0) ELSE 0 END) AS total_pengurangan')
+                        ->groupBy('no_invoice'),
+                    'pay',
+                    'invoice.no_invoice',
+                    '=',
+                    'pay.no_invoice'
+                )
+                ->leftJoinSub(
+                    DB::table('withdraw')
+                        ->select('no_invoice')
+                        ->selectRaw('SUM(nilai_pembayaran) AS total_withdraw')
+                        ->groupBy('no_invoice'),
+                    'wd',
+                    'invoice.no_invoice',
+                    '=',
+                    'wd.no_invoice'
+                )
                 ->groupBy('invoice.no_invoice');
 
             $data->where('invoice.is_emailed', false)
