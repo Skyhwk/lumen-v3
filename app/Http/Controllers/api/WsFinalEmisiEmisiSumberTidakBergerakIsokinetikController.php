@@ -423,7 +423,17 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
                 $satuan = $request->filled('satuan')
                     ? $request->satuan
                     : ($wsValue->satuan ?? null);
-                $rawHasil = $this->resolveHasilUjiKoreksiO2($wsValue, $satuan);
+                $parameterId = $request->filled('id_parameter')
+                    ? (int) $request->id_parameter
+                    : Parameter::where('nama_lab', $request->parameter)
+                        ->where('id_kategori', 5)
+                        ->where('is_active', true)
+                        ->value('id');
+                $rawHasil = $this->resolveHasilUjiKoreksiO2(
+                    $wsValue,
+                    $satuan,
+                    $parameterId ? (int) $parameterId : null
+                );
                 if ($rawHasil === null) {
                     return response()->json([
                         'message' => 'Data hasil uji untuk koreksi tidak ditemukan.',
@@ -455,12 +465,6 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
                     $hasil = ((21 - $faktor_koreksi) / $pembagiO2) * $nilaiUji;
                     $getSatuan = new HelperSatuan;
                     $index = $satuan ? $getSatuan->emisi($satuan) : null;
-                    $parameterId = $request->filled('id_parameter')
-                        ? (int) $request->id_parameter
-                        : Parameter::where('nama_lab', $request->parameter)
-                            ->where('id_kategori', 5)
-                            ->where('is_active', true)
-                            ->value('id');
                     $wsValue->nil_koreksi = $this->formatHasilKoreksiO2WithMdl(
                         $hasil,
                         $index ?? '',
@@ -996,17 +1000,28 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 
 	}
 
-	private function resolveHasilUjiKoreksiO2(WsValueEmisiCerobong $wsValue, ?string $satuan): ?string
-	{
+	private function resolveHasilUjiKoreksiO2(
+		WsValueEmisiCerobong $wsValue,
+		?string $satuan,
+		?int $parameterId = null
+	): ?string {
 		$getSatuan = new HelperSatuan;
 		$index     = $satuan ? $getSatuan->emisi($satuan) : null;
 		$ws        = $wsValue->toArray();
+
+		$withMdl = function ($nilai, $mdlIndex) use ($parameterId) {
+			if ($nilai === null || $nilai === '') {
+				return null;
+			}
+
+			return $this->applyMdlEmisiToHasilUji($mdlIndex, $parameterId, (string) $nilai);
+		};
 
 		if ($index === null) {
 			for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
 				$key = $i === 0 ? 'f_koreksi_c' : 'f_koreksi_c' . $i;
 				if (! empty($ws[$key])) {
-					return (string) $ws[$key];
+					return $withMdl($ws[$key], '');
 				}
 			}
 			for ($i = config('column_ws.ws_value_emisi.min'); $i <= config('column_ws.ws_value_emisi.max'); $i++) {
@@ -1014,10 +1029,10 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 				if ($i === 3) {
 					$nilai = ! empty($ws[$key]) ? $ws[$key] : ($ws['C3_persen'] ?? null);
 					if (! empty($nilai)) {
-						return (string) $nilai;
+						return $withMdl($nilai, '');
 					}
 				} elseif (! empty($ws[$key])) {
-					return (string) $ws[$key];
+					return $withMdl($ws[$key], '');
 				}
 			}
 
@@ -1028,12 +1043,34 @@ class WsFinalEmisiEmisiSumberTidakBergerakIsokinetikController extends Controlle
 		$fKoreksiKey = "f_koreksi_c$index";
 		$nilai       = $ws[$fKoreksiKey] ?? $ws[$hasilKey] ?? null;
 		if ($nilai !== null && $nilai !== '') {
-			return (string) $nilai;
+			return $withMdl($nilai, $index);
 		}
 
 		$fallback = $ws['f_koreksi_c'] ?? $ws['C'] ?? null;
 
-		return $fallback !== null && $fallback !== '' ? (string) $fallback : null;
+		return $fallback !== null && $fallback !== '' ? $withMdl($fallback, $index) : null;
+	}
+
+	private function applyMdlEmisiToHasilUji($index, ?int $parameterId, string $hasilUji): string
+	{
+		if ($hasilUji === '-' || str_contains($hasilUji, '<') || ! $parameterId) {
+			return $hasilUji;
+		}
+
+		$colToSearch = 'C' . $index;
+		if (! is_numeric($hasilUji)) {
+			return $hasilUji;
+		}
+
+		$mdlEmisi = MdlEmisi::where('parameter_id', $parameterId)
+			->whereNotNull($colToSearch)
+			->first();
+
+		if ($mdlEmisi && (float) $mdlEmisi->$colToSearch > (float) $hasilUji) {
+			return '<' . $mdlEmisi->$colToSearch;
+		}
+
+		return $hasilUji;
 	}
 
 	private function parseNumericHasilUji(?string $raw): ?float

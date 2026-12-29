@@ -2,8 +2,6 @@
 
 namespace App\HelpersFormula;
 
-use App\Models\MdlEmisi;
-use App\Models\Parameter;
 use Carbon\Carbon;
 
 class EmisiDebuPartikulat
@@ -46,9 +44,6 @@ class EmisiDebuPartikulat
         $w1 = $data->w1;
         $w2 = $data->w2;
 
-        $mdlEmisi = $this->mdlEmisiForParameter($id_parameter);
-        $C = $this->valueBelowMdl($C, $mdlEmisi ? $mdlEmisi->C : null);
-        $C1 = $this->valueBelowMdl($C1, $mdlEmisi ? $mdlEmisi->C1 : null);
         $C3 = $C;
         $C4 = $C1;
 
@@ -87,38 +82,6 @@ class EmisiDebuPartikulat
         ];
 
         return $data;
-    }
-
-    private function mdlEmisiForParameter($idParameter)
-    {
-        $parameter = Parameter::where('nama_lab', $idParameter)
-            ->where('nama_kategori', 'Emisi')
-            ->where('is_active', true)
-            ->first();
-
-        if (!$parameter) {
-            return null;
-        }
-
-        return MdlEmisi::where('parameter_id', $parameter->id)
-            ->where('is_active', true)
-            ->latest()
-            ->first();
-    }
-
-    private function valueBelowMdl($value, $mdlValue)
-    {
-        if ($value === null || $mdlValue === null || $mdlValue === '') {
-            return $value;
-        }
-        if (!is_numeric($value) || !is_numeric($mdlValue)) {
-            return $value;
-        }
-        if ((float) $value < (float) $mdlValue) {
-            return '<' . $mdlValue;
-        }
-
-        return $value;
     }
 
     private function formatResult($value, int $decimals = 4)
