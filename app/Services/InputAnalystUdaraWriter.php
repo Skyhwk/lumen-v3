@@ -57,9 +57,28 @@ class InputAnalystUdaraWriter
 
         $methods = config('input_analyst_udara.methods', []);
         $supported = config('input_analyst_udara.supported_methods', []);
-        if ($mode !== 'dual' || !is_array($methods) || !$methods || !isset($supported[$method])
-            || array_diff($methods, array_keys($supported))) {
-            throw new RuntimeException('Konfigurasi penyimpanan Input Analyst Udara tidak valid.');
+        if (!is_array($methods)) {
+            $methods = [];
+        }
+        $methods = array_values(array_filter($methods, static fn ($m) => $m !== '' && $m !== null));
+        if ($mode !== 'dual') {
+            throw new RuntimeException(
+                'INPUT_ANALYST_UDARA_WRITE_MODE harus "dual" atau "legacy"; nilai saat ini: ' . (string) $mode
+            );
+        }
+        if (!$methods) {
+            throw new RuntimeException(
+                'Mode dual aktif tetapi INPUT_ANALYST_UDARA_METHODS kosong. Contoh: spektro_uv_vis,icp,gravimetri'
+            );
+        }
+        $unknown = array_values(array_diff($methods, array_keys($supported)));
+        if ($unknown !== []) {
+            throw new RuntimeException(
+                'INPUT_ANALYST_UDARA_METHODS berisi metode tidak dikenal: ' . implode(', ', $unknown)
+            );
+        }
+        if (!isset($supported[$method])) {
+            return false;
         }
 
         return in_array($method, $methods, true);
@@ -74,11 +93,11 @@ class InputAnalystUdaraWriter
         ?WsValueLingkungan $lingkungan = null,
         array $dataPerhitungan = []
     ): void {
-        if (!$this->enabled($method)) {
-            return;
-        }
-
         try {
+            if (!$this->enabled($method)) {
+                return;
+            }
+
             $this->checkTransaction($header, $ws);
             $type = $header->getTable();
             if ($ws instanceof WsValueLingkungan) {
@@ -86,6 +105,10 @@ class InputAnalystUdaraWriter
             }
             if ($lingkungan) {
                 $this->checkTransaction($header, $lingkungan);
+            }
+
+            if (!isset(self::REFERENCES[$type])) {
+                throw new RuntimeException('Tipe header legacy tidak dikenali: ' . $type);
             }
 
             $this->insert($order, $header, $ws, [
@@ -102,15 +125,21 @@ class InputAnalystUdaraWriter
             ]);
         } catch (Throwable $e) {
             // Controller lama menangkap Exception dan meneruskan pesannya ke pengguna.
-            throw new RuntimeException('Gagal menyimpan salinan hasil Input Analyst Udara.', 0, $e);
+            throw new RuntimeException(
+                'Gagal menyimpan salinan hasil Input Analyst Udara: ' . $e->getMessage(),
+                0,
+                $e
+            );
         }
     }
 
     private function checkTransaction(Model $header, Model $ws): void
     {
         $connection = $header->getConnection();
-        if (!$connection->transactionLevel() || $connection !== $ws->getConnection()
-            || $connection !== (new HasilAnalisaUdara)->getConnection()
+        $connectionName = $header->getConnectionName();
+        if (!$connection->transactionLevel()
+            || $connectionName !== $ws->getConnectionName()
+            || $connectionName !== (new HasilAnalisaUdara)->getConnectionName()
             || !$header->getKey() || !$ws->getKey()) {
             throw new RuntimeException('Transaksi atau identitas WS tidak tersedia.');
         }
@@ -118,7 +147,9 @@ class InputAnalystUdaraWriter
 
     private function inputs(Request $request, string $method): array
     {
-        return $request->only(array_merge(self::FORM_FIELDS[$method], ['is_follow']));
+        $fields = self::FORM_FIELDS[$method] ?? [];
+
+        return $request->only(array_merge($fields, ['is_follow']));
     }
 
     private function calculations(Model $header, Model $ws, ?WsValueLingkungan $lingkungan, array $values): ?array
@@ -163,6 +194,12 @@ class InputAnalystUdaraWriter
 
     private function insert(Model $order, Model $header, Model $ws, array $data): void
     {
+        foreach (['input_analis', 'data_perhitungan', 'hasil_analisa', 'input_koreksi', 'hasil_analisa_koreksi'] as $jsonField) {
+            if (array_key_exists($jsonField, $data) && $data[$jsonField] !== null) {
+                $data[$jsonField] = $this->normalizeJsonColumn($data[$jsonField]);
+            }
+        }
+
         $row = new HasilAnalisaUdara();
         $row->fill($data + [
             'sumber_analisa' => 'ANALIS',
@@ -187,6 +224,40 @@ class InputAnalystUdaraWriter
         if (!$row->save()) {
             throw new RuntimeException('Hasil analisa tidak tersimpan.');
         }
+    }
+
+    /**
+     * @param mixed $value
+     * @return mixed
+     */
+    private function normalizeJsonColumn($value)
+    {
+        if ($value === null) {
+            return null;
+        }
+        if (is_scalar($value)) {
+            return $value;
+        }
+        if (is_array($value)) {
+            $normalized = [];
+            foreach ($value as $key => $item) {
+                $normalized[$key] = $this->normalizeJsonColumn($item);
+            }
+            json_encode($normalized, JSON_THROW_ON_ERROR);
+
+            return $normalized;
+        }
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format('Y-m-d H:i:s');
+        }
+        if (is_object($value) && method_exists($value, 'getAttributes')) {
+            return $this->normalizeJsonColumn($value->getAttributes());
+        }
+        if (is_object($value) && method_exists($value, '__toString')) {
+            return (string) $value;
+        }
+
+        throw new RuntimeException('Nilai kolom JSON tidak dapat diserialisasi.');
     }
 
     public function copyOther(Request $request, Model $order, Model $subkontrak, WsValueUdara $ws, $parameterId, array $dataPerhitungan = []): void
