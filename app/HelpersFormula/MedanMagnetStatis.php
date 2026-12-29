@@ -53,10 +53,10 @@ class MedanMagnetStatis
 
         $frekuensi = null;
 
-        // hasil24 = µT, hasil25 = mT, hasil26 = T
-        $hasil24 = $this->formatOrMdl($rataRataMagnet_raw, $mdl, 4);
-        $hasil25 = $this->formatOrMdl($rataRataMagnet_raw / 1000, $mdl, 4);
-        $hasil26 = $this->formatOrMdl($rataRataMagnet_raw / 1000000, $mdl, 4);
+        // hasil24 = µT, hasil25 = mT, hasil26 = T (tanpa pemformatan MDL)
+        $hasil24 = number_format($rataRataMagnet_raw, 4, '.', '');
+        $hasil25 = number_format($rataRataMagnet_raw / 1000, 4, '.', '');
+        $hasil26 = number_format($rataRataMagnet_raw / 1000000, 4, '.', '');
         // if ($hasil26 !== '' && $hasil26[0] !== '<') {
         //     $hasil26 = rtrim(rtrim($hasil26, '0'), '.');
         // }
@@ -83,16 +83,5 @@ class MedanMagnetStatis
                 'rata_frekuensi' => number_format($rata_rata_nilfrekuensi, 4, '.', ''),
             ],
         ];
-    }
-
-    private function formatOrMdl($value, $mdl, int $decimals = 4)
-    {
-        if ($mdl !== null && $mdl !== '' && is_numeric($value) && is_numeric($mdl)) {
-            if ((float) $value < (float) $mdl) {
-                return '<' . $mdl;
-            }
-        }
-
-        return number_format($value, $decimals, '.', '');
     }
 }
