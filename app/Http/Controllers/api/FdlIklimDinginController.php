@@ -294,7 +294,7 @@ class FdlIklimDinginController extends Controller
                         'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
                         // Id shift terkecil, supaya referensi tidak bergantung urutan approve
                         'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_iklim_dingin', $semuaShift->first()->id),
-                        'percobaan_ke' => 1,
+                        // 'percobaan_ke' => 1,
                         'input_analis' => $inputAnalis,
                         'hasil_analisa' => [
                             'hasil' => $data_kalkulasi['hasil'],
@@ -308,12 +308,12 @@ class FdlIklimDinginController extends Controller
                 }
 
                 DB::commit();
+                app(NotificationFdlService::class)->sendApproveNotification('Lingkungan Kerja', $data->no_sampel, $this->karyawan, $data->created_by);
                 return response()->json([
                     'message' => "FDL IKLIM DINGIN dengan No sample $no_sample Telah di Approve oleh $this->karyawan",
                     'cat' => 1
                 ], 200);
 
-                app(NotificationFdlService::class)->sendApproveNotification('Lingkungan Kerja', $data->no_sampel, $this->karyawan, $data->created_by);
             } else {
                 return response()->json([
                     'message' => "FDL IKLIM DINGIN dengan No sample $no_sample Gagal di Approve oleh $this->karyawan"

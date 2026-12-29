@@ -239,7 +239,7 @@ class FdlCahayaController extends Controller
                     'jenis_pengujian' => 'Pencahayaan',
                     'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
                     'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_cahaya', $data->id),
-                    'percobaan_ke' => 1,
+                    // 'percobaan_ke' => 1,
                     'input_analis' => $data->pengukuran ?: $data->nilai_pengukuran,
                     'hasil_analisa' => [
                         'hasil' => $data_kalkulasi['hasil'],

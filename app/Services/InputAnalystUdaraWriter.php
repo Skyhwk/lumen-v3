@@ -17,14 +17,12 @@ use Throwable;
  */
 class InputAnalystUdaraWriter
 {
-    private const METHODS = [
-        'spektro_uv_vis' => 'SPEKTRO UV-VIS',
-        'icp' => 'ICP',
-        'gravimetri' => 'GRAVIMETRI',
-        'debu_personal' => 'DEBU PERSONAL',
-        'dust_fall' => 'DUSTFALL',
-        'mikrobiologi' => 'MIKROBIOLOGI UDARA',
-        'other' => 'OTHER',
+    private const CALCULATION_FIELDS = [
+        'tipe_data', 'use_absorbansi', 'data_shift', 'volume_shift', 'luas',
+        'suhu', 'tekanan', 'tekanan_u', 'tekanan_udara', 'flow', 'durasi',
+        'suhu_array', 'tekanan_array', 'flow_array', 'durasi_array', 'average_flow',
+        'Ta', 'Vu', 'Vs', 'Vstd', 'V', 'Qs', 'nilQs', 'array_qs', 'data_total',
+        'k_sample', 'k_blanko', 'kelembaban', 'flow_rate', 'volume',
     ];
 
     private const REFERENCES = [
@@ -32,6 +30,7 @@ class InputAnalystUdaraWriter
         'debu_personal_header' => 'LEGACY-DEBU-PERSONAL-',
         'dustfall_header' => 'LEGACY-DUSTFALL-',
         'microbio_header' => 'LEGACY-MICROBIO-',
+        'swabtest_header' => 'LEGACY-SWAB-',
     ];
 
     // Hanya field form. Identitas, jenis pengujian dan catatan punya kolom sendiri.
@@ -45,6 +44,7 @@ class InputAnalystUdaraWriter
             'jumlah_coloni', 'koloni_blanko', 'jumlah_mikroba', 'jumlah_pengencer',
             'volume', 'fp', 'hp', 'cfu', 'debit', 'waktu',
         ],
+        'swab_test' => ['volume', 'fp', 'jumlah_pengencer', 'jumlah_mikroba'],
         'other' => ['hp', 'fp'],
     ];
 
@@ -56,7 +56,9 @@ class InputAnalystUdaraWriter
         }
 
         $methods = config('input_analyst_udara.methods', []);
-        if ($mode !== 'dual' || !is_array($methods) || !$methods || array_diff($methods, array_keys(self::METHODS))) {
+        $supported = config('input_analyst_udara.supported_methods', []);
+        if ($mode !== 'dual' || !is_array($methods) || !$methods || !isset($supported[$method])
+            || array_diff($methods, array_keys($supported))) {
             throw new RuntimeException('Konfigurasi penyimpanan Input Analyst Udara tidak valid.');
         }
 
@@ -69,7 +71,8 @@ class InputAnalystUdaraWriter
         Model $order,
         Model $header,
         Model $ws,
-        ?WsValueLingkungan $lingkungan = null
+        ?WsValueLingkungan $lingkungan = null,
+        array $dataPerhitungan = []
     ): void {
         if (!$this->enabled($method)) {
             return;
@@ -88,11 +91,12 @@ class InputAnalystUdaraWriter
             $this->insert($order, $header, $ws, [
                 'id_parameter' => $header->id_parameter,
                 'id_stp' => $header->template_stp,
-                'jenis_analisa' => self::METHODS[$method],
+                'jenis_analisa' => config('input_analyst_udara.supported_methods.' . $method),
                 'jenis_pengujian' => $request->input('jenis_pengujian'),
                 'is_personal' => $method === 'debu_personal',
                 'referensi_analisa' => self::REFERENCES[$type] . $header->getKey(),
                 'input_analis' => $this->inputs($request, $method),
+                'data_perhitungan' => $this->calculations($header, $ws, $lingkungan, $dataPerhitungan),
                 'hasil_analisa' => $this->results($ws, $header),
                 'legacy_ws_value_lingkungan_id' => $lingkungan ? $lingkungan->getKey() : null,
             ]);
@@ -117,6 +121,23 @@ class InputAnalystUdaraWriter
         return $request->only(array_merge(self::FORM_FIELDS[$method], ['is_follow']));
     }
 
+    private function calculations(Model $header, Model $ws, ?WsValueLingkungan $lingkungan, array $values): ?array
+    {
+        // Prioritaskan nilai yang dipakai helper sebelum pembulatan di tabel lama.
+        $headerValues = $header->getAttributes();
+        if ($header->getTable() !== 'microbio_header') {
+            unset($headerValues['volume']); // Volume Swab berasal dari form Analyst.
+        }
+        $values += $headerValues + ($lingkungan ? $lingkungan->getAttributes() : []) + $ws->getAttributes();
+        $values = array_intersect_key($values, array_flip(self::CALCULATION_FIELDS));
+        foreach (['data_shift', 'volume_shift'] as $key) {
+            if (isset($values[$key]) && is_string($values[$key])) {
+                $values[$key] = json_decode($values[$key], true, 512, JSON_THROW_ON_ERROR);
+            }
+        }
+        return array_filter($values, static fn ($value) => $value !== null) ?: null;
+    }
+
     private function results(Model $ws, Model $header): array
     {
         // Jalur retest lama melewati pemetaan WsValueUdara di helper sample.
@@ -128,11 +149,13 @@ class InputAnalystUdaraWriter
         }
 
         $results = array_filter($ws->getAttributes(), static function ($key) {
-            return $key === 'satuan' || preg_match('/^hasil[0-9]+$/', $key);
+            return in_array($key, ['satuan', 'nab', 'hasil_asli'], true) || preg_match('/^hasil[0-9]+$/', $key);
         }, ARRAY_FILTER_USE_KEY);
 
         if (isset($header->data_pershift)) {
-            $results['data_pershift'] = json_decode($header->data_pershift, true, 512, JSON_THROW_ON_ERROR);
+            $results['data_pershift'] = is_string($header->data_pershift)
+                ? json_decode($header->data_pershift, true, 512, JSON_THROW_ON_ERROR)
+                : $header->data_pershift;
         }
 
         return $results;
@@ -145,6 +168,9 @@ class InputAnalystUdaraWriter
             'sumber_analisa' => 'ANALIS',
             'id_order_detail' => $order->getKey(),
             'no_sampel' => $header->no_sampel,
+            'no_sampel_lama' => $header->no_sampel_lama ?? $ws->no_sampel_lama,
+            'tipe_koreksi' => $header->tipe_koreksi,
+            'lhps' => $header->lhps ?? false,
             'tanggal_terima' => $header->tanggal_terima ?? $order->tanggal_terima,
             'nama_parameter' => $header->parameter,
             'note' => $header->note,
@@ -163,7 +189,7 @@ class InputAnalystUdaraWriter
         }
     }
 
-    public function copyOther(Request $request, Model $order, Model $subkontrak, WsValueUdara $ws, $parameterId): void
+    public function copyOther(Request $request, Model $order, Model $subkontrak, WsValueUdara $ws, $parameterId, array $dataPerhitungan = []): void
     {
         if (!$this->enabled('other')) {
             return;
@@ -195,6 +221,9 @@ class InputAnalystUdaraWriter
                 }
 
                 $row = $matches->first();
+                if (isset($subkontrak->tipe_koreksi)) {
+                    $row->tipe_koreksi = $subkontrak->tipe_koreksi;
+                }
                 $row->input_koreksi = array_replace($row->input_koreksi ?? [], $correctionInput);
                 $row->hasil_analisa_koreksi = array_replace($row->hasil_analisa_koreksi ?? [], $corrections);
                 $row->updated_by = $subkontrak->created_by;
@@ -209,7 +238,8 @@ class InputAnalystUdaraWriter
             $this->insert($order, $subkontrak, $ws, [
                 'id_parameter' => $parameterId,
                 'id_stp' => $request->id_stp,
-                'jenis_analisa' => self::METHODS['other'],
+                'jenis_analisa' => config('input_analyst_udara.supported_methods.other'),
+                'data_perhitungan' => $this->calculations($subkontrak, $ws, null, $dataPerhitungan),
                 'jenis_pengujian' => $subkontrak->jenis_pengujian,
                 'referensi_analisa' => 'LEGACY-SUBKONTRAK-WS-' . $ws->getKey(),
                 'input_analis' => $input,
