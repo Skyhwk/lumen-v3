@@ -8,7 +8,6 @@ use App\Models\WsValueMicrobio;
 use App\Models\WsValueUdara;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
-use Illuminate\Support\Arr;
 use RuntimeException;
 use Throwable;
 
@@ -35,14 +34,18 @@ class InputAnalystUdaraWriter
         'microbio_header' => 'LEGACY-MICROBIO-',
     ];
 
-    private const MEASUREMENTS = [
-        'ks', 'kb', 'w1', 'w2', 'b1', 'b2', 'bk1', 'bk2', 'bki1', 'bki2', 'vl', 'st',
-        'a', 't', 'hp', 'fp', 'is_follow', 'volume', 'jumlah_coloni', 'jumlah_mikroba',
-        'jumlah_pengencer', 'luas', 'flow', 'flow_rate', 'durasi', 'suhu', 'tekanan',
-        'tekanan_udara', 'kelembaban', 'use_absorbansi', 'tipe_data', 'nilQs', 'array_qs',
-        'average_flow', 'cfu', 'debit', 'waktu',
-        'flow_array', 'durasi_array', 'suhu_array', 'tekanan_array', 'data_total',
-        'luas_botol', 'selisih_hari', 'k_sample', 'k_blanko', 'Qs', 'Vstd', 'V', 'Vu', 'Vs', 'Ta',
+    // Hanya field form. Identitas, jenis pengujian dan catatan punya kolom sendiri.
+    private const FORM_FIELDS = [
+        'spektro_uv_vis' => ['ks', 'kb', 'fp', 'konsentrasi_blanko', 'konsentrasi_klorin', 'volume_sample'],
+        'icp' => ['ks', 'kb', 'st', 'vl'],
+        'gravimetri' => ['w1', 'w2', 'b1', 'b2'],
+        'debu_personal' => ['w1', 'w2', 'b1', 'b2'],
+        'dust_fall' => ['bk1', 'bk2', 'bki1', 'bki2', 'vl', 'w1', 'w2', 'b1', 'b2', 'a', 't'],
+        'mikrobiologi' => [
+            'jumlah_coloni', 'koloni_blanko', 'jumlah_mikroba', 'jumlah_pengencer',
+            'volume', 'fp', 'hp', 'cfu', 'debit', 'waktu',
+        ],
+        'other' => ['hp', 'fp'],
     ];
 
     private function enabled(string $method): bool
@@ -66,7 +69,6 @@ class InputAnalystUdaraWriter
         Model $order,
         Model $header,
         Model $ws,
-        array $measurements = [],
         ?WsValueLingkungan $lingkungan = null
     ): void {
         if (!$this->enabled($method)) {
@@ -79,11 +81,8 @@ class InputAnalystUdaraWriter
             if ($ws instanceof WsValueLingkungan) {
                 $lingkungan = $ws;
             }
-            $input = $this->inputs($request, $header, $ws, $measurements);
             if ($lingkungan) {
                 $this->checkTransaction($header, $lingkungan);
-                $input += Arr::only($lingkungan->getAttributes(), self::MEASUREMENTS);
-                $input['tekanan_udara'] = $lingkungan->tekanan_u;
             }
 
             $this->insert($order, $header, $ws, [
@@ -93,8 +92,8 @@ class InputAnalystUdaraWriter
                 'jenis_pengujian' => $request->input('jenis_pengujian'),
                 'is_personal' => $method === 'debu_personal',
                 'referensi_analisa' => self::REFERENCES[$type] . $header->getKey(),
-                'input_analis' => $input,
-                'hasil_analisa' => $this->results($ws),
+                'input_analis' => $this->inputs($request, $method),
+                'hasil_analisa' => $this->results($ws, $header),
                 'legacy_ws_value_lingkungan_id' => $lingkungan ? $lingkungan->getKey() : null,
             ]);
         } catch (Throwable $e) {
@@ -113,26 +112,12 @@ class InputAnalystUdaraWriter
         }
     }
 
-    private function inputs(Request $request, Model $header, Model $ws, array $measurements): array
+    private function inputs(Request $request, string $method): array
     {
-        $attributes = $header->getAttributes();
-        $input = array_replace(
-            Arr::only($measurements, self::MEASUREMENTS),
-            Arr::only($ws->getAttributes(), self::MEASUREMENTS),
-            Arr::only($attributes, ['use_absorbansi', 'volume', 'flow', 'durasi', 'luas', 'jumlah_mikroba', 'fp', 'jumlah_pengencer'])
-        );
-        // Simpan input per shift sebelum transformasi, tanpa menyalin seluruh request.
-        $input['input_form'] = $request->only(self::MEASUREMENTS);
-        foreach (['inputan_analis', 'data_shift', 'data_pershift', 'volume_shift'] as $key) {
-            if (isset($attributes[$key])) {
-                $input[$key] = json_decode($attributes[$key], true, 512, JSON_THROW_ON_ERROR);
-            }
-        }
-
-        return $input;
+        return $request->only(array_merge(self::FORM_FIELDS[$method], ['is_follow']));
     }
 
-    private function results(Model $ws): array
+    private function results(Model $ws, Model $header): array
     {
         // Jalur retest lama melewati pemetaan WsValueUdara di helper sample.
         if ($ws instanceof WsValueMicrobio) {
@@ -142,9 +127,15 @@ class InputAnalystUdaraWriter
             return ['hasil6' => $ws->C];
         }
 
-        return array_filter($ws->getAttributes(), static function ($key) {
+        $results = array_filter($ws->getAttributes(), static function ($key) {
             return $key === 'satuan' || preg_match('/^hasil[0-9]+$/', $key);
         }, ARRAY_FILTER_USE_KEY);
+
+        if (isset($header->data_pershift)) {
+            $results['data_pershift'] = json_decode($header->data_pershift, true, 512, JSON_THROW_ON_ERROR);
+        }
+
+        return $results;
     }
 
     private function insert(Model $order, Model $header, Model $ws, array $data): void
@@ -180,8 +171,8 @@ class InputAnalystUdaraWriter
 
         try {
             $this->checkTransaction($subkontrak, $ws);
-            $input = $request->only(['hp', 'fp', 'is_follow']);
-            $input['id_subkontrak'] = $subkontrak->getKey();
+            $input = $this->inputs($request, 'other');
+            $correctionInput = $input + ['id_subkontrak' => $subkontrak->getKey()];
             $corrections = [];
             $max = config('column_ws.ws_value_udara.max', 23);
             for ($i = config('column_ws.ws_value_udara.min', 1); $i <= $max; $i++) {
@@ -204,7 +195,7 @@ class InputAnalystUdaraWriter
                 }
 
                 $row = $matches->first();
-                $row->input_koreksi = array_replace($row->input_koreksi ?? [], $input);
+                $row->input_koreksi = array_replace($row->input_koreksi ?? [], $correctionInput);
                 $row->hasil_analisa_koreksi = array_replace($row->hasil_analisa_koreksi ?? [], $corrections);
                 $row->updated_by = $subkontrak->created_by;
                 $row->updated_at = $subkontrak->created_at;
@@ -223,7 +214,7 @@ class InputAnalystUdaraWriter
                 'referensi_analisa' => 'LEGACY-SUBKONTRAK-WS-' . $ws->getKey(),
                 'input_analis' => $input,
                 'hasil_analisa' => [],
-                'input_koreksi' => $input,
+                'input_koreksi' => $correctionInput,
                 'hasil_analisa_koreksi' => $corrections,
             ]);
         } catch (Throwable $e) {

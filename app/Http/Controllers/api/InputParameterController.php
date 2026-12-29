@@ -1760,10 +1760,7 @@ class InputParameterController extends Controller
 
 									// Simpan hasil ke tabel ws_value_microbio
 									$wsMicrobio = WsValueMicrobio::create($result);
-									app(InputAnalystUdaraWriter::class)->copy('mikrobiologi', $request, $po, $header, $wsMicrobio, [
-										'volume' => $volume, 'flow_rate' => $flowRate, 'durasi' => $durasi,
-										'suhu' => $suhu, 'tekanan' => $tekanan, 'kelembaban' => $kelembaban,
-									]);
+									app(InputAnalystUdaraWriter::class)->copy('mikrobiologi', $request, $po, $header, $wsMicrobio);
 
 									// Commit transaksi jika semua berhasil
 									DB::commit();
@@ -2891,10 +2888,7 @@ class InputParameterController extends Controller
 					$data_udara['satuan'] = $satuan;
 					$wsUdara = WsValueUdara::create($data_udara);
 					app(InputAnalystUdaraWriter::class)->copy(
-						'debu_personal', $request, $order_detail, $header, $wsUdara, [
-							'flow_array' => $avgFlow, 'durasi_array' => $avgWaktu,
-							'tekanan_array' => $avgTekananUdara, 'suhu_array' => $avgSuhu,
-						], $wsLingkungan
+						'debu_personal', $request, $order_detail, $header, $wsUdara, $wsLingkungan
 					);
 
 					DB::commit();
@@ -3402,7 +3396,7 @@ class InputParameterController extends Controller
 				
 				$wsUdara = WsValueUdara::create($data_udara);
 				$method = strtolower(str_replace([' ', '-'], '_', $stp->name));
-				app(InputAnalystUdaraWriter::class)->copy($method, $request, $check, $data, $wsUdara, (array) $data_parsing);
+				app(InputAnalystUdaraWriter::class)->copy($method, $request, $check, $data, $wsUdara);
 
 				// $data_kalkulasi['lingkungan_header_id'] = $data->id;
 				// $data_kalkulasi['tanggal_terima']       = $tgl_terima;
@@ -3979,7 +3973,7 @@ class InputParameterController extends Controller
 				$data_udara['satuan']               = $data_kalkulasi['satuan'];
 				$wsUdara = WsValueUdara::create($data_udara);
 				app(InputAnalystUdaraWriter::class)->copy(
-					'dust_fall', $request, $order_detail, $header, $wsUdara, (array) $data_parsing, $wsLingkungan
+					'dust_fall', $request, $order_detail, $header, $wsUdara, $wsLingkungan
 				);
 
 				DB::commit();
@@ -4175,7 +4169,7 @@ class InputParameterController extends Controller
 				}
 				$wsUdara = WsValueUdara::create($data_udara);
 				app(InputAnalystUdaraWriter::class)->copy(
-					'mikrobiologi', $request, $order_detail, $header, $wsUdara, (array) $data_parsing
+					'mikrobiologi', $request, $order_detail, $header, $wsUdara
 				);
 
 				// Commit transaksi jika semua berhasil

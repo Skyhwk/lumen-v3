@@ -143,7 +143,7 @@ class InputAnalystUdaraWriterTest extends TestCase
         self::assertSame('uji', $row->note);
         self::assertSame(1, $row->legacy_ws_value_udara_id);
         self::assertSame(1, $row->legacy_ws_value_lingkungan_id);
-        self::assertSame(30, $row->input_analis['inputan_analis']['selisih_hari']);
+        self::assertSame(['bk1' => 1, 'bk2' => 1, 'bki1' => 2, 'bki2' => 2, 'vl' => 1], $row->input_analis);
         self::assertFalse($row->is_approved);
         self::assertSame(0, $this->db->transactionLevel());
     }
@@ -210,7 +210,10 @@ class InputAnalystUdaraWriterTest extends TestCase
             'data_shift' => '[{"sample":"0.0000","blanko":"0.0120"}]',
         ]);
         $ws = (new WsValueUdara())->forceFill($values + ['id' => 18, 'flow' => 5]);
-        $request = new Request(['ks' => [0, 1], 'jenis_pengujian' => 'sample', 'token' => 'omit']);
+        $request = new Request([
+            'ks' => [0, 1], 'is_follow' => '0', 'jenis_pengujian' => 'sample', 'token' => 'omit',
+            'flow' => 3, 'data_shift' => [], 'Ta' => 306.1, 'tekanan_udara' => '755.4',
+        ]);
         $this->db->transaction(function () use ($request, $header, $ws, $method) {
             $this->writer->copy($method, $request, $this->order, $header, $ws);
         });
@@ -222,9 +225,8 @@ class InputAnalystUdaraWriterTest extends TestCase
         self::assertSame($personal, $row->is_personal);
         self::assertSame('sample', $row->jenis_pengujian);
         self::assertTrue($row->is_approved);
-        self::assertSame('0.0000', $row->input_analis['data_shift'][0]['sample']);
-        self::assertSame(['ks' => [0, 1]], $row->input_analis['input_form']);
-        self::assertSame(5, $row->input_analis['flow']);
+        $expected = in_array($method, ['spektro_uv_vis', 'icp'], true) ? ['ks' => [0, 1]] : [];
+        self::assertSame($expected + ['is_follow' => '0'], $row->input_analis);
     }
 
     public static function methods(): array
@@ -265,7 +267,7 @@ class InputAnalystUdaraWriterTest extends TestCase
         self::assertNull($micro->legacy_ws_value_lingkungan_id);
     }
 
-    public function testDebuPersonalMatchesBothUnitsAndKeepsFieldReadings(): void
+    public function testDebuPersonalMatchesBothUnitsAndStoresOnlyAnalystWeights(): void
     {
         $this->dual('debu_personal');
         $this->db->unprepared("
@@ -294,8 +296,7 @@ class InputAnalystUdaraWriterTest extends TestCase
         $response = $controller->HelperDebuPersonal($request, $stp, $this->order);
         self::assertSame(200, $response->status, $response->message);
         $row = HasilAnalisaUdara::sole();
-        self::assertSame([2, 4], $row->input_analis['flow_array']);
-        self::assertSame([10, 20], $row->input_analis['durasi_array']);
+        self::assertSame(['w1' => 2, 'w2' => 2.1, 'b1' => 1, 'b2' => 1], $row->input_analis);
         self::assertSame('mg/m3', $row->hasil_analisa['satuan']);
         self::assertSame(WsValueLingkungan::sole()->C15, $row->hasil_analisa['hasil16']);
         self::assertSame(WsValueLingkungan::sole()->C16, $row->hasil_analisa['hasil17']);
@@ -332,10 +333,10 @@ class InputAnalystUdaraWriterTest extends TestCase
         );
         self::assertSame(200, $response->status, $response->message);
         $row = HasilAnalisaUdara::sole();
-        self::assertSame([12, 9], $row->input_analis['data_shift']);
-        self::assertSame([1, 2], $row->input_analis['volume_shift']);
+        self::assertSame([
+            'jumlah_coloni' => [12, 9], 'cfu' => 21, 'debit' => 100, 'waktu' => 30,
+        ], $row->input_analis);
         self::assertEquals(WsValueUdara::sole()->hasil9, $row->hasil_analisa['hasil9']);
-        self::assertSame(21, $row->input_analis['input_form']['cfu']);
     }
 
     public function testSpektroUsesTheSameWsOutputInLegacyAndDual(): void
@@ -372,12 +373,13 @@ class InputAnalystUdaraWriterTest extends TestCase
             $this->db->table('order_detail')->insert([
                 'no_sampel' => $sample, 'is_active' => 1, 'tanggal_terima' => '2026-01-01',
             ]);
-            $this->db->table('detail_lingkungan_hidup')->insert([
+            $this->db->table('detail_lingkungan_hidup')->insert(array_fill(0, 4, [
                 'no_sampel' => $sample, 'parameter' => 'H2S', 'suhu' => 25, 'tekanan_udara' => 760,
                 'pengukuran' => json_encode(['Flow' => 2, 'Durasi' => '10 menit']),
-            ]);
-            $request = new Request([
-                'no_sample' => $sample, 'parameter' => 'H2S', 'id_stp' => 13, 'ks' => [1.5], 'kb' => [0.3],
+            ]));
+            $input = ['ks' => ['1','1','1','1'], 'kb' => ['1','1','1','1'], 'is_follow' => '0'];
+            $request = new Request($input + [
+                'no_sample' => $sample, 'parameter' => 'H2S', 'id_stp' => 13,
             ]);
             $response = (new InputParameterController($request))->HelperLingkungan($request, $stp, true, null, null);
             self::assertSame(200, $response->status, $response->message);
@@ -387,10 +389,13 @@ class InputAnalystUdaraWriterTest extends TestCase
         self::assertSame('A2', $row->no_sampel);
         self::assertSame('SPEKTRO UV-VIS', $row->jenis_analisa);
         self::assertFalse($row->is_approved);
-        self::assertSame('1.5000', $row->input_analis['data_shift'][0]['sample']);
+        self::assertSame($input, $row->input_analis);
+        $results = $row->hasil_analisa;
+        self::assertSame(['Shift 1' => 0, 'Shift 2' => 0, 'Shift 3' => 0, 'Shift 4' => 0], $results['data_pershift']);
+        unset($results['data_pershift']);
         $legacy = WsValueUdara::where('no_sampel', 'A1')->sole();
         $dual = WsValueUdara::where('no_sampel', 'A2')->sole();
-        foreach ($row->hasil_analisa as $key => $value) {
+        foreach ($results as $key => $value) {
             self::assertEquals($legacy->$key, $dual->$key);
             self::assertEquals($legacy->$key, $value);
         }
@@ -415,6 +420,7 @@ class InputAnalystUdaraWriterTest extends TestCase
         });
         $row = HasilAnalisaUdara::sole();
         self::assertSame([], $row->hasil_analisa);
+        self::assertSame(['hp' => '0.00'], $row->input_analis);
         self::assertSame(['f_koreksi_1' => '0.00'], $row->hasil_analisa_koreksi);
         self::assertTrue($row->is_approved);
         self::assertSame('QA', $row->approved_atasan_by);
