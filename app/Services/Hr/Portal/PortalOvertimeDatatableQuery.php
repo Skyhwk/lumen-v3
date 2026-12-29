@@ -4,6 +4,7 @@ namespace App\Services\Hr\Portal;
 
 use App\Models\Hr\HrRequest;
 use App\Services\Hr\WorkflowStatus;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -11,17 +12,33 @@ class PortalOvertimeDatatableQuery
 {
     public function hrdUnprocessed(int $periode): Collection
     {
-        return $this->fetchGrouped($periode, function ($q) {
-            $q->where('overtime_requests.status', WorkflowStatus::APPROVED_ATASAN)
-                ->whereRaw(PortalHrApprovalStepSql::noPendingAtasanSteps('overtime_requests'));
-        });
+        return $this->fetchGrouped($periode, [$this, 'pendingHrd']);
     }
 
     public function hrdProcessed(int $periode): Collection
     {
-        return $this->fetchGrouped($periode, function ($q) {
-            $q->where('overtime_requests.status', WorkflowStatus::APPROVED_HRD);
-        });
+        return $this->fetchGrouped($periode, [$this, 'processedHrd']);
+    }
+
+    public function hrdTabCounts(int $periode): array
+    {
+        $base = $this->baseQuery($periode);
+
+        return [
+            'on_progress' => $this->pendingHrd(clone $base)->distinct()->count('overtime_requests.id'),
+            'processed' => $this->processedHrd($base)->distinct()->count('overtime_requests.id'),
+        ];
+    }
+
+    private function pendingHrd(Builder $query): Builder
+    {
+        return $query->where('overtime_requests.status', WorkflowStatus::APPROVED_ATASAN)
+            ->whereRaw(PortalHrApprovalStepSql::noPendingAtasanSteps('overtime_requests'));
+    }
+
+    private function processedHrd(Builder $query): Builder
+    {
+        return $query->whereIn('overtime_requests.status', WorkflowStatus::formsStatApprovedOvertimeStatuses());
     }
 
     public function financeUnprocessed(int $periode): Collection
@@ -66,12 +83,20 @@ class PortalOvertimeDatatableQuery
         });
     }
 
+    private function baseQuery(int $periode): Builder
+    {
+        return DB::table('hr_request as overtime_requests')
+            ->join('hr_overtime_detail as od', 'od.request_id', '=', 'overtime_requests.id')
+            ->where('overtime_requests.request_type', HrRequest::TYPE_OVERTIME)
+            ->where('overtime_requests.is_active', true)
+            ->whereYear('od.start_date', $periode ?: date('Y'));
+    }
+
     private function fetchGrouped(int $periode, callable $scope): Collection
     {
         DB::statement('SET SESSION group_concat_max_len = 65535');
 
-        $query = DB::table('hr_request as overtime_requests')
-            ->join('hr_overtime_detail as od', 'od.request_id', '=', 'overtime_requests.id')
+        $query = $this->baseQuery($periode)
             ->leftJoin('hr_migration_map as legacy_map', function ($join) {
                 $join->on('legacy_map.new_id', '=', 'overtime_requests.id')
                     ->where('legacy_map.old_table', '=', 'overtime_requests')
@@ -83,10 +108,7 @@ class PortalOvertimeDatatableQuery
                 $join->on('fd.request_id', '=', 'overtime_requests.id')
                     ->where('fd.is_active', true);
             })
-            ->leftJoin('master_karyawan as u', 'fd.karyawan_id', '=', 'u.id')
-            ->where('overtime_requests.request_type', HrRequest::TYPE_OVERTIME)
-            ->where('overtime_requests.is_active', true)
-            ->whereYear('od.start_date', $periode ?: date('Y'));
+            ->leftJoin('master_karyawan as u', 'fd.karyawan_id', '=', 'u.id');
 
         $scope($query);
 
