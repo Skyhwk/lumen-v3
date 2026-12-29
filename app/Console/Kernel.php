@@ -2,6 +2,7 @@
 
 namespace App\Console;
 
+use App\Services\Hr\AbsensiPeriodeService;
 use Illuminate\Console\Scheduling\Schedule;
 use Laravel\Lumen\Console\Kernel as ConsoleKernel;
 
@@ -131,13 +132,6 @@ class Kernel extends ConsoleKernel
 
     protected function schedule(Schedule $schedule)
     {
-        // if (env('PAYROLL_HEADER_AUTO_GENERATE', false)) {
-        //     $schedule->command('payroll:generate-headers')
-        //         ->monthlyOn(1, '00:05')
-        //         ->timezone('Asia/Jakarta')
-        //         ->withoutOverlapping(60);
-        // }
-
         // $schedule->command('sampler-tracking:collect-troubles --sync-today')
         //     ->dailyAt('00:00')->timezone('Asia/Jakarta')->withoutOverlapping(60);
         // $schedule->command('recruitment:send-pending-assessment-invitations')
@@ -180,14 +174,23 @@ class Kernel extends ConsoleKernel
         //     ->everyFiveMinutes()
         //     ->timezone('Asia/Jakarta')
         //     ->withoutOverlapping(10);
-        // $schedule->command('absensi:generate-monthly --grade=STAFF')
-        //     ->monthlyOn(1, '10:00')
-        //     ->timezone('Asia/Jakarta')
-        //     ->withoutOverlapping(180);
-        // $schedule->command('absensi:generate-monthly --grade=SUPERVISOR')
-        //     ->monthlyOn(16, '10:00')
-        //     ->timezone('Asia/Jakarta')
-        //     ->withoutOverlapping(180);
+        // Tanggal 15 periode SPV masih dianggap berjalan oleh resolver manual.
+        // Kedua jadwal memakai kunci bulan sebelumnya, termasuk saat pergantian tahun.
+        $period = AbsensiPeriodeService::resolveTargetBulanYmStaff();
+        foreach (['STAFF' => [1, '10:00'], 'SUPERVISOR' => [15, '23:59']] as $grade => [$day, $time]) {
+            $attendance = $schedule->command("absensi:generate-monthly --grade=$grade --bulan=$period")
+                ->monthlyOn($day, $time)
+                ->timezone('Asia/Jakarta')
+                ->withoutOverlapping(180);
+
+            if (env('PAYROLL_HEADER_AUTO_GENERATE', false)) {
+                $attendance->onSuccess(function () use ($period, $grade) {
+                    if ($this->call('payroll:generate-headers', ['--period' => $period, '--grade' => $grade]) !== 0) {
+                        throw new \RuntimeException("Generate payroll header $grade periode $period gagal.");
+                    }
+                });
+            }
+        }
 
         // Reminder absensi Greatday — aktifkan setelah ops tim infra (bukan bagian dev feature).
         // $schedule->command('greatday:attendance-reminder-send')
