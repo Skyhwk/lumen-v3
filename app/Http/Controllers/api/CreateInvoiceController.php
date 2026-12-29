@@ -13,6 +13,7 @@ use App\Http\Controllers\Controller;
 use App\Services\DateColumnFilterService;
 use App\Services\InvoiceMetaHistoryService;
 use App\Services\InvoiceNumber;
+use App\Services\InvoiceSettlementService;
 use App\Services\RenderInvoice;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -151,7 +152,8 @@ class CreateInvoiceController extends Controller
     }
 
     /**
-     * Switch Invoice final → Proforma (one-way).
+     * Switch Invoice final → Proforma. Hanya selama belum lunas.
+     * Arah sebaliknya: switchInvoice().
      * Urutan: validasi → siapkan QR/PDF proforma → baru set flag=1.
      * Gagal di tengah: flag tetap 0 agar bisa diulang.
      */
@@ -184,6 +186,12 @@ class CreateInvoiceController extends Controller
             if ($noProforma === '') {
                 return response()->json([
                     'message' => 'Nomor Proforma kosong. Mode tetap Invoice final.',
+                ], 422);
+            }
+
+            if (InvoiceSettlementService::isSettled($noInvoice)) {
+                return response()->json([
+                    'message' => 'Invoice sudah lunas, tidak bisa di-switch ke Proforma.',
                 ], 422);
             }
 
@@ -236,11 +244,26 @@ class CreateInvoiceController extends Controller
                 ], 500);
             }
 
-            Invoice::where('no_invoice', $noInvoice)
-                ->where('is_active', true)
-                ->update(['is_proforma_invoice' => 1]);
+            // Cek ulang di dalam lock: pelunasan bisa masuk selama PDF dirender.
+            $switched = DB::transaction(function () use ($noInvoice) {
+                if (InvoiceSettlementService::isSettled($noInvoice, true)) {
+                    return false;
+                }
 
-            InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_SWITCH_PROFORMA, $this->karyawan);
+                Invoice::where('no_invoice', $noInvoice)
+                    ->where('is_active', true)
+                    ->update(['is_proforma_invoice' => 1]);
+
+                InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_SWITCH_PROFORMA, $this->karyawan);
+
+                return true;
+            });
+
+            if (!$switched) {
+                return response()->json([
+                    'message' => 'Invoice sudah lunas, tidak bisa di-switch ke Proforma.',
+                ], 422);
+            }
 
             $invoice->refresh();
 
@@ -271,6 +294,97 @@ class CreateInvoiceController extends Controller
                 'message' => $th->getMessage() ?: 'Gagal switch mode proforma',
             ], 500);
         }
+    }
+
+    /**
+     * Switch Proforma → Invoice final. Boleh kapan saja, termasuk setelah lunas.
+     * PDF final disiapkan dulu; gagal di tengah: flag tetap 1 agar bisa diulang.
+     */
+    public function switchInvoice(Request $request)
+    {
+        try {
+            $noInvoice = trim((string) $request->input('no_invoice', ''));
+            if ($noInvoice === '') {
+                return response()->json(['message' => 'No. Invoice wajib diisi'], 422);
+            }
+
+            $invoice = Invoice::where('no_invoice', $noInvoice)
+                ->where('is_active', true)
+                ->first();
+            if (!$invoice) {
+                return response()->json(['message' => 'Invoice tidak ditemukan'], 404);
+            }
+
+            if ((int) ($invoice->is_proforma_invoice ?? 0) !== 1) {
+                return response()->json([
+                    'message' => 'Invoice sudah dalam mode Invoice',
+                    'no_invoice' => $invoice->no_invoice,
+                    'no_proforma_invoice' => $invoice->no_proforma_invoice,
+                    'is_proforma_invoice' => 0,
+                    'filename' => $invoice->filename,
+                ], 200);
+            }
+
+            $pdfExisted = $this->finalPdfReady($invoice);
+            if (!$pdfExisted) {
+                try {
+                    (new RenderInvoice())->renderInvoice($noInvoice, false, false, false);
+                } catch (\Throwable $th) {
+                    return response()->json([
+                        'message' => 'Gagal membuat PDF Invoice: ' . ($th->getMessage() ?: 'unknown error'),
+                    ], 500);
+                }
+
+                $invoice->refresh();
+                if (!$this->finalPdfReady($invoice)) {
+                    return response()->json([
+                        'message' => 'Gagal membuat PDF Invoice. Mode tetap Proforma.',
+                    ], 500);
+                }
+            }
+
+            DB::transaction(function () use ($noInvoice) {
+                Invoice::where('no_invoice', $noInvoice)
+                    ->where('is_active', true)
+                    ->update(['is_proforma_invoice' => 0]);
+
+                InvoiceMetaHistoryService::append($noInvoice, InvoiceMetaHistoryService::ACTION_SWITCH_INVOICE, $this->karyawan);
+            });
+
+            $invoice->refresh();
+
+            // Link portal yang sudah ada kembali mengarah ke Invoice final.
+            InvoiceSettlementService::syncPortalPdf($noInvoice);
+
+            \App\Services\SummaryInvoiceSync::upsertByNoInvoice($noInvoice);
+
+            return response()->json([
+                'message' => 'Switch ke Invoice berhasil',
+                'no_invoice' => $invoice->no_invoice,
+                'no_proforma_invoice' => $invoice->no_proforma_invoice,
+                'is_proforma_invoice' => 0,
+                'filename' => $invoice->filename,
+                'filename_proforma' => $invoice->filename_proforma,
+                'view_filename' => $invoice->upload_file ?: $invoice->filename,
+                'view_folder' => 'invoice',
+                'pdf_created' => !$pdfExisted,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'message' => $th->getMessage() ?: 'Gagal switch mode invoice',
+            ], 500);
+        }
+    }
+
+    private function finalPdfReady(?Invoice $invoice): bool
+    {
+        if (!$invoice) {
+            return false;
+        }
+
+        $filename = trim((string) ($invoice->upload_file ?: $invoice->filename ?: ''));
+
+        return $filename !== '' && is_file(public_path('invoice/' . $filename));
     }
 
     private function proformaQrDocumentsReady(string $noProforma): bool

@@ -898,6 +898,10 @@ class TicketTechnicalControlController extends Controller
                 $data->dokumentasi = $dokumentasi;
             } else {
                 // Minta Regulasi (yang sudah berjalan)
+                if (trim((string) $request->regulasi) === '') {
+                    throw new \DomainException('Regulasi wajib diisi', 422);
+                }
+
                 $dokumentasi = [
                     'regulasi'          => $request->regulasi,
                     'kategori_regulasi' => $request->kategori_regulasi,
@@ -1116,9 +1120,14 @@ class TicketTechnicalControlController extends Controller
                     $kategoriRegulasi = $ticketDetails['kategori_regulasi'] ?? null;
                     $deskripsiRegulasi = $ticketDetails['deskripsi'] ?? null;
     
-                    // Pastikan inputRegulasi tidak null atau kosong
-                    if (empty($inputRegulasi)) {
-                        throw new \Exception('Data Regulasi (ID atau Nama) tidak ditemukan di ticket');
+                    // Isian Regulasi di form Forward diutamakan, data ticket dipakai bila form kosong
+                    $formRegulasi = trim((string) $request->regulasi);
+                    if ($formRegulasi !== '' && $formRegulasi !== trim((string) $inputRegulasi)) {
+                        $inputRegulasi = $formRegulasi;
+                    }
+
+                    if (trim((string) $inputRegulasi) === '') {
+                        throw new \DomainException('Regulasi wajib diisi', 422);
                     }
     
                     $finalIdRegulasi = null;
@@ -1196,6 +1205,7 @@ class TicketTechnicalControlController extends Controller
                         }
     
                     // Update status ticket menjadi PROCESS/DONE setelah forward berhasil
+                    $ticketDetails['regulasi'] = $inputRegulasi;
                     $ticketDetails['id_regulasi'] = $finalIdRegulasi;
                     $ticket->dokumentasi = $ticketDetails;
                     $ticket->status     = 'SOLVE';

@@ -52,9 +52,11 @@ use App\Models\DataLapanganAir;
 
 // SERVICES
 use App\Services\FunctionValue;
+use App\Services\InputAnalystUdaraWriter;
 use App\Services\AnalystRender;
 use App\Services\AnalystFormula;
 use App\Services\AutomatedFormula;
+use App\Services\HasilAnalisaAirService;
 
 // UTILS
 use Illuminate\Http\Request;
@@ -877,7 +879,7 @@ class InputParameterController extends Controller
 		// $analyst = TemplateAnalyst::where('unique_id', $request->unique_id)->first();
 		if($stp->name == 'TITRIMETRI' && ($stp->sample->nama_kategori == 'Air' || $stp->sample->nama_kategori == 'Padatan')) {
 			// dd('masuk titri');
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				$result = self::HelperTitrimetri($request, $stp, $repo_quota);
 				if($result->status == 200){
 					return response()->json([
@@ -898,7 +900,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 401);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				$vts = $request->vts;
 				$vtb = $request->vtb;
 				$kt = $request->kt;
@@ -980,7 +983,7 @@ class InputParameterController extends Controller
 		}else if($stp->name == 'GRAVIMETRI' && ($stp->sample->nama_kategori == 'Air' || $stp->sample->nama_kategori == 'Padatan')) {
 		// }else if(($analyst->nama == 'GRAVIMETRI A' || $analyst->nama == 'GRAVIMETRI B' || $analyst->nama == 'GRAVIMETRI') && ($stp->sample->nama_kategori == 'Air' || $stp->sample->nama_kategori == 'Padatan')) {
 			// dd('masuk');
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				$result = self::HelperGravimetri($request, $stp, $repo_quota);
 				if($result->status == 200){
 					return response()->json([
@@ -999,7 +1002,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 401);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				$parame = $request->parameter;
 				$par = Parameter::where('nama_lab', $parame)->where('id_kategori',$stp->category_id)->where('is_active',true)->first();
 
@@ -1087,7 +1091,7 @@ class InputParameterController extends Controller
 			$stp->sample->nama_kategori == 'Air'
 		) {
 
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$result = self::HelperColorimetri($request, $stp, $repo_quota);
 
@@ -1115,7 +1119,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 403);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$hp = $request->hp;
 					$fp = $request->fp;
@@ -1207,7 +1212,7 @@ class InputParameterController extends Controller
 				], 403);
 			}
 		}else if($stp->name == 'KIMIA PANGAN A' && $stp->sample->nama_kategori == 'Pangan'){
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$result = self::HelperKimiaPangan($request, $stp);
 				} else {
@@ -1223,7 +1228,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 403);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$hp = $request->hp;
 					$fp = $request->fp;
@@ -1315,7 +1321,7 @@ class InputParameterController extends Controller
 			&&
 			$stp->sample->nama_kategori == 'Padatan'
 		) {
-			if (isset($request->jenis_pengujian) && $request->jenis_pengujian == 'sample') {
+			if (isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)) {
 				if (isset($request->no_sample) && $request->no_sample != null) {
 					$result = self::HelperColorimetriPadatan($request, $stp);
                     return response()->json([
@@ -1335,7 +1341,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 403);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$hp = $request->hp;
 					$fp = $request->fp;
@@ -1533,7 +1540,7 @@ class InputParameterController extends Controller
 					}
 			}
 		}else if($stp->name == 'DIRECT READING' && $stp->sample->nama_kategori == 'Udara'){
-			if(isset($request->jenis_pengujian) && $request->jenis_pengujian=='sample'){
+			if(isset($request->jenis_pengujian) && in_array($request->jenis_pengujian, ['sample', 'retest'], true)){
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$po = OrderDetail::where('no_sampel', $request->no_sample)
 						->where('is_active', true)
@@ -1567,7 +1574,8 @@ class InputParameterController extends Controller
 				return response()->json([
 					'message'=> 'This action not suitable'
 				], 401);
-			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest') {
+			/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+			} else if (isset($request->jenis_pengujian) && $request->jenis_pengujian=='retest' && false) {
 				if(isset($request->no_sample) && $request->no_sample!=null){
 					$po = OrderDetail::where('no_sampel', $request->no_sample)
 						->where('is_active', true)
@@ -1615,7 +1623,8 @@ class InputParameterController extends Controller
 								$rumus = new FunctionValue();
 								$result = $rumus->valDustfall($id_po, $request, $par->id, $po->tanggal_terima, $this->karyawan);
 
-								WsValueLingkungan::create($result);
+								$wsLingkungan = WsValueLingkungan::create($result);
+								app(InputAnalystUdaraWriter::class)->copy('dust_fall', $request, $po, $header, $wsLingkungan);
 
 								DB::commit();
 
@@ -1643,8 +1652,8 @@ class InputParameterController extends Controller
 			}
 		}else if($stp->name == 'MIKROBIOLOGI' && $stp->sample->nama_kategori == 'Udara'){
 			if (isset($request->jenis_pengujian)) {
-				// Jenis Pengujian: sample
-				if ($request->jenis_pengujian == 'sample') {
+				// Jenis Pengujian: sample & retest (retest lewat flow yang sama)
+				if (in_array($request->jenis_pengujian, ['sample', 'retest'], true)) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1667,8 +1676,8 @@ class InputParameterController extends Controller
 					], 401);
 				}
 
-				// Jenis Pengujian: retest
-				elseif ($request->jenis_pengujian == 'retest') {
+				// legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir)
+				elseif ($request->jenis_pengujian == 'retest' && false) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1750,7 +1759,8 @@ class InputParameterController extends Controller
 									);
 
 									// Simpan hasil ke tabel ws_value_microbio
-									WsValueMicrobio::create($result);
+									$wsMicrobio = WsValueMicrobio::create($result);
+									app(InputAnalystUdaraWriter::class)->copy('mikrobiologi', $request, $po, $header, $wsMicrobio);
 
 									// Commit transaksi jika semua berhasil
 									DB::commit();
@@ -1789,8 +1799,8 @@ class InputParameterController extends Controller
 			}
 		}else if($stp->name == 'SWAB TEST' && ($stp->sample->nama_kategori == 'Swab Test')){
 			if (isset($request->jenis_pengujian)) {
-				// Jenis Pengujian: sample
-				if ($request->jenis_pengujian == 'sample') {
+				// Jenis Pengujian: sample & retest (retest lewat flow yang sama)
+				if (in_array($request->jenis_pengujian, ['sample', 'retest'], true)) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1815,8 +1825,8 @@ class InputParameterController extends Controller
 					], 401);
 				}
 
-				// Jenis Pengujian: retest
-				elseif ($request->jenis_pengujian == 'retest') {
+				// legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir)
+				elseif ($request->jenis_pengujian == 'retest' && false) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1918,8 +1928,8 @@ class InputParameterController extends Controller
 			}
 		} else if(in_array($stp->name, ['Other','OTHER']) && in_array($stp->sample->nama_kategori,['Air','Udara','Emisi','Padatan'])){
 			if (isset($request->jenis_pengujian)) {
-				// Jenis Pengujian: sample
-				if ($request->jenis_pengujian == 'sample') {
+				// Jenis Pengujian: sample & retest (retest lewat flow yang sama)
+				if (in_array($request->jenis_pengujian, ['sample', 'retest'], true)) {
 					if (isset($request->no_sample) && $request->no_sample != null) {
 						$po = OrderDetail::where('no_sampel', $request->no_sample)
 							->where('is_active', true)
@@ -1935,7 +1945,8 @@ class InputParameterController extends Controller
 							], $result->status);
 						}
 					}
-				} else if ($request->jenis_pengujian == 'retest') {
+				/* legacy retest — dialihkan ke flow sample di atas (HasilAnalisaAir) */
+				} else if ($request->jenis_pengujian == 'retest' && false) {
 
 				} else {
 					return response()->json([
@@ -2250,7 +2261,8 @@ class InputParameterController extends Controller
 			// Simpan hasil kalkulasi
 			$data_kalkulasi['id_titrimetri'] = $data->id;
 			$data_kalkulasi['no_sampel'] = $request->no_sample;
-			WsValueAir::create($data_kalkulasi);
+			$wsAir = WsValueAir::create($data_kalkulasi);
+			HasilAnalisaAirService::syncFromWsValueAir($wsAir, $request);
 
             $parameterList = json_decode($check->parameter);
             $filteredParameter = array_map(function ($parameter) {
@@ -2396,7 +2408,8 @@ class InputParameterController extends Controller
 
 				$data_kalkulasi['id_gravimetri'] = $data->id;
 				$data_kalkulasi['no_sampel'] = $request->no_sample;
-				WsValueAir::create($data_kalkulasi);
+				$wsAir = WsValueAir::create($data_kalkulasi);
+				HasilAnalisaAirService::syncFromWsValueAir($wsAir, $request);
 				// if($request->parameter == "TDS"){
 				// 	// $data->metode				= "baru";
 				// 	$data->bk_1 				= $request->bk_1_baru;
@@ -2595,7 +2608,8 @@ class InputParameterController extends Controller
 				$data_kalkulasi['id_colorimetri'] = $data->id;
 				$data_kalkulasi['no_sampel'] = $request->no_sample;
 				if(isset($data_kalkulasi['hasil_mpn'])) unset($data_kalkulasi['hasil_mpn']);
-				WsValueAir::create($data_kalkulasi);
+				$wsAir = WsValueAir::create($data_kalkulasi);
+				HasilAnalisaAirService::syncFromWsValueAir($wsAir, $request);
 
 				$parameterList = json_decode($check->parameter);
 				$filteredParameter = array_map(function ($parameter) {
@@ -2864,7 +2878,7 @@ class InputParameterController extends Controller
 					$data_kalkulasi['created_by'] = $this->karyawan;
 					$satuan = $data_kalkulasi['satuan'];
 					unset($data_kalkulasi['satuan']);
-					WsValueLingkungan::create($data_kalkulasi);
+					$wsLingkungan = WsValueLingkungan::create($data_kalkulasi);
 
 					$data_udara = array();
 					$data_udara['id_debu_personal_header'] = $header->id;
@@ -2872,7 +2886,10 @@ class InputParameterController extends Controller
 					$data_udara['hasil16'] = $data_kalkulasi['C15'];
 					$data_udara['hasil17'] = $data_kalkulasi['C16'];
 					$data_udara['satuan'] = $satuan;
-					WsValueUdara::create($data_udara);
+					$wsUdara = WsValueUdara::create($data_udara);
+					app(InputAnalystUdaraWriter::class)->copy(
+						'debu_personal', $request, $order_detail, $header, $wsUdara, $wsLingkungan
+					);
 
 					DB::commit();
 					return (object)[
@@ -3377,7 +3394,9 @@ class InputParameterController extends Controller
 				$data_udara['t']					= isset($data_kalkulasi['t']) ? $data_kalkulasi['t'] : null; // ini khusus duftall
 				$data_udara['a']					= isset($data_kalkulasi['a']) ? $data_kalkulasi['a'] : null; // ini khusus duftall
 				
-				WsValueUdara::create($data_udara);
+				$wsUdara = WsValueUdara::create($data_udara);
+				$method = strtolower(str_replace([' ', '-'], '_', $stp->name));
+				app(InputAnalystUdaraWriter::class)->copy($method, $request, $check, $data, $wsUdara);
 
 				// $data_kalkulasi['lingkungan_header_id'] = $data->id;
 				// $data_kalkulasi['tanggal_terima']       = $tgl_terima;
@@ -3945,14 +3964,17 @@ class InputParameterController extends Controller
 				$data_lingkungan['C5'] = $data_kalkulasi['hasil'];
 				unset($data_lingkungan['satuan']);
 				unset($data_lingkungan['hasil']);
-				WsValueLingkungan::create($data_lingkungan);
+				$wsLingkungan = WsValueLingkungan::create($data_lingkungan);
 
 				$data_udara = array();
 				$data_udara['id_dustfall_header']   = $header->id;
 				$data_udara['no_sampel']            = $request->no_sample;
 				$data_udara['hasil6']               = $data_kalkulasi['hasil'];
 				$data_udara['satuan']               = $data_kalkulasi['satuan'];
-				WsValueUdara::create($data_udara);
+				$wsUdara = WsValueUdara::create($data_udara);
+				app(InputAnalystUdaraWriter::class)->copy(
+					'dust_fall', $request, $order_detail, $header, $wsUdara, $wsLingkungan
+				);
 
 				DB::commit();
 				return (object)[
@@ -4145,7 +4167,10 @@ class InputParameterController extends Controller
 					$data_udara['hasil14'] = isset($data_kalkulasi['hasil4']) ? $data_kalkulasi['hasil4'] : null;
 					$data_udara['hasil19'] = isset($data_kalkulasi['hasil5']) ? $data_kalkulasi['hasil5'] : null;
 				}
-				WsValueUdara::create($data_udara);
+				$wsUdara = WsValueUdara::create($data_udara);
+				app(InputAnalystUdaraWriter::class)->copy(
+					'mikrobiologi', $request, $order_detail, $header, $wsUdara
+				);
 
 				// Commit transaksi jika semua berhasil
 				DB::commit();
@@ -4567,6 +4592,7 @@ class InputParameterController extends Controller
 						}
 					}
 					$data_udara->save();
+					app(InputAnalystUdaraWriter::class)->copyOther($request, $check, $data, $data_udara, $data_parameter->id);
 				}else{
 					$data_udara = [];
 					$data_udara['id_subkontrak'] = $data->id;
@@ -4576,6 +4602,7 @@ class InputParameterController extends Controller
 						$data_udara[$key] = $data_kalkulasi['hasil'];
 					}
 					$kalkulasi1 = WsValueUdara::create($data_udara);
+					app(InputAnalystUdaraWriter::class)->copyOther($request, $check, $data, $kalkulasi1, $data_parameter->id);
 				}
 			}else if($stp->sample->nama_kategori == 'Emisi'){
 				$existEmisiCerobong = EmisiCerobongHeader::where('no_sampel', trim($request->no_sample))

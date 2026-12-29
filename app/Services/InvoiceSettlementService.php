@@ -43,36 +43,14 @@ class InvoiceSettlementService
             return $empty;
         }
 
-        $tagihan = (float) $rows->sum(function ($row) {
-            return (float) ($row->nilai_tagihan ?? $row->total_tagihan ?? 0);
-        });
-
-        $recordCount = RecordPembayaranInvoice::where('no_invoice', $noInvoice)->count();
-        $records = RecordPembayaranInvoice::where('no_invoice', $noInvoice)
-            ->where('is_active', true)
-            ->orderBy('id')
-            ->get(['id', 'tgl_pembayaran', 'nilai_pembayaran', 'nilai_pengurangan', 'lebih_bayar']);
-
-        $cashPaid = (float) $records->sum(function ($row) {
-            return (float) ($row->nilai_pembayaran ?? 0);
-        });
-        $recordPengurangan = (float) $records->sum(function ($row) {
-            return (float) ($row->nilai_pengurangan ?? 0);
-        });
-
-        // Data lama bisa punya nilai_pelunasan tanpa record. Jangan dihapus saat sync withdraw.
-        if ($recordCount === 0) {
-            $cashPaid = (float) $rows->max(function ($row) {
-                return (float) ($row->nilai_pelunasan ?? 0);
-            });
-        }
-
-        $withdrawPaid = (float) Withdraw::where('no_invoice', $noInvoice)->sum('nilai_pembayaran');
-        // Sales-in: pengurangan sudah masuk withdraw. Pelunasan manual: pengurangan nempel di record.
-        $adjustPaid = $withdrawPaid > 0 ? $withdrawPaid : $recordPengurangan;
-        $allocatePaid = $cashPaid + ($withdrawPaid > 0 ? 0 : $recordPengurangan);
-        $totalPaid = $cashPaid + $adjustPaid;
-        $settled = $totalPaid > 0 && ($totalPaid + self::LUNAS_TOLERANCE) >= $tagihan && $tagihan > 0;
+        $payment = self::paymentTotals($noInvoice, $rows);
+        $tagihan = $payment['tagihan'];
+        $recordCount = $payment['record_count'];
+        $records = $payment['records'];
+        $cashPaid = $payment['cash_paid'];
+        $withdrawPaid = $payment['withdraw_paid'];
+        $allocatePaid = $payment['allocate_paid'];
+        $settled = $payment['settled'];
 
         $firstCashDate = null;
         if ($recordCount === 0) {
@@ -128,9 +106,10 @@ class InvoiceSettlementService
             $becameFinal = true;
         }
 
-        // Tanggal invoice hanya di-update saat lunas, pakai pembayaran aktif paling awal.
+        // Tanggal invoice hanya di-update saat proforma menjadi lunas, pakai pembayaran aktif paling awal.
+        // Pakai $wasProforma (status sebelum pelunasan) karena flag di atas sudah diubah ke 0.
         $tglInvoiceLama = null;
-        if ($settled) {
+        if ($settled && $wasProforma) {
             $dateTarget = $settlementDate ?: $firstCashDate;
             $tglInvoiceLama = InvoiceMetaHistoryService::syncInvoiceDate($noInvoice, $dateTarget);
         }
@@ -158,6 +137,117 @@ class InvoiceSettlementService
             'withdraw_paid' => $withdrawPaid,
             'tagihan' => $tagihan,
             'by' => $by,
+        ];
+    }
+
+    /**
+     * Status lunas terkini: kas + withdraw/pengurangan, toleransi LUNAS_TOLERANCE.
+     * $lock = true dipakai di dalam transaksi agar tidak balapan dengan pelunasan.
+     */
+    public static function isSettled(string $noInvoice, bool $lock = false): bool
+    {
+        $noInvoice = trim($noInvoice);
+        if ($noInvoice === '') {
+            return false;
+        }
+
+        $query = Invoice::where('no_invoice', $noInvoice)
+            ->where('is_active', true)
+            ->orderBy('id');
+        if ($lock) {
+            $query->lockForUpdate();
+        }
+
+        $rows = $query->get();
+
+        return $rows->isNotEmpty() && self::paymentTotals($noInvoice, $rows)['settled'];
+    }
+
+    /**
+     * isSettled() untuk banyak invoice sekaligus (tabel), tanpa query per baris.
+     *
+     * @return array<string,bool> no_invoice => lunas
+     */
+    public static function settledMap(array $noInvoices): array
+    {
+        $noInvoices = array_values(array_unique(array_filter($noInvoices)));
+        if (empty($noInvoices)) {
+            return [];
+        }
+
+        $invoices = Invoice::whereIn('no_invoice', $noInvoices)
+            ->where('is_active', true)
+            ->get(['no_invoice', 'nilai_tagihan', 'total_tagihan', 'nilai_pelunasan'])
+            ->groupBy('no_invoice');
+        $records = RecordPembayaranInvoice::whereIn('no_invoice', $noInvoices)
+            ->get(['no_invoice', 'is_active', 'nilai_pembayaran', 'nilai_pengurangan'])
+            ->groupBy('no_invoice');
+        $withdraws = Withdraw::whereIn('no_invoice', $noInvoices)
+            ->groupBy('no_invoice')
+            ->selectRaw('no_invoice, SUM(nilai_pembayaran) AS total')
+            ->pluck('total', 'no_invoice');
+
+        $result = [];
+        foreach ($invoices as $noInvoice => $rows) {
+            $all = $records->get($noInvoice, collect());
+            $active = $all->filter(function ($row) {
+                return (int) $row->is_active === 1;
+            });
+            $result[$noInvoice] = self::computeTotals(
+                $rows,
+                $all->count(),
+                $active,
+                (float) ($withdraws[$noInvoice] ?? 0)
+            )['settled'];
+        }
+
+        return $result;
+    }
+
+    private static function paymentTotals(string $noInvoice, $rows): array
+    {
+        $recordCount = RecordPembayaranInvoice::where('no_invoice', $noInvoice)->count();
+        $records = RecordPembayaranInvoice::where('no_invoice', $noInvoice)
+            ->where('is_active', true)
+            ->orderBy('id')
+            ->get(['id', 'tgl_pembayaran', 'nilai_pembayaran', 'nilai_pengurangan', 'lebih_bayar']);
+        $withdrawPaid = (float) Withdraw::where('no_invoice', $noInvoice)->sum('nilai_pembayaran');
+
+        return self::computeTotals($rows, $recordCount, $records, $withdrawPaid);
+    }
+
+    private static function computeTotals($rows, int $recordCount, $records, float $withdrawPaid): array
+    {
+        $tagihan = (float) $rows->sum(function ($row) {
+            return (float) ($row->nilai_tagihan ?? $row->total_tagihan ?? 0);
+        });
+
+        $cashPaid = (float) $records->sum(function ($row) {
+            return (float) ($row->nilai_pembayaran ?? 0);
+        });
+        $recordPengurangan = (float) $records->sum(function ($row) {
+            return (float) ($row->nilai_pengurangan ?? 0);
+        });
+
+        // Data lama bisa punya nilai_pelunasan tanpa record. Jangan dihapus saat sync withdraw.
+        if ($recordCount === 0) {
+            $cashPaid = (float) $rows->max(function ($row) {
+                return (float) ($row->nilai_pelunasan ?? 0);
+            });
+        }
+
+        // Sales-in: pengurangan sudah masuk withdraw. Pelunasan manual: pengurangan nempel di record.
+        $adjustPaid = $withdrawPaid > 0 ? $withdrawPaid : $recordPengurangan;
+        $totalPaid = $cashPaid + $adjustPaid;
+
+        return [
+            'tagihan' => $tagihan,
+            'record_count' => $recordCount,
+            'records' => $records,
+            'cash_paid' => $cashPaid,
+            'withdraw_paid' => $withdrawPaid,
+            'allocate_paid' => $cashPaid + ($withdrawPaid > 0 ? 0 : $recordPengurangan),
+            'settled' => $totalPaid > 0 && ($totalPaid + self::LUNAS_TOLERANCE) >= $tagihan && $tagihan > 0,
         ];
     }
 
@@ -281,7 +371,7 @@ class InvoiceSettlementService
         Invoice::where('id', $row->id)->update($update);
     }
 
-    private static function syncPortalPdf(string $noInvoice): void
+    public static function syncPortalPdf(string $noInvoice): void
     {
         $finalRow = Invoice::where('no_invoice', $noInvoice)
             ->where('is_active', true)
