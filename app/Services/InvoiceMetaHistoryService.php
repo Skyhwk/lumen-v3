@@ -31,9 +31,6 @@ class InvoiceMetaHistoryService
     public const ACTION_WHITELIST = 'Whitelist';
     public const ACTION_WITHDRAW = 'Withdraw';
 
-    /** tgl_invoice hanya boleh berubah saat pelunasan jika lebih besar dari tanggal ini. */
-    public const TGL_INVOICE_LOCKED_UNTIL = '2026-12-10';
-
     public static function parse($raw): array
     {
         if (is_array($raw)) {
@@ -135,7 +132,6 @@ class InvoiceMetaHistoryService
 
     /**
      * Samakan tgl_invoice ke tanggal settlement.
-     * Hanya untuk invoice bertanggal setelah TGL_INVOICE_LOCKED_UNTIL.
      * $tglTarget kosong = restore tanggal asli jika tersimpan di meta.
      * Mengembalikan tanggal sebelumnya (Y-m-d) jika berubah.
      */
@@ -166,11 +162,6 @@ class InvoiceMetaHistoryService
         $oldRaw = (string) $row->tgl_invoice;
         $oldDate = Carbon::parse($oldRaw)->toDateString();
         $newDate = Carbon::parse($tglTarget)->toDateString();
-
-        // Invoice sampai dengan batas ini tanggalnya dikunci, tidak ikut tanggal pelunasan.
-        if ($oldDate <= self::TGL_INVOICE_LOCKED_UNTIL) {
-            return null;
-        }
 
         if ($oldDate === $newDate) {
             return null;
