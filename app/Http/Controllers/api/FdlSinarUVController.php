@@ -254,7 +254,7 @@ class FdlSinarUVController extends Controller
                     'jenis_pengujian' => 'Sinar UV',
                     'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
                     'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_sinaruv', $data->id),
-                    'percobaan_ke' => 1,
+                    // 'percobaan_ke' => 1,
                     'no_sampel_lama' => $data->no_sampel_lama ?? null,
                     'input_analis' => [
                         'mata' => json_decode($data->mata, true),

@@ -275,7 +275,7 @@ class FdlMedanLMController extends Controller
                     'jenis_pengujian' => 'Medan Listrik & Magnet',
                     'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
                     'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_medan_lm', $data->id),
-                    'percobaan_ke' => 1,
+                    // 'percobaan_ke' => 1,
                     'no_sampel_lama' => $data->no_sampel_lama ?? null,
                     'input_analis' => [
                         'magnet_3' => json_decode($data->magnet_3, true),
@@ -296,7 +296,7 @@ class FdlMedanLMController extends Controller
                     'created_by' => $this->karyawan,
                 ]);
 
-                // app(NotificationFdlService::class)->sendApproveNotification('Medan Listrik & Magnet', $dataL->no_sampel, $this->karyawan, $data->created_by);
+                app(NotificationFdlService::class)->sendApproveNotification('Medan Listrik & Magnet', $dataL->no_sampel, $this->karyawan, $data->created_by);
 
                 DB::commit();
                 return response()->json([
