@@ -195,7 +195,6 @@ class FdlCahayaController extends Controller
                     ->where('id_parameter', $parameter->id)
                     ->process();
 
-
                 if (!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
                     DB::rollBack();
                     return response()->json([

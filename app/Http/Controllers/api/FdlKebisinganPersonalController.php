@@ -27,7 +27,8 @@ use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 
 use Exception;
-use App\Services\HasilAnalisaUdaraService;
+// use App\Services\HasilAnalisaUdaraService;
+use App\Services\HasilDirectUdaraWriter;
 
 class FdlKebisinganPersonalController extends Controller
 {
@@ -189,12 +190,16 @@ class FdlKebisinganPersonalController extends Controller
 
     public function approve(Request $request)
     {
-        $hasilService = app(HasilAnalisaUdaraService::class);
+        // $hasilService = app(HasilAnalisaUdaraService::class);
+        $writer = app(HasilDirectUdaraWriter::class);
         DB::beginTransaction();
         try {
             if (isset($request->id) && $request->id != null) {
                 $data = DataLapanganKebisinganPersonal::where('id', $request->id)->first();
                 $order = OrderDetail::select('id', 'no_sampel', 'parameter')->where('no_sampel', $data->no_sampel)->where('is_active', true)->first();
+
+                $writer->lockOrder('KEBISINGAN_PERSONAL', $order);
+
                 $parameterArray = json_decode($order->parameter, true);
                 // ambil item pertama (karena isinya array)
                 $firstItem = $parameterArray[0]; // "271;Kebisingan (P8J)"
@@ -223,60 +228,90 @@ class FdlKebisinganPersonalController extends Controller
                 $data->rejected_by = null;
                 $data->save();
 
-                // $header = KebisinganHeader::where('no_sampel', $data->no_sampel)->where('id_parameter', $id)->where('is_active', true)->first();
-                // if(!$header){
-                //     $header = new KebisinganHeader;
-                // }
-                // $header->no_sampel = $data->no_sampel;
-                // $header->no_sampel_lama = $data->no_sampel_lama;
-                // $header->id_parameter = $id;
-                // $header->parameter = $nama;
-                // $header->created_by = $this->karyawan;
-                // $header->created_at = Carbon::now()->format('Y-m-d H:i:s');
-                // $header->is_approved = true;
-                // $header->is_personal = true;
-                // $header->approved_by = $this->karyawan;
-                // $header->approved_at = Carbon::now()->format('Y-m-d H:i:s');
-                // $header->save();
-                // $wsValue = WsValueUdara::where('no_sampel', $data->no_sampel)->where('is_active', true)->first();
-                // if(!$wsValue){
-                //     $wsValue = new WsValueUdara;
-                // }
-                // $wsValue->no_sampel = $data->no_sampel;
-                // $wsValue->id_kebisingan_header = $header->id;
-                // $wsValue->hasil1 = $data->value_kebisingan;
-                // $wsValue->nab = $nab;
-                // $wsValue->save();
+                $header = KebisinganHeader::where('no_sampel', $data->no_sampel)->where('id_parameter', $id)->where('is_active', true)->first();
+                if (!$header) {
+                    $header = new KebisinganHeader;
+                }
+                $header->no_sampel = $data->no_sampel;
+                $header->no_sampel_lama = $data->no_sampel_lama;
+                $header->id_parameter = $id;
+                $header->parameter = $nama;
+                $header->created_by = $this->karyawan;
+                $header->created_at = Carbon::now()->format('Y-m-d H:i:s');
+                $header->is_approved = true;
+                $header->is_personal = true;
+                $header->approved_by = $this->karyawan;
+                $header->approved_at = Carbon::now()->format('Y-m-d H:i:s');
+                $header->save();
+                $wsValue = WsValueUdara::where('no_sampel', $data->no_sampel)->where('is_active', true)->first();
+                if (!$wsValue) {
+                    $wsValue = new WsValueUdara;
+                }
+                $wsValue->no_sampel = $data->no_sampel;
+                $wsValue->id_kebisingan_header = $header->id;
+                $wsValue->hasil1 = $data->value_kebisingan;
+                $wsValue->nab = $nab;
+                $wsValue->save();
 
-                $inputAnalis = [
-                    'value_kebisingan' => $data->value_kebisingan,
-                    'waktu_pengukuran' => $data->waktu_pengukuran,
-                    'waktu_paparan' => $data->waktu_paparan,
-                    'total_menit' => $totalMenit,
-                ];
+                if ($writer->enabled('KEBISINGAN_PERSONAL')) {
+                    $inputFdl = [
+                        'id_fdl' => [(int) $data->id],
+                        'value_kebisingan' => $data->value_kebisingan,
+                        'waktu_pengukuran' => $data->waktu_pengukuran,
+                        'waktu_paparan' => $data->waktu_paparan,
+                        'total_menit' => $totalMenit,
+                    ];
 
-                $hasilService->simpan([
-                    'id_order_detail' => $order->id,
-                    'no_sampel' => $order->no_sampel,
-                    'no_sampel_lama' => $data->no_sampel_lama ?? null,
-                    'id_parameter' => (int) $id,
-                    'nama_parameter' => $nama,
-                    'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
-                    'is_personal' => true,
-                    'jenis_pengujian' => 'Kebisingan Personal',
-                    'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
-                    'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_kebisingan_personal', $data->id),
-                    // 'percobaan_ke' => 1,
-                    'input_analis' => $inputAnalis,
-                    'hasil_analisa' => [
+                    $hasilAnalisa = [
                         'hasil1' => $data->value_kebisingan,
                         'nab' => $nab,
-                    ],
-                    'is_approved' => 1,
-                    'approved_atasan_by' => $this->karyawan,
-                    'approved_atasan_at' => $data->approved_at->format('Y-m-d H:i:s'),
-                    'created_by' => $this->karyawan,
-                ]);
+                        'waktu_pengukuran' => $data->waktu_pengukuran,
+                        'waktu_paparan' => $data->waktu_paparan,
+                    ];
+
+                    $parameter = Parameter::where('id', (int) $id)->where('is_active', true)->first()
+                        ?? Parameter::where('nama_lab', $nama)->where('id_kategori', 4)->where('is_active', true)->first();
+                    if (!$parameter) {
+                        throw new Exception("Parameter {$nama} tidak ditemukan");
+                    }
+
+                    $writer->write('KEBISINGAN_PERSONAL', $order, $parameter, $inputFdl, $hasilAnalisa, $this->karyawan, [
+                        'approved_at' => $header->approved_at,
+                        'legacy_header_type' => $header->getTable(),
+                        'legacy_header_id' => $header->getKey(),
+                        'legacy_ws_value_udara_id' => $wsValue->getKey(),
+                    ]);
+                }
+
+                // $inputAnalis = [
+                //     'value_kebisingan' => $data->value_kebisingan,
+                //     'waktu_pengukuran' => $data->waktu_pengukuran,
+                //     'waktu_paparan' => $data->waktu_paparan,
+                //     'total_menit' => $totalMenit,
+                // ];
+
+                // $hasilService->simpan([
+                //     'id_order_detail' => $order->id,
+                //     'no_sampel' => $order->no_sampel,
+                //     'no_sampel_lama' => $data->no_sampel_lama ?? null,
+                //     'id_parameter' => (int) $id,
+                //     'nama_parameter' => $nama,
+                //     'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                //     'is_personal' => true,
+                //     'jenis_pengujian' => 'Kebisingan Personal',
+                //     'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                //     'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_kebisingan_personal', $data->id),
+                //     'percobaan_ke' => 1,
+                //     'input_analis' => $inputAnalis,
+                //     'hasil_analisa' => [
+                //         'hasil1' => $data->value_kebisingan,
+                //         'nab' => $nab,
+                //     ],
+                //     'is_approved' => 1,
+                //     'approved_atasan_by' => $this->karyawan,
+                //     'approved_atasan_at' => $data->approved_at->format('Y-m-d H:i:s'),
+                //     'created_by' => $this->karyawan,
+                // ]);
 
                 app(NotificationFdlService::class)->sendApproveNotification('Kebisingan Personal', $data->no_sampel, $this->karyawan, $data->created_by);
 
@@ -304,20 +339,56 @@ class FdlKebisinganPersonalController extends Controller
     public function reject(Request $request)
     {
         if (isset($request->id) && $request->id != null) {
-            $data = DataLapanganKebisinganPersonal::where('id', $request->id)->first();
-            $no_sample = $data->no_sampel;
+            DB::beginTransaction();
+            try {
+                $data = DataLapanganKebisinganPersonal::where('id', $request->id)->first();
 
-            $data->is_approve = false;
-            $data->rejected_at = Carbon::now();
-            $data->rejected_by = $this->karyawan;
-            $data->approved_by = null;
-            $data->approved_at = null;
-            $data->save();
+                $po = OrderDetail::where('no_sampel', $data->no_sampel)
+                    ->where('is_active', true)
+                    ->first();
 
-            return response()->json([
-                'message' => 'Data has ben Reject',
-                'master_kategori' => 1
-            ], 201);
+                $data->is_approve = false;
+                $data->rejected_at = Carbon::now();
+                $data->rejected_by = $this->karyawan;
+                $data->approved_by = null;
+                $data->approved_at = null;
+                $data->save();
+
+                if ($po) {
+                    $decoded = json_decode($po->parameter, true);
+                    $parts = explode(';', is_array($decoded) ? ($decoded[0] ?? '') : '');
+                    $parameterValue = $parts[1] ?? null;
+                    if ($parameterValue) {
+                        $param = Parameter::where('nama_lab', $parameterValue)
+                            ->where('id_kategori', 4)
+                            ->where('is_active', true)
+                            ->first();
+                        if ($param) {
+                            app(HasilDirectUdaraWriter::class)->reject(
+                                'KEBISINGAN_PERSONAL',
+                                $po,
+                                $param,
+                                (int) $data->id,
+                                $this->karyawan,
+                                $request->reason ?? null
+                            );
+                        }
+                    }
+                }
+
+                DB::commit();
+
+                return response()->json([
+                    'message' => 'Data has ben Reject',
+                    'master_kategori' => 1
+                ], 201);
+            } catch (\Exception $e) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Gagal Reject',
+                    'error' => $e->getMessage()
+                ], 401);
+            }
         } else {
             return response()->json([
                 'message' => 'Gagal Approve'
