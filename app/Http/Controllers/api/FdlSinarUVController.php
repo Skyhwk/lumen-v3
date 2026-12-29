@@ -26,7 +26,8 @@ use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 use App\Models\AnalystFormula as Formula;
 use App\Services\AnalystFormula;
-use App\Services\HasilAnalisaUdaraService;
+// use App\Services\HasilAnalisaUdaraService;
+use App\Services\HasilDirectUdaraWriter;
 
 class FdlSinarUVController extends Controller
 {
@@ -170,126 +171,136 @@ class FdlSinarUVController extends Controller
 
         DB::beginTransaction();
         try {
-            $hasilService = app(HasilAnalisaUdaraService::class);
             $data = DataLapanganSinarUV::where('id', $request->id)->first();
-            $no_sample = $data->no_sampel;
-            $po = OrderDetail::where('no_sampel', $no_sample)->first();
-            if (isset($request->id) && $request->id != null) {
-
-                if ($po) {
-                    // Decode parameter jika dalam format JSON
-                    $decoded = json_decode($po->parameter, true);
-
-                    // Pastikan JSON ter-decode dengan benar dan berisi data
-                    if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
-                        // Ambil elemen pertama dari array hasil decode
-                        $parts = explode(';', $decoded[0] ?? '');
-
-                        // Pastikan elemen kedua tersedia setelah explode
-                        $parameterValue = $parts[1] ?? 'Data tidak valid';
-
-                        // dd($parameterValue); // Output: "Kebisingan"
-                    } else {
-                        dd("Parameter tidak valid atau bukan JSON");
-                    }
-                } else {
-                    dd("OrderDetail tidak ditemukan");
-                }
-
-                $parameter = Parameter::where('nama_lab', $parameterValue)->first();
-
-                $totalMenit = $data->waktu_pemaparan ?? null;
-                // hitung NAB
-                $nab = null;
-                if ($totalMenit) {
-                    $nab = isset($totalMenit) ? $this->getNab($totalMenit) : null;
-                }
-
-
-                $function = Formula::where('id_parameter', $parameter->id)->where('is_active', true)->first()->function;
-                $calculate = AnalystFormula::where('function', $function)
-                    ->where('data', $data)
-                    ->where('id_parameter', $parameter->id)
-                    ->process();
-
-
-                // $headuv = SinarUvHeader::where('no_sampel', $no_sample)->where('is_active', true)->first();
-                // $ws = WsValueUdara::where('no_sampel', $no_sample)->where('is_active', true)->first();
-                // if (empty($headuv)) {
-                //     $headuv = new SinarUvHeader;
-                //     $ws = new WsValueUdara;
-                // }
-                // $headuv->no_sampel = $no_sample;
-                // $headuv->id_parameter = $parameter->id;
-                // $headuv->parameter = $parameter->nama_lab;
-                // $headuv->is_approved = true;
-                // // $headuv->lhps = true;
-                // $headuv->approved_by = $this->karyawan;
-                // $headuv->approved_at = Carbon::now()->format('Y-m-d H:i:s');
-                // $headuv->created_by = $this->karyawan;
-                // $headuv->created_at = Carbon::now()->format('Y-m-d H:i:s');
-                // $headuv->save();
-
-                // $ws->id_sinaruv_header = $headuv->id;
-                // $ws->no_sampel = $no_sample;
-                // $ws->id_po = $data->detail->id;
-                // $ws->hasil1 = $calculate['hasil1']; // Mata
-                // $ws->hasil2 = $calculate['hasil2']; // Siku
-                // $ws->hasil3 = $calculate['hasil3']; // Betis
-                // $ws->nab = $nab;
-                // $ws->save();
-
-                $data->is_approve = true;
-                $data->approved_by = $this->karyawan;
-                $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
-                $data->save();
-
-                $hasilService->simpan([
-                    'id_order_detail' => $po->id,
-                    'no_sampel' => $po->no_sampel,
-                    'id_parameter' => $parameter->id,
-                    'nama_parameter' => $parameter->nama_lab,
-                    'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
-                    'is_personal' => false,
-                    'jenis_pengujian' => 'Sinar UV',
-                    'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
-                    'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_sinaruv', $data->id),
-                    // 'percobaan_ke' => 1,
-                    'no_sampel_lama' => $data->no_sampel_lama ?? null,
-                    'input_analis' => [
-                        'mata' => json_decode($data->mata, true),
-                        'siku' => json_decode($data->siku, true),
-                        'betis' => json_decode($data->betis, true),
-                        'waktu_pemaparan' => $data->waktu_pemaparan,
-                        'waktu_pengukuran' => $data->waktu_pengukuran,
-                    ],
-                    'hasil_analisa' => [
-                        'hasil1' => $calculate['hasil1'],
-                        'hasil2' => $calculate['hasil2'],
-                        'hasil3' => $calculate['hasil3'],
-                        'nab' => $nab,
-                        'satuan' => $calculate['satuan'] ?? null,
-                    ],
-                    'is_approved' => 1,
-                    'approved_atasan_by' => $this->karyawan,
-                    'approved_atasan_at' => $data->approved_at,
-                    'created_by' => $this->karyawan,
-                ]);
-
-                app(NotificationFdlService::class)->sendApproveNotification('Sinar Uv', $data->no_sampel, $this->karyawan, $data->created_by);
-
-                DB::commit();
-                return response()->json([
-                    'message' => "Data FDL SINAR UV dengan No Sampel $no_sample berhasil diapprove oleh $this->karyawan",
-                    'cat' => 1
-                ], 200);
-            } else {
-                return response()->json([
-                    'message' => "Data FDL SINAR UV dengan No Sampel $no_sample gagal diapprove oleh $this->karyawan",
-                ], 401);
+            if (!$data) {
+                DB::rollBack();
+                return response()->json(['message' => 'Data lapangan tidak ditemukan'], 404);
             }
-            // DB::commit();
-        } catch (\Exception $e) {
+
+            $no_sample = $data->no_sampel;
+            $po = OrderDetail::where('no_sampel', $no_sample)->where('is_active', true)->first();
+            if (!$po) {
+                DB::rollBack();
+                return response()->json(['message' => 'OrderDetail tidak ditemukan'], 404);
+            }
+
+            $writer = app(HasilDirectUdaraWriter::class);
+            $writer->lockOrder('SINAR_UV', $po);
+
+            $decoded = json_decode($po->parameter, true);
+            if (json_last_error() !== JSON_ERROR_NONE || !is_array($decoded)) {
+                DB::rollBack();
+                return response()->json(['message' => 'Parameter tidak valid atau bukan JSON'], 400);
+            }
+
+            $parts = explode(';', $decoded[0] ?? '');
+            $parameterId = $parts[0] ?? null;
+            $parameterValue = $parts[1] ?? null;
+
+            $parameter = ($parameterId ? Parameter::where('id', (int) $parameterId)->where('is_active', true)->first() : null)
+                ?? ($parameterValue ? Parameter::where('nama_lab', $parameterValue)->where('id_kategori', 4)->where('is_active', true)->first() : null)
+                ?? ($parameterValue ? Parameter::where('nama_lab', $parameterValue)->first() : null);
+
+            if (!$parameter) {
+                DB::rollBack();
+                return response()->json(['message' => 'Parameter tidak ditemukan'], 404);
+            }
+
+            $totalMenit = $data->waktu_pemaparan ?? null;
+            // hitung NAB
+            $nab = null;
+            if ($totalMenit) {
+                $nab = isset($totalMenit) ? $this->getNab($totalMenit) : null;
+            }
+
+            $formula = Formula::where('id_parameter', $parameter->id)->where('is_active', true)->first();
+            if (!$formula) {
+                DB::rollBack();
+                return response()->json(['message' => 'Formula tidak ditemukan untuk parameter : ' . $parameter->nama_lab], 404);
+            }
+
+            $function = $formula->function;
+            $calculate = AnalystFormula::where('function', $function)
+                ->where('data', $data)
+                ->where('id_parameter', $parameter->id)
+                ->process();
+
+            $approvedAt = Carbon::now()->format('Y-m-d H:i:s');
+
+            $headuv = SinarUvHeader::where('no_sampel', $no_sample)->where('is_active', true)->first();
+            $ws = WsValueUdara::where('no_sampel', $no_sample)->where('is_active', true)->first();
+            if (empty($headuv)) {
+                $headuv = new SinarUvHeader;
+            }
+            if (empty($ws)) {
+                $ws = new WsValueUdara;
+            }
+            $headuv->no_sampel = $no_sample;
+            $headuv->id_parameter = $parameter->id;
+            $headuv->parameter = $parameter->nama_lab;
+            $headuv->is_approved = true;
+            // $headuv->lhps = true;
+            $headuv->approved_by = $this->karyawan;
+            $headuv->approved_at = $approvedAt;
+            $headuv->created_by = $this->karyawan;
+            $headuv->created_at = $approvedAt;
+            $headuv->save();
+
+            $ws->id_sinaruv_header = $headuv->id;
+            $ws->no_sampel = $no_sample;
+            $ws->id_po = $po->id;
+            $ws->hasil1 = $calculate['hasil1']; // Mata
+            $ws->hasil2 = $calculate['hasil2']; // Siku
+            $ws->hasil3 = $calculate['hasil3']; // Betis
+            $ws->nab = $nab;
+            $ws->save();
+
+            $data->is_approve = true;
+            $data->approved_by = $this->karyawan;
+            $data->approved_at = $approvedAt;
+            $data->rejected_at = null;
+            $data->rejected_by = null;
+            $data->save();
+
+            if ($writer->enabled('SINAR_UV')) {
+                $mataDecoded = is_string($data->mata) ? json_decode($data->mata, true) : $data->mata;
+                $sikuDecoded = is_string($data->siku) ? json_decode($data->siku, true) : $data->siku;
+                $betisDecoded = is_string($data->betis) ? json_decode($data->betis, true) : $data->betis;
+
+                $inputFdl = [
+                    'id_fdl' => [(int) $data->id],
+                    'mata' => is_array($mataDecoded) ? $mataDecoded : $data->mata,
+                    'siku' => is_array($sikuDecoded) ? $sikuDecoded : $data->siku,
+                    'betis' => is_array($betisDecoded) ? $betisDecoded : $data->betis,
+                    'waktu_pemaparan' => $data->waktu_pemaparan,
+                    'waktu_pengukuran' => $data->waktu_pengukuran,
+                ];
+
+                $hasilAnalisa = [
+                    'hasil1' => $calculate['hasil1'] ?? null,
+                    'hasil2' => $calculate['hasil2'] ?? null,
+                    'hasil3' => $calculate['hasil3'] ?? null,
+                    'waktu_pemaparan' => $data->waktu_pemaparan,
+                    'nab' => $nab,
+                    'satuan' => $calculate['satuan'] ?? null,
+                ];
+
+                $writer->write('SINAR_UV', $po, $parameter, $inputFdl, $hasilAnalisa, $this->karyawan, [
+                    'approved_at' => $approvedAt,
+                    'legacy_header_type' => $headuv->getTable(),
+                    'legacy_header_id' => $headuv->getKey(),
+                    'legacy_ws_value_udara_id' => $ws->getKey(),
+                ]);
+            }
+
+            app(NotificationFdlService::class)->sendApproveNotification('Sinar Uv', $data->no_sampel, $this->karyawan, $data->created_by);
+
+            DB::commit();
+            return response()->json([
+                'message' => "Data FDL SINAR UV dengan No Sampel $no_sample berhasil diapprove oleh $this->karyawan",
+                'cat' => 1
+            ], 200);
+        } catch (\Throwable $e) {
             DB::rollback();
             return response()->json([
                 'message' => $e->getMessage(),
@@ -300,20 +311,63 @@ class FdlSinarUVController extends Controller
     public function reject(Request $request)
     {
         if (isset($request->id) && $request->id != null) {
-            $data = DataLapanganSinarUV::where('id', $request->id)->first();
-            $no_sample = $data->no_sampel;
+            DB::beginTransaction();
+            try {
+                $data = DataLapanganSinarUV::where('id', $request->id)->first();
+                if (!$data) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Data lapangan tidak ditemukan'], 404);
+                }
 
-            $data->is_approve = false;
-            $data->rejected_at = Carbon::now();
-            $data->rejected_by = $this->karyawan;
-            $data->approved_by = null;
-            $data->approved_at = null;
-            $data->save();
+                $no_sample = $data->no_sampel;
+                $po = OrderDetail::where('no_sampel', $no_sample)
+                    ->where('is_active', true)
+                    ->first();
 
-            return response()->json([
-                'message' => "Data FDL SINAR UV dengan No Sampel $no_sample berhasil direject oleh $this->karyawan",
-                'master_kategori' => 1
-            ], 201);
+                $data->is_approve = false;
+                $data->rejected_at = Carbon::now();
+                $data->rejected_by = $this->karyawan;
+                $data->approved_by = null;
+                $data->approved_at = null;
+                $data->save();
+
+                if ($po) {
+                    $decoded = json_decode($po->parameter, true);
+                    if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                        $parts = explode(';', $decoded[0] ?? '');
+                        $parameterId = $parts[0] ?? null;
+                        $parameterValue = $parts[1] ?? null;
+
+                        $parameter = ($parameterId ? Parameter::where('id', (int) $parameterId)->where('is_active', true)->first() : null)
+                            ?? ($parameterValue ? Parameter::where('nama_lab', $parameterValue)->where('id_kategori', 4)->where('is_active', true)->first() : null)
+                            ?? ($parameterValue ? Parameter::where('nama_lab', $parameterValue)->first() : null);
+
+                        if ($parameter) {
+                            app(HasilDirectUdaraWriter::class)->reject(
+                                'SINAR_UV',
+                                $po,
+                                $parameter,
+                                (int) $data->id,
+                                $this->karyawan,
+                                $request->reason ?? null
+                            );
+                        }
+                    }
+                }
+
+                DB::commit();
+
+                return response()->json([
+                    'message' => "Data FDL SINAR UV dengan No Sampel $no_sample berhasil direject oleh $this->karyawan",
+                    'master_kategori' => 1
+                ], 201);
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Gagal Reject',
+                    'error' => $e->getMessage()
+                ], 401);
+            }
         } else {
             return response()->json([
                 'message' => 'Gagal Reject'
