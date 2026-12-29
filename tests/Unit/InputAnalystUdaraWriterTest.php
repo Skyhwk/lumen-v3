@@ -39,6 +39,8 @@ class InputAnalystUdaraWriterTest extends TestCase
         $app = new Container();
         Container::setInstance($app);
         $app->instance('config', new Repository());
+        $app['config']->set('input_analyst_udara', require __DIR__ . '/../../config/input_analyst_udara.php');
+        $app['config']->set('input_analyst_udara.mode', 'legacy');
         $capsule = new Manager($app);
         $capsule->addConnection(['driver' => 'sqlite', 'database' => ':memory:']);
         $capsule->bootEloquent();
@@ -50,6 +52,7 @@ class InputAnalystUdaraWriterTest extends TestCase
         $this->order = (new OrderDetail())->forceFill(['id' => 12, 'tanggal_terima' => '2026-01-01']);
         $this->db->unprepared("
             CREATE TABLE hasil_analisa_udara (
+                data_perhitungan TEXT, tipe_koreksi INTEGER, no_sampel_lama TEXT, lhps INTEGER,
                 id INTEGER PRIMARY KEY, id_order_detail INTEGER NOT NULL, no_sampel TEXT NOT NULL, tanggal_terima TEXT,
                 id_parameter INTEGER NOT NULL, nama_parameter TEXT, id_stp INTEGER, jenis_analisa TEXT, jenis_pengujian TEXT,
                 is_personal INTEGER, sumber_analisa TEXT NOT NULL, referensi_analisa TEXT NOT NULL, input_analis TEXT NOT NULL,
@@ -241,6 +244,34 @@ class InputAnalystUdaraWriterTest extends TestCase
                 'hasil10' => 2, 'hasil11' => 0, 'hasil13' => null, 'hasil14' => '<1', 'hasil19' => 15,
             ], false],
         ];
+    }
+
+    public function testSwabKeepsFormCalculationAndResultsSeparate(): void
+    {
+        $this->dual('swab_test');
+        $request = new Request(['volume' => '0.00', 'fp' => 0, 'jumlah_pengencer' => 2,
+            'jumlah_mikroba' => 4, 'luas' => 99, 'token' => 'omit']);
+        $header = (new \App\Models\SwabTestHeader())->forceFill([
+            'id' => 9, 'id_parameter' => 5, 'no_sampel' => 'A1', 'no_sampel_lama' => 'A0',
+            'luas' => 25, 'tipe_koreksi' => '0', 'volume_shift' => '[0,2]', 'lhps' => 0,
+        ]);
+        $results = ['hasil10' => 0, 'hasil11' => null, 'hasil13' => '<1', 'hasil14' => '0.020',
+            'hasil19' => 2, 'satuan' => 'CFU', 'nab' => 0];
+        $ws = (new WsValueUdara())->forceFill(['id' => 20] + $results);
+        $this->db->transaction(function () use ($request, $header, $ws) {
+            $this->writer->copy('swab_test', $request, $this->order, $header, $ws, null,
+                ['Ta' => 0, 'luas' => 25.5, 'token' => 'omit', 'use_absorbansi' => false]);
+        });
+        $row = HasilAnalisaUdara::sole();
+        self::assertSame('SWAB TEST', $row->jenis_analisa);
+        self::assertSame('LEGACY-SWAB-9', $row->referensi_analisa);
+        self::assertSame('A0', $row->no_sampel_lama);
+        self::assertFalse($row->lhps);
+        self::assertSame(0, $row->tipe_koreksi);
+        self::assertSame($request->except(['luas', 'token']), $row->input_analis);
+        self::assertSame(['Ta' => 0, 'luas' => 25.5, 'use_absorbansi' => false,
+            'volume_shift' => [0, 2]], $row->data_perhitungan);
+        self::assertSame($results, $row->hasil_analisa);
     }
 
     public function testRetestsUseTheirOwnSourceAndDoNotForgeUdaraIds(): void
