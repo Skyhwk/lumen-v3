@@ -49,8 +49,7 @@ class MedanMagnetListrik
         $total_nillistrik = $nillistrik_3_ + $nillistrik_30_ + $nillistrik_100_;
         $rata_rata_nillistrik_raw = $total_nillistrik / 3;
 
-        // cek mdl listrik
-        $rata_rata_nillistrik = $this->formatOrMdl($rata_rata_nillistrik_raw, 1, 2);
+        $rata_rata_nillistrik = number_format($rata_rata_nillistrik_raw, 2, '.', '');
 
         // $hasil = json_encode(["Listrik_3" => $nillistrik_3_, "Listrik_30" => $nillistrik_30_, "Listrik_100" =>$nillistrik_100_]);
         return [
@@ -64,16 +63,5 @@ class MedanMagnetListrik
             ],
             // 'satuan' => 'V/m'
         ];
-    }
-
-    private function formatOrMdl($value, $mdl, int $decimals = 4)
-    {
-        if ($mdl !== null && $mdl !== '' && is_numeric($value) && is_numeric($mdl)) {
-            if ((float) $value < (float) $mdl) {
-                return '<' . $mdl;
-            }
-        }
-
-        return number_format($value, $decimals, '.', '');
     }
 }
