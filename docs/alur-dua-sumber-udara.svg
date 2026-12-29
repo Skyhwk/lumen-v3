@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 980" width="1440" height="980" role="img" aria-labelledby="title desc">
+<title id="title">Dua sumber hasil udara menuju LHP</title>
+<desc id="desc">Submit analis dan approval FDL menghasilkan data di tabel berbeda. Approval parsial menunggu. Layanan baca menyatukan hasil baru dan historis sebelum WS Final, TQC, Draft dan LHP.</desc>
+<defs>
+<marker id="tip" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+<path d="M0 0L8 4L0 8Z" fill="#47627a"/>
+</marker>
+</defs>
+<style>text{font-family:Segoe UI,Arial,sans-serif;fill:#152f49}.h{font-size:22px;font-weight:700}.b{font-size:17px;fill:#415b70}.k{font-size:14px;letter-spacing:1.7px;font-weight:700}.f{font:600 19px Consolas,monospace}.link{fill:none;stroke:#47627a;stroke-width:2.5;marker-end:url(#tip)}</style>
+<rect x="0" y="0" width="1440" height="980" fill="#f5f8fc" stroke="none" rx="0"/>
+<text x="48" y="46" class="k" text-anchor="start" style="fill:#306594">DESAIN FINAL   /   HASIL PENGUJIAN UDARA</text>
+<text x="48" y="92" class="h" text-anchor="start" style="font-size:36px">Dua jalur penyimpanan, satu alur pelaporan</text>
+<text x="48" y="127" class="b" text-anchor="start" style="">Kunci Direct memakai ID order, kelompok hasil dan parameter kunci. Rumus setiap menu tetap berlaku.</text>
+<rect x="40" y="160" width="1010" height="171" fill="#e2effe" stroke="none" rx="16"/>
+<rect x="40" y="347" width="1010" height="266" fill="#dbf3ed" stroke="none" rx="16"/>
+<rect x="40" y="630" width="1010" height="127" fill="#e8eef4" stroke="none" rx="16"/>
+<text x="60" y="189" class="k" text-anchor="start" style="fill:#205899">01   /   INPUT ANALYST</text>
+<text x="60" y="377" class="k" text-anchor="start" style="fill:#006653">02   /   DIRECT FDL</text>
+<rect x="60" y="205" width="252" height="106" fill="#fff" stroke="#a5c7f2" rx="16"/>
+<text x="80" y="239" class="h" text-anchor="start" style="">Submit analis</text>
+<text x="80" y="269" class="b" text-anchor="start" style="">Form asli dan data</text>
+<text x="80" y="293" class="b" text-anchor="start" style="">pendukung dari FDL</text>
+<rect x="357" y="205" width="270" height="106" fill="#fff" stroke="#a5c7f2" rx="16"/>
+<text x="377" y="239" class="h" text-anchor="start" style="">Proses analis</text>
+<text x="377" y="269" class="b" text-anchor="start" style="">Validasi, rumus, MDL</text>
+<text x="377" y="293" class="b" text-anchor="start" style="">dan pembulatan lama</text>
+<rect x="675" y="205" width="355" height="106" fill="#fff" stroke="#83b4ed" rx="16"/>
+<text x="695" y="239" class="f" text-anchor="start" style="">hasil_analisa_udara</text>
+<text x="695" y="269" class="b" text-anchor="start" style="">Riwayat per pengujian</text>
+<text x="695" y="293" class="b" text-anchor="start" style="">Approval Worksheet sesuai menu</text>
+<path class="link" d="M312 258H355"/>
+<path class="link" d="M627 258H673"/>
+<rect x="60" y="410" width="252" height="111" fill="#fff" stroke="#8bc9b6" rx="16"/>
+<text x="80" y="444" class="h" text-anchor="start" style="">Approve FDL</text>
+<text x="80" y="474" class="b" text-anchor="start" style="">Kunci order, periksa</text>
+<text x="80" y="498" class="b" text-anchor="start" style="">parameter dan kelompok</text>
+<path d="M483 387L600 465L483 543L366 465Z" fill="#fff" stroke="#65b7a5"/>
+<text x="483" y="459" class="h" text-anchor="middle" style="">Siap terbit?</text>
+<text x="483" y="484" class="b" text-anchor="middle" style="">Aturan menu</text>
+<path class="link" d="M312 465H364"/>
+<path class="link" d="M600 465H673"/>
+<text x="628" y="452" class="b" text-anchor="start" style="">Ya</text>
+<rect x="675" y="410" width="355" height="111" fill="#fff" stroke="#65b7a5" rx="16"/>
+<text x="695" y="444" class="f" text-anchor="start" style="">hasil_direct_udara</text>
+<text x="695" y="474" class="b" text-anchor="start" style="">Insert atau update ID yang sama</text>
+<text x="695" y="498" class="b" text-anchor="start" style="">Satu hasil aktif per kunci</text>
+<path class="link" d="M483 543V558"/>
+<rect x="60" y="560" width="970" height="39" fill="#fff" stroke="none" rx="16"/>
+<text x="78" y="586" class="b" text-anchor="start" style="">Jika parsial diizinkan, simpan status saja. Jika validasi gagal, batalkan transaksi.</text>
+<text x="60" y="658" class="k" text-anchor="start" style="fill:#47627a">03   /   DATA LAMA DAN MASA TRANSISI</text>
+<text x="60" y="690" class="h" text-anchor="start" style="">Header, WS lama dan FDL historis tetap di sumber asal</text>
+<text x="60" y="721" class="b" text-anchor="start" style="">Mode dual memakai satu transaksi. Identitas Direct tetap sama saat penulisan WS lama dihentikan.</text>
+<rect x="1100" y="160" width="300" height="597" fill="#163652" stroke="none" rx="16"/>
+<text x="1124" y="198" class="k" text-anchor="start" style="fill:#e1f0ff">LAYANAN BACA</text>
+<text x="1124" y="239" class="h" text-anchor="start" style="fill:white;font-size:24px">HasilUdaraReader</text>
+<text x="1124" y="292" class="h" text-anchor="start" style="fill:#84e2cc;font-size:19px">Kenali sumber</text>
+<text x="1124" y="320" class="b" text-anchor="start" style="fill:#e1f0ff">Bawa asal dan ID hasil</text>
+<text x="1124" y="344" class="b" text-anchor="start" style="fill:#e1f0ff">untuk setiap aksi.</text>
+<text x="1124" y="407" class="h" text-anchor="start" style="fill:#84e2cc;font-size:19px">Cocokkan salinan</text>
+<text x="1124" y="435" class="b" text-anchor="start" style="fill:#e1f0ff">Gunakan relasi header</text>
+<text x="1124" y="459" class="b" text-anchor="start" style="fill:#e1f0ff">dan WS yang terbukti.</text>
+<text x="1124" y="522" class="h" text-anchor="start" style="fill:#84e2cc;font-size:19px">Periksa status</text>
+<text x="1124" y="550" class="b" text-anchor="start" style="fill:#e1f0ff">Hasil ditolak tidak boleh</text>
+<text x="1124" y="574" class="b" text-anchor="start" style="fill:#e1f0ff">muncul dari salinan lama.</text>
+<text x="1124" y="637" class="h" text-anchor="start" style="fill:#84e2cc;font-size:19px">Sajikan nilai</text>
+<text x="1124" y="665" class="b" text-anchor="start" style="fill:#e1f0ff">Ikuti indeks satuan dan</text>
+<text x="1124" y="689" class="b" text-anchor="start" style="fill:#e1f0ff">koreksi sesuai menu.</text>
+<path class="link" d="M1030 258H1098"/>
+<path class="link" d="M1030 465H1098"/>
+<path class="link" d="M1030 693H1098"/>
+<path class="link" d="M1250 757V793H184V822"/>
+<rect x="40" y="825" width="307" height="92" fill="#fff" stroke="#aec3d4" rx="16"/>
+<text x="60" y="859" class="h" text-anchor="start" style="">WS Final</text>
+<text x="60" y="889" class="b" text-anchor="start" style="">Evaluasi dan pilih LHPS</text>
+<path class="link" d="M347 871h42"/>
+<rect x="391" y="825" width="307" height="92" fill="#fff" stroke="#aec3d4" rx="16"/>
+<text x="411" y="859" class="h" text-anchor="start" style="">TQC</text>
+<text x="411" y="889" class="b" text-anchor="start" style="">Periksa sesuai kategori</text>
+<path class="link" d="M698 871h42"/>
+<rect x="742" y="825" width="307" height="92" fill="#fff" stroke="#aec3d4" rx="16"/>
+<text x="762" y="859" class="h" text-anchor="start" style="">Draft LHP</text>
+<text x="762" y="889" class="b" text-anchor="start" style="">Gunakan nilai terpilih</text>
+<path class="link" d="M1049 871h42"/>
+<rect x="1093" y="825" width="307" height="92" fill="#fff" stroke="#aec3d4" rx="16"/>
+<text x="1113" y="859" class="h" text-anchor="start" style="">LHP</text>
+<text x="1113" y="889" class="b" text-anchor="start" style="">Pertahankan laporan terbit</text>
+<text x="42" y="953" class="b" text-anchor="start" style="">Tahapan mengikuti alur yang berlaku per kategori. Diagram ini tidak menambahkan persetujuan baru.</text>
+</svg>
