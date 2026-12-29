@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Datatables;
 use Carbon\Carbon;
 use App\Models\HistoryAppReject;
+use App\Models\HasilDirectUdara;
 use App\Models\OrderDetail;
 use App\Models\WsValueUdara;
 use App\Models\DataLapanganMedanLM;
@@ -242,92 +243,130 @@ class WSFinalUdaraMedanMagnetController extends Controller
     public function detail(Request $request)
     {
         try {
-            $parameters = json_decode(html_entity_decode($request->parameter), true);
-            $parameterArray = is_array($parameters) ? array_map('trim', explode(';', $parameters[0])) : [];
-            $idParameter = isset($parameterArray[0]) ? $parameterArray[0] : null;
-
-            $data = MedanLmHeader::with('datalapangan')->where('no_sampel', $request->no_sampel)
-                ->where('is_approve', true)
-                ->where('is_active', true)
-                ->select('*')
-                ->addSelect(DB::raw("'medan_lm' as data_type"))
+            $hasilDirectList = HasilDirectUdara::where('no_sampel', $request->no_sampel)
+                ->where('kode_menu', 'MEDAN_LM')
+                ->where('is_approved', 1)
+                ->where('is_active', 1)
                 ->get();
 
-            $method = Parameter::where('id', $idParameter)->first()->method ?? '-';
+            $regulasiDecoded = json_decode((string) $request->regulasi, true);
+            $id_regulasi = (is_array($regulasiDecoded) && !empty($regulasiDecoded[0]))
+                ? explode('-', (string) $regulasiDecoded[0])[0]
+                : null;
 
-            $subkontrak = Subkontrak::with(['ws_value_linkungan'])
-                ->where('no_sampel', $request->no_sampel)
-                ->where('is_approve', 1)
-                ->select('id', 'no_sampel', 'parameter', 'lhps', 'is_approve', 'approved_by', 'approved_at', 'created_by', 'created_at', 'lhps as status', 'is_active')
-                ->addSelect(DB::raw("'subKontrak' as data_type"))
-                ->get();
+            $rows = collect();
 
-            $combinedData = collect()
-                ->merge($data)
-                ->merge($subkontrak);
+            foreach ($hasilDirectList as $hasilDirectUdara) {
+                $inputFdl     = is_array($hasilDirectUdara->input_fdl) ? $hasilDirectUdara->input_fdl : [];
+                $hasilAnalisa = is_array($hasilDirectUdara->hasil_analisa) ? $hasilDirectUdara->hasil_analisa : [];
+                $hasilKoreksi = is_array($hasilDirectUdara->hasil_analisa_koreksi) ? $hasilDirectUdara->hasil_analisa_koreksi : [];
+                $evaluasiTc   = is_array($hasilDirectUdara->evaluasi_tc) ? $hasilDirectUdara->evaluasi_tc : [];
+                $legacyWs     = $hasilDirectUdara->legacy_ws_value_udara_id
+                    ? WsValueUdara::find($hasilDirectUdara->legacy_ws_value_udara_id)
+                    : null;
 
-            $processedData = $combinedData->map(function ($item) {
-                switch ($item->data_type) {
-                    case 'medan_lm':
-                        $item->source = 'medan_lm';
-                        break;
+                $paramName = $hasilDirectUdara->nama_parameter;
+                $fdlId = $inputFdl['id_fdl'][0] ?? null;
+                $dataLapangan = $fdlId
+                    ? DataLapanganMedanLM::find($fdlId)
+                    : DataLapanganMedanLM::where('no_sampel', $hasilDirectUdara->no_sampel)
+                        ->where('parameter', $paramName)
+                        ->first();
+
+                $bakuMutu = $id_regulasi
+                    ? MasterBakumutu::where('id_parameter', $hasilDirectUdara->id_parameter)
+                        ->where('id_regulasi', $id_regulasi)
+                        ->where('is_active', 1)
+                        ->select('baku_mutu', 'satuan', 'method')
+                        ->first()
+                    : null;
+
+                $hasil1Raw = $hasilKoreksi['hasil1'] ?? $hasilAnalisa['hasil1'] ?? null;
+                if (is_string($hasil1Raw)) {
+                    $hasil1 = json_decode($hasil1Raw, true) ?: [];
+                } elseif (is_array($hasil1Raw)) {
+                    $hasil1 = $hasil1Raw;
+                } else {
+                    $hasil1 = [];
                 }
 
-                return $item;
-            });
+                $satuanRegulasi = optional($bakuMutu)->satuan ?? ($hasilAnalisa['satuan'] ?? ($legacyWs->satuan ?? null));
+                $frekuensi = $hasilKoreksi['frekuensi']
+                    ?? $hasilAnalisa['frekuensi']
+                    ?? ($legacyWs->frekuensi ?? null)
+                    ?? ($hasil1['rata_frekuensi'] ?? null);
 
-            $id_regulasi = explode("-", json_decode($request->regulasi)[0])[0];
+                $wsLike = (object) array_merge(
+                    $legacyWs ? $legacyWs->toArray() : [],
+                    $hasilAnalisa,
+                    $hasilKoreksi
+                );
 
-            foreach ($processedData as $item) {
-                $dataLapangan = DataLapanganMedanLM::where('no_sampel', $item->no_sampel)
-                    ->select('waktu_pemaparan')
-                    ->where('parameter', $item->parameter)
-                    ->first();
-
-                $wsUdara = WsValueUdara::where('no_sampel', $item->no_sampel)
-                    ->where('id_medan_lm_header', $item->id)
-                    ->where('is_active', true)
-                    ->first();
-
-                $bakuMutu = MasterBakumutu::where("id_parameter", $item->id_parameter)
-                    ->where('id_regulasi', $id_regulasi)
-                    ->where('is_active', 1)
-                    ->select('baku_mutu', 'satuan', 'method')
-                    ->first();
-
-                $hasil1 = $wsUdara ? (json_decode($wsUdara->hasil1 ?? '{}', true) ?: []) : [];
-                $frekuensi = optional($wsUdara)->frekuensi;
-                $satuanRegulasi = optional($bakuMutu)->satuan;
-
-                $item->waktu_pemaparan = $dataLapangan->waktu_pemaparan ?? null;
-                $item->sumber_radiasi = $dataLapangan->sumber_radiasi ?? null;
-                $item->waktu_pengukuran = $dataLapangan->waktu_pengukuran ?? null;
-                $item->penamaan_titik = $dataLapangan->keterangan ?? null;
-                $item->lokasi = $dataLapangan->lokasi ?? null;
-                $item->satuan = $satuanRegulasi;
-                $item->baku_mutu = optional($bakuMutu)->baku_mutu;
-                $item->method = optional($bakuMutu)->method;
-                $item->nab = optional($wsUdara)->nab;
-                $item->nab_power_density = optional($wsUdara)->nab_power_density;
-                $item->nab_medan_listrik = optional($wsUdara)->nab_medan_listrik;
-                $item->nab_medan_magnet = optional($wsUdara)->nab_medan_magnet;
-                $item->tindakan = optional($wsUdara)->tindakan;
-                $item->medan_magnet_am = $hasil1['medan_magnet_am'] ?? null;
-                $item->hasil_watt = $hasil1['hasil_watt'] ?? null;
-                $item->hasil_mwatt = $hasil1['hasil_mwatt'] ?? null;
-                if ($this->isMedanMagnetWsSatuanParameter($item->parameter)) {
-                    $item->rata_magnet = HelperSatuan::resolveWsHasilBySatuan($wsUdara, $satuanRegulasi)
+                if ($this->isMedanMagnetWsSatuanParameter($paramName)) {
+                    $rataMagnet = HelperSatuan::resolveWsHasilBySatuan($wsLike, $satuanRegulasi)
                         ?? $hasil1['rata_magnet'] ?? $hasil1['medan_magnet'] ?? null;
                 } else {
-                    $item->rata_magnet = $hasil1['rata_magnet'] ?? $hasil1['medan_magnet'] ?? $hasil1['medan_magnet_am'] ?? null;
+                    $rataMagnet = $hasil1['rata_magnet'] ?? $hasil1['medan_magnet'] ?? $hasil1['medan_magnet_am'] ?? null;
                 }
-                $item->rata_listrik = $hasil1['rata_listrik'] ?? $hasil1['medan_listrik'] ?? null;
-                $item->rata_frekuensi = $frekuensi ?? $hasil1['rata_frekuensi'] ?? null;
+
+                $rataListrik = $hasil1['rata_listrik'] ?? $hasil1['medan_listrik'] ?? null;
+                $nab = $evaluasiTc['nab'] ?? $hasilAnalisa['nab'] ?? ($legacyWs->nab ?? null);
+                $nabPowerDensity = $evaluasiTc['nab_power_density'] ?? $hasilAnalisa['nab_power_density'] ?? ($legacyWs->nab_power_density ?? null);
+                $nabMedanListrik = $evaluasiTc['nab_medan_listrik'] ?? $hasilAnalisa['nab_medan_listrik'] ?? ($legacyWs->nab_medan_listrik ?? null);
+                $nabMedanMagnet = $evaluasiTc['nab_medan_magnet'] ?? $hasilAnalisa['nab_medan_magnet'] ?? ($legacyWs->nab_medan_magnet ?? null);
+                $tindakan = $evaluasiTc['tindakan'] ?? ($legacyWs->tindakan ?? null);
+
+                $rows->push([
+                    'id'                => $hasilDirectUdara->id,
+                    'no_sampel'         => $hasilDirectUdara->no_sampel,
+                    'id_parameter'      => $hasilDirectUdara->id_parameter,
+                    'parameter'         => $paramName,
+                    'data_type'         => 'medan_lm',
+                    'source'            => 'medan_lm',
+                    'lhps'              => (int) $hasilDirectUdara->lhps,
+                    'is_approve'        => (int) $hasilDirectUdara->is_approved,
+                    'is_approved'       => (int) $hasilDirectUdara->is_approved,
+                    'created_by'        => $hasilDirectUdara->approved_atasan_by ?? $hasilDirectUdara->created_by,
+                    'approved_by'       => $hasilDirectUdara->approved_atasan_by,
+                    'approved_at'       => $hasilDirectUdara->approved_atasan_at,
+                    'created_at'        => $hasilDirectUdara->created_at,
+                    'waktu_pemaparan'   => $inputFdl['waktu_pemaparan'] ?? optional($dataLapangan)->waktu_pemaparan,
+                    'sumber_radiasi'    => optional($dataLapangan)->sumber_radiasi,
+                    'waktu_pengukuran'  => optional($dataLapangan)->waktu_pengukuran,
+                    'penamaan_titik'    => optional($dataLapangan)->keterangan,
+                    'lokasi'            => optional($dataLapangan)->lokasi,
+                    'satuan'            => $satuanRegulasi,
+                    'baku_mutu'         => optional($bakuMutu)->baku_mutu,
+                    'method'            => optional($bakuMutu)->method ?? Parameter::where('id', $hasilDirectUdara->id_parameter)->value('method') ?? '-',
+                    'nab'               => $nab,
+                    'nab_power_density' => $nabPowerDensity,
+                    'nab_medan_listrik' => $nabMedanListrik,
+                    'nab_medan_magnet'  => $nabMedanMagnet,
+                    'tindakan'          => $tindakan,
+                    'medan_magnet_am'   => $hasil1['medan_magnet_am'] ?? null,
+                    'hasil_watt'        => $hasil1['hasil_watt'] ?? null,
+                    'hasil_mwatt'       => $hasil1['hasil_mwatt'] ?? null,
+                    'rata_magnet'       => $rataMagnet,
+                    'rata_listrik'      => $rataListrik,
+                    'rata_frekuensi'    => $frekuensi,
+                    'datalapangan'      => $dataLapangan ? $dataLapangan->toArray() : null,
+                    'ws_udara'          => [
+                        'id'                => $legacyWs->id ?? $hasilDirectUdara->legacy_ws_value_udara_id ?? $hasilDirectUdara->id,
+                        'nab'               => $nab,
+                        'nab_power_density' => $nabPowerDensity,
+                        'nab_medan_listrik' => $nabMedanListrik,
+                        'nab_medan_magnet'  => $nabMedanMagnet,
+                        'tindakan'          => $tindakan,
+                        'parsed_hasil'      => [
+                            'rata_frekuensi' => $frekuensi,
+                        ],
+                    ],
+                ]);
             }
 
-            return Datatables::of($processedData)
+            return Datatables::of($rows)
                 ->with([
-                    'extracted_values' => $this->parseParameterNames($request->parameter),
+                    'extracted_values'  => $this->parseParameterNames($request->parameter),
                     'column_visibility' => $this->evaluationColumnVisibility($request),
                 ])
                 ->make(true);
@@ -621,15 +660,30 @@ class WSFinalUdaraMedanMagnetController extends Controller
     {
         try {
             $data = WsValueUdara::where('id', $request->id)->first();
-            $data->tindakan = $request->tindakan;
-            $data->save();
+            if ($data) {
+                $data->tindakan = $request->tindakan;
+                $data->save();
+            }
+
+            $direct = HasilDirectUdara::where('kode_menu', 'MEDAN_LM')
+                ->where('is_active', 1)
+                ->where(function ($q) use ($request) {
+                    $q->where('legacy_ws_value_udara_id', $request->id)
+                        ->orWhere('id', $request->id);
+                })
+                ->first();
+            if ($direct) {
+                $evaluasiTc = is_array($direct->evaluasi_tc) ? $direct->evaluasi_tc : [];
+                $evaluasiTc['tindakan'] = $request->tindakan;
+                $direct->evaluasi_tc = $evaluasiTc;
+                $direct->save();
+            }
 
             return response()->json([
                 'message' => 'Data berhasil diupdate.',
                 'status' => 200
             ]);
-        } catch (Exception $e) {
-            DB::rollBack();
+        } catch (\Throwable $e) {
             return response()->json([
                 'message' => $e->getMessage(),
                 'status' => 401
@@ -661,31 +715,52 @@ class WSFinalUdaraMedanMagnetController extends Controller
     {
         try {
             $ws = WsValueUdara::where('id', $request->id)->first();
-
-            if (!empty($request->nab)) {
-                $ws->nab = $request->nab;
+            if ($ws) {
+                if (!empty($request->nab)) {
+                    $ws->nab = $request->nab;
+                }
+                if (!empty($request->nab_power_density)) {
+                    $ws->nab_power_density = $request->nab_power_density;
+                }
+                if (!empty($request->nab_medan_listrik)) {
+                    $ws->nab_medan_listrik = $request->nab_medan_listrik;
+                }
+                if (!empty($request->nab_medan_magnet)) {
+                    $ws->nab_medan_magnet = $request->nab_medan_magnet;
+                }
+                $ws->save();
             }
 
-            if (!empty($request->nab_power_density)) {
-                $ws->nab_power_density = $request->nab_power_density;
+            $direct = HasilDirectUdara::where('kode_menu', 'MEDAN_LM')
+                ->where('is_active', 1)
+                ->where(function ($q) use ($request) {
+                    $q->where('legacy_ws_value_udara_id', $request->id)
+                        ->orWhere('id', $request->id);
+                })
+                ->first();
+            if ($direct) {
+                $evaluasiTc = is_array($direct->evaluasi_tc) ? $direct->evaluasi_tc : [];
+                if (!empty($request->nab)) {
+                    $evaluasiTc['nab'] = $request->nab;
+                }
+                if (!empty($request->nab_power_density)) {
+                    $evaluasiTc['nab_power_density'] = $request->nab_power_density;
+                }
+                if (!empty($request->nab_medan_listrik)) {
+                    $evaluasiTc['nab_medan_listrik'] = $request->nab_medan_listrik;
+                }
+                if (!empty($request->nab_medan_magnet)) {
+                    $evaluasiTc['nab_medan_magnet'] = $request->nab_medan_magnet;
+                }
+                $direct->evaluasi_tc = $evaluasiTc;
+                $direct->save();
             }
-
-            if (!empty($request->nab_medan_listrik)) {
-                $ws->nab_medan_listrik = $request->nab_medan_listrik;
-            }
-
-            if (!empty($request->nab_medan_magnet)) {
-                $ws->nab_medan_magnet = $request->nab_medan_magnet;
-            }
-
-            $ws->save();
 
             return response()->json([
                 'message' => 'Data berhasil diupdate.',
                 'status' => 200
             ]);
-        } catch (Exception $e) {
-            DB::rollBack();
+        } catch (\Throwable $e) {
             return response()->json([
                 'message' => $e->getMessage(),
                 'status' => 401

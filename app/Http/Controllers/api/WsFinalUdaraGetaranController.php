@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\api;
 
 use App\Models\HistoryAppReject;
+use App\Models\HasilDirectUdara;
 use App\Models\OrderDetail;
+use App\Models\Parameter;
 use App\Models\WsValueLingkungan;
 use App\Models\WsValueUdara;
 use App\Models\DetailLingkunganHidup;
@@ -212,96 +214,185 @@ class WsFinalUdaraGetaranController extends Controller
 		try {
 			$parameters = json_decode(html_entity_decode($request->parameter), true);
 			$parameterArray = is_array($parameters) ? array_map('trim', explode(';', $parameters[0])) : [];
+			$idParameter = isset($parameterArray[0]) && $parameterArray[0] !== '' ? (int) $parameterArray[0] : null;
+			$namaParam = $parameterArray[1] ?? null;
 
-			// Ambil data utama dari WsValueUdara
-			$wsData = WsValueUdara::with([
-				'lapangan_getaran',  // Relasi ke DataLapanganGetaran
-				'lapangan_getaran_personal', // Relasi ke DataLapanganGetaranPersonal
-				'getaran', // Relasi ke GetaranHeader
-				'subkontrak' // Relasi ke Subkontrak
-			])
-				->where('no_sampel', $request->no_sampel)
-				->get();
+			$hasilDirectUdara = HasilDirectUdara::where('no_sampel', $request->no_sampel)
+				->where('kode_menu', 'GETARAN')
+				->where('is_active', 1)
+				->when($idParameter, function ($q) use ($idParameter) {
+					$q->where('id_parameter', $idParameter);
+				})
+				->first();
 
-			// Gunakan variable hasil query tadi untuk di-loop
-			foreach ($wsData as $item) {
-				// 1. Logic Fallback Durasi (Prioritas Reguler -> Personal)
-				$rawDurasi = null;
-				if (!empty($item->lapangan_getaran->durasi_paparan)) {
-					$rawDurasi = $item->lapangan_getaran->durasi_paparan;
-				} elseif (!empty($item->lapangan_getaran_personal->durasi_paparan)) {
-					$rawDurasi = $item->lapangan_getaran_personal->durasi_paparan;
+			if ($hasilDirectUdara) {
+				if (!$hasilDirectUdara->is_approved) {
+					return Datatables::of(collect())->make(true);
 				}
 
-				$decodedDurasi = json_decode($rawDurasi);
-				$totalDurasi = is_array($decodedDurasi) ? array_sum(array_map('floatval', $decodedDurasi)) : floatval($decodedDurasi ?? 0);
-				$paparan = $this->convertHourToMinute($totalDurasi);
+				$hasilAnalisa = is_array($hasilDirectUdara->hasil_analisa) ? $hasilDirectUdara->hasil_analisa : [];
+				$hasilKoreksi = is_array($hasilDirectUdara->hasil_analisa_koreksi) ? $hasilDirectUdara->hasil_analisa_koreksi : [];
+				$evaluasiTc   = is_array($hasilDirectUdara->evaluasi_tc) ? $hasilDirectUdara->evaluasi_tc : [];
+				$legacyWs     = $hasilDirectUdara->legacy_ws_value_udara_id
+					? WsValueUdara::find($hasilDirectUdara->legacy_ws_value_udara_id)
+					: null;
 
-				// 2. Logic Perhitungan NAB
-				$nab = 0;
-				if ($parameterArray[1] == 'Getaran (LK) TL') {
-					if ($paparan < 30) $nab = 20.0;
-					else if ($paparan < 120) $nab = 14.0;
-					else if ($paparan < 240) $nab = 7.0;
-					else if ($paparan < 360) $nab = 6.0;
-					else if ($paparan < 480) $nab = 5.0;
-				} else if ($parameterArray[1] == 'Getaran (LK) ST') {
-					if ($paparan < 60) $nab = 3.4644;
-					else if ($paparan < 120) $nab = 2.4497;
-					else if ($paparan < 240) $nab = 1.7322;
-					else if ($paparan < 480) $nab = 1.2249;
-					else $nab = 0.8661;
-				}
+				$hasil1Raw = $hasilKoreksi['hasil1'] ?? $hasilAnalisa['hasil1'] ?? null;
+				$hasil2Raw = $hasilKoreksi['hasil2'] ?? $hasilAnalisa['hasil2'] ?? null;
+				$hasil3Raw = $hasilKoreksi['hasil3'] ?? $hasilAnalisa['hasil3'] ?? null;
 
+				$hasil1Str = is_array($hasil1Raw) ? json_encode($hasil1Raw) : $hasil1Raw;
+				$hasil2Str = is_array($hasil2Raw) ? json_encode($hasil2Raw) : $hasil2Raw;
+				$hasil3Str = is_array($hasil3Raw) ? json_encode($hasil3Raw) : $hasil3Raw;
+
+				$parameterHeader = $hasilDirectUdara->nama_parameter;
+				$kategori3 = explode('-', (string) $request->kategori)[0];
 				$hasilUji = null;
-				$parameterHeader = '';
-				$analyst = '';
-				$catatan = '';
-
-				if (isset($item->subkontrak) && isset($item->subkontrak->parameter)) {
-					$parameterHeader = $item->subkontrak->parameter;
-					$analyst = $item->subkontrak->approved_by;
-					$catatan = $item->subkontrak->note ?? '';
-				} else if (isset($item->getaran) && isset($item->getaran->parameter)) {
-					$parameterHeader = $item->getaran->parameter;
-					$analyst = $item->getaran->created_by;
-					$catatan = $item->getaran->notes_reject ?? '';
-				}
-
-				if (str_contains(strtolower($parameterHeader), 'hz')) {
-					if (!empty($item->hasil1)) {
-						$decoded = json_decode($item->hasil1, true);
-						$hasilUji = $decoded['Kecepatan'] ?? null;
-					} else {
-						$hasilUji = $item->f_koreksi_1 ?? null;
+				if (str_contains(strtolower($parameterHeader), 'hz') || $kategori3 === '18') {
+					if (is_array($hasil1Raw)) {
+						$hasilUji = $hasil1Raw['Kecepatan'] ?? null;
+					} elseif (is_string($hasil1Raw) && $hasil1Raw !== '') {
+						$decodedHasil = json_decode($hasil1Raw, true);
+						$hasilUji = is_array($decodedHasil) ? ($decodedHasil['Kecepatan'] ?? null) : null;
+					}
+					if ($hasilUji === null) {
+						$hasilUji = $hasilKoreksi['f_koreksi_1'] ?? ($legacyWs->f_koreksi_1 ?? null);
 					}
 				}
+				$hasilUjiFormatted = ($hasilUji !== null && $hasilUji !== '')
+					? (is_numeric($hasilUji) ? floatval($hasilUji) : $hasilUji)
+					: null;
 
-				// Simpan NAB ke DB (karena NAB biasanya memang disimpan)
-				$item->nab = $nab;
-				$item->save();
+				$nab = $evaluasiTc['nab'] ?? $hasilAnalisa['nab'] ?? ($legacyWs->nab ?? 0);
+				$method = Parameter::where('id', $idParameter ?: $hasilDirectUdara->id_parameter)->value('method') ?? '-';
+				$analyst = $hasilDirectUdara->approved_atasan_by ?? $hasilDirectUdara->created_by;
+				$catatan = $hasilDirectUdara->note ?? $hasilDirectUdara->notes_reject ?? '';
+				$satuan = $hasilAnalisa['satuan'] ?? $hasilAnalisa['satuan_kecepatan'] ?? ($legacyWs->satuan ?? null);
 
-				// Inject ke Object Collection untuk dibawa ke frontend via Datatables
-				$item->hasil_uji = is_numeric($hasilUji) ? floatval($hasilUji) : null;
-				$item->parameter = $parameterHeader;
-				$item->analyst = $analyst;
-				$item->catatan = $catatan;
+				$row = [
+					'id'                => $hasilDirectUdara->id,
+					'no_sampel'         => $hasilDirectUdara->no_sampel,
+					'id_parameter'      => $hasilDirectUdara->id_parameter,
+					'parameter'         => $parameterHeader,
+					'method'            => $method,
+					'hasil1'            => $hasil1Str,
+					'hasil2'            => $hasil2Str,
+					'hasil3'            => $hasil3Str,
+					'hasil_uji'         => $hasilUjiFormatted,
+					'nab'               => $nab,
+					'satuan'            => $satuan,
+					'satuan_kecepatan'  => $hasilAnalisa['satuan_kecepatan'] ?? null,
+					'satuan_percepatan' => $hasilAnalisa['satuan_percepatan'] ?? null,
+					'analyst'           => $analyst,
+					'created_by'        => $analyst,
+					'catatan'           => $catatan,
+					'lhps'              => (int) $hasilDirectUdara->lhps,
+					'is_approved'       => (int) $hasilDirectUdara->is_approved,
+					'ws_udara'          => [
+						'id'       => $legacyWs->id ?? $hasilDirectUdara->legacy_ws_value_udara_id,
+						'hasil1'   => $hasil1Str,
+						'hasil2'   => $hasil2Str,
+						'hasil3'   => $hasil3Str,
+						'nab'      => $nab,
+						'satuan'   => $satuan,
+						'tindakan' => $evaluasiTc['tindakan'] ?? ($legacyWs->tindakan ?? null),
+					],
+				];
+
+				return Datatables::of(collect([$row]))->make(true);
+			} else {
+				return Datatables::of(collect())->make(true);
 			}
 
-			$wsData = $wsData->unique('parameter')->values();
+			// // Ambil data utama dari WsValueUdara
+			// $wsData = WsValueUdara::with([
+			// 	'lapangan_getaran',  // Relasi ke DataLapanganGetaran
+			// 	'lapangan_getaran_personal', // Relasi ke DataLapanganGetaranPersonal
+			// 	'getaran', // Relasi ke GetaranHeader
+			// 	'subkontrak' // Relasi ke Subkontrak
+			// ])
+			// 	->where('no_sampel', $request->no_sampel)
+			// 	->get();
 
-			// Kembalikan data ke Datatables
-			return Datatables::of($wsData)
-				->addColumn('hasil_uji', function ($row) {
-					return $row->hasil_uji;
-				})->addColumn('parameter', function ($row) {
-					return $row->parameter;
-				})->addColumn('analyst', function ($row) {
-					return $row->analyst;
-				})->addColumn('catatan', function ($row) {
-					return $row->catatan;
-				})
-				->make(true);
+			// // Gunakan variable hasil query tadi untuk di-loop
+			// foreach ($wsData as $item) {
+			// 	// 1. Logic Fallback Durasi (Prioritas Reguler -> Personal)
+			// 	$rawDurasi = null;
+			// 	if (!empty($item->lapangan_getaran->durasi_paparan)) {
+			// 		$rawDurasi = $item->lapangan_getaran->durasi_paparan;
+			// 	} elseif (!empty($item->lapangan_getaran_personal->durasi_paparan)) {
+			// 		$rawDurasi = $item->lapangan_getaran_personal->durasi_paparan;
+			// 	}
+
+			// 	$decodedDurasi = json_decode($rawDurasi);
+			// 	$totalDurasi = is_array($decodedDurasi) ? array_sum(array_map('floatval', $decodedDurasi)) : floatval($decodedDurasi ?? 0);
+			// 	$paparan = $this->convertHourToMinute($totalDurasi);
+
+			// 	// 2. Logic Perhitungan NAB
+			// 	$nab = 0;
+			// 	if ($parameterArray[1] == 'Getaran (LK) TL') {
+			// 		if ($paparan < 30) $nab = 20.0;
+			// 		else if ($paparan < 120) $nab = 14.0;
+			// 		else if ($paparan < 240) $nab = 7.0;
+			// 		else if ($paparan < 360) $nab = 6.0;
+			// 		else if ($paparan < 480) $nab = 5.0;
+			// 	} else if ($parameterArray[1] == 'Getaran (LK) ST') {
+			// 		if ($paparan < 60) $nab = 3.4644;
+			// 		else if ($paparan < 120) $nab = 2.4497;
+			// 		else if ($paparan < 240) $nab = 1.7322;
+			// 		else if ($paparan < 480) $nab = 1.2249;
+			// 		else $nab = 0.8661;
+			// 	}
+
+			// 	$hasilUji = null;
+			// 	$parameterHeader = '';
+			// 	$analyst = '';
+			// 	$catatan = '';
+
+			// 	if (isset($item->subkontrak) && isset($item->subkontrak->parameter)) {
+			// 		$parameterHeader = $item->subkontrak->parameter;
+			// 		$analyst = $item->subkontrak->approved_by;
+			// 		$catatan = $item->subkontrak->note ?? '';
+			// 	} else if (isset($item->getaran) && isset($item->getaran->parameter)) {
+			// 		$parameterHeader = $item->getaran->parameter;
+			// 		$analyst = $item->getaran->created_by;
+			// 		$catatan = $item->getaran->notes_reject ?? '';
+			// 	}
+
+			// 	if (str_contains(strtolower($parameterHeader), 'hz')) {
+			// 		if (!empty($item->hasil1)) {
+			// 			$decoded = json_decode($item->hasil1, true);
+			// 			$hasilUji = $decoded['Kecepatan'] ?? null;
+			// 		} else {
+			// 			$hasilUji = $item->f_koreksi_1 ?? null;
+			// 		}
+			// 	}
+
+			// 	// Simpan NAB ke DB (karena NAB biasanya memang disimpan)
+			// 	$item->nab = $nab;
+			// 	$item->save();
+
+			// 	// Inject ke Object Collection untuk dibawa ke frontend via Datatables
+			// 	$item->hasil_uji = is_numeric($hasilUji) ? floatval($hasilUji) : null;
+			// 	$item->parameter = $parameterHeader;
+			// 	$item->analyst = $analyst;
+			// 	$item->catatan = $catatan;
+			// }
+
+			// $wsData = $wsData->unique('parameter')->values();
+
+			// // Kembalikan data ke Datatables
+			// return Datatables::of($wsData)
+			// 	->addColumn('hasil_uji', function ($row) {
+			// 		return $row->hasil_uji;
+			// 	})->addColumn('parameter', function ($row) {
+			// 		return $row->parameter;
+			// 	})->addColumn('analyst', function ($row) {
+			// 		return $row->analyst;
+			// 	})->addColumn('catatan', function ($row) {
+			// 		return $row->catatan;
+			// 	})
+			// 	->make(true);
 		} catch (\Throwable $th) {
 			return response()->json([
 				'message' => $th->getMessage(),
