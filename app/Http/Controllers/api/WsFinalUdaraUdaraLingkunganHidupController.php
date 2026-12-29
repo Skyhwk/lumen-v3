@@ -192,6 +192,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 				->select('id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approve', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active')
 				->addSelect(DB::raw("'direct' as data_type"))
 				->get();
+			$directData = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($directData);
 
 			$lingkunganData = LingkunganHeader::with(['ws_udara', 'ws_value_linkungan'])
 				->where('no_sampel', $request->no_sampel)
@@ -201,6 +202,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 				->select('id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approved', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active', 'note')
 				->addSelect(DB::raw("'lingkungan' as data_type"))
 				->get();
+			$lingkunganData = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($lingkunganData);
 			$dustfallData = DustFallHeader::with(['ws_udara'])
 				->where('no_sampel', $request->no_sampel)
 				->where('is_approved', 1)
@@ -223,6 +225,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 				->select('id', 'no_sampel', 'parameter', 'lhps', 'is_approve', 'approved_by', 'approved_at', 'created_by', 'created_at', 'lhps as status', 'is_active')
 				->addSelect(DB::raw("'partikulat' as data_type"))
 				->get();
+			$partikulat = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($partikulat);
 
 
 
