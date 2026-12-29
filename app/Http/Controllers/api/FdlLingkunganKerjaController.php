@@ -16,6 +16,8 @@ use App\Models\WsValueLingkungan;
 use App\Models\WsValueUdara;
 
 use App\Services\NotificationFdlService;
+use App\Services\HasilDirectUdaraWriter;
+use App\Models\HasilDirectUdara;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
@@ -145,7 +147,7 @@ class FdlLingkunganKerjaController extends Controller
                 return response()->json([
                     'status' => 'error',
                     'message' => 'Gagal mengubah data ' . $th->getMessage()
-                ], 401);
+                // ], 401);
             }
         } else {
             return response()->json([
@@ -168,11 +170,17 @@ class FdlLingkunganKerjaController extends Controller
                         $tanggalTerima = $order->tanggal_terima;
                         $parameterArray = json_decode($order->parameter, true); // pastikan parameter disimpan sebagai JSON di database
                     } else {
+                        DB::rollBack();
                         return response()->json([
                             'status' => 'error',
                             'message' => 'Order tidak ditemukan'
                         ], 404);
                     }
+
+                    $menu = 'LINGKUNGAN_KERJA';
+                    $writer = app(HasilDirectUdaraWriter::class);
+                    $writer->lockOrder($menu, $order);
+                    $directWrites = [];
 
                     // Cek di Tabel Parameter
 
@@ -246,7 +254,7 @@ class FdlLingkunganKerjaController extends Controller
                             $id_header = $header->id;
 
                             // Simpan ke WsValueLingkungan
-                            WsValueLingkungan::updateOrCreate(
+                            $wsLingkungan = WsValueLingkungan::updateOrCreate(
                                 [
                                     'lingkungan_header_id' => $id_header,
                                     'no_sampel' => $data->no_sampel, // <- harus pakai no_sampel, bukan rata-rata
@@ -260,7 +268,7 @@ class FdlLingkunganKerjaController extends Controller
                             );
 
                             // Simpan ke WsValueUdara
-                            WsValueUdara::updateOrCreate(
+                            $ws = WsValueUdara::updateOrCreate(
                                 [
                                     'id_lingkungan_header' => $id_header,
                                     'no_sampel' => $data->no_sampel,
@@ -270,6 +278,18 @@ class FdlLingkunganKerjaController extends Controller
                                     'satuan' => $hasil['satuan'],
                                 ]
                             );
+
+                            $directWrites[] = [
+                                'parameter' => $masterParameter,
+                                'header' => $header,
+                                'ws' => $ws,
+                                'ws_lingkungan' => $wsLingkungan,
+                                'hasil' => [
+                                    'hasil18' => $ws->hasil18,
+                                    'satuan' => $ws->satuan,
+                                    'C17' => $wsLingkungan->C17,
+                                ],
+                            ];
                         }
                     }
 
@@ -369,7 +389,7 @@ class FdlLingkunganKerjaController extends Controller
                             $udaraUpdate['satuan'] = $satuan;
 
                             // ✅ Save Lingkungan
-                            WsValueLingkungan::updateOrCreate(
+                            $wsLingkungan = WsValueLingkungan::updateOrCreate(
                                 [
                                     'lingkungan_header_id' => $header->id,
                                     'no_sampel' => $data->no_sampel,
@@ -378,13 +398,23 @@ class FdlLingkunganKerjaController extends Controller
                             );
 
                             // ✅ Save Udara
-                            WsValueUdara::updateOrCreate(
+                            $ws = WsValueUdara::updateOrCreate(
                                 [
                                     'id_lingkungan_header' => $header->id,
                                     'no_sampel' => $data->no_sampel,
                                 ],
                                 $udaraUpdate
                             );
+
+                            if (!empty($lingkunganUpdate) || (isset($udaraUpdate['satuan']) && count($udaraUpdate) > 1)) {
+                                $directWrites[] = [
+                                    'parameter_id' => $id_parameter[$index] ?? null,
+                                    'header' => $header,
+                                    'ws' => $ws,
+                                    'ws_lingkungan' => $wsLingkungan,
+                                    'hasil' => array_merge($udaraUpdate, $lingkunganUpdate),
+                                ];
+                            }
                         }
                     }
 
@@ -399,9 +429,64 @@ class FdlLingkunganKerjaController extends Controller
                         'approved_at' => Carbon::now()->format('Y-m-d H:i:s')
                     ]);
 
-                    app(NotificationFdlService::class)->sendApproveNotification('Lingkungan Kerja', $data->no_sampel, $this->karyawan, $data->created_by);
+                    if ($writer->enabled($menu) && !empty($directWrites)) {
+                        $idFdl = collect([$data->id])
+                            ->merge($details->pluck('id'))
+                            ->map(function ($id) {
+                                return (int) $id;
+                            })
+                            ->unique()
+                            ->sort()
+                            ->values()
+                            ->all();
+
+                        $inputFdl = [
+                            'id_fdl' => $idFdl,
+                            'id_induk' => $data->id,
+                            'pengukuran' => $details->map(function ($row) {
+                                return [
+                                    'id' => $row->id,
+                                    'lokasi' => $row->lokasi,
+                                    'parameter' => $row->parameter,
+                                    'suhu' => $row->suhu,
+                                    'kelembapan' => $row->kelembapan,
+                                    'laju_ventilasi' => $row->laju_ventilasi,
+                                    'kecepatan_angin' => $row->kecepatan_angin,
+                                    'tekanan_udara' => $row->tekanan_udara,
+                                    'shift_pengambilan' => $row->shift_pengambilan,
+                                    'pengukuran' => json_decode($row->pengukuran, true),
+                                ];
+                            })->values()->all(),
+                        ];
+
+                        foreach ($directWrites as $item) {
+                            $parameter = $item['parameter'] ?? Parameter::find($item['parameter_id']);
+                            $options = [
+                                'approved_at' => $data->approved_at,
+                                'legacy_header_type' => $item['header']->getTable(),
+                                'legacy_header_id' => $item['header']->getKey(),
+                                'legacy_ws_value_udara_id' => $item['ws']->getKey(),
+                                'id_stp' => $item['header']->template_stp,
+                            ];
+                            if (!empty($item['ws_lingkungan'])) {
+                                $options['legacy_ws_value_lingkungan_id'] = $item['ws_lingkungan']->getKey();
+                            }
+
+                            $writer->write(
+                                $menu,
+                                $order,
+                                $parameter,
+                                $inputFdl,
+                                $item['hasil'],
+                                $this->karyawan,
+                                $options
+                            );
+                        }
+                    }
 
                     DB::commit();
+
+                    app(NotificationFdlService::class)->sendApproveNotification('Lingkungan Kerja', $data->no_sampel, $this->karyawan, $data->created_by);
                     return response()->json([
                         'status' => 'success',
                         'message' => 'Data no sampel ' . $data->no_sampel . ' berhasil diapprove'
@@ -443,6 +528,24 @@ class FdlLingkunganKerjaController extends Controller
                         'rejected_by' => $this->karyawan,
                         'rejected_at' => Carbon::now()->format('Y-m-d H:i:s')
                     ]);
+
+                    $menu = 'LINGKUNGAN_KERJA';
+                    $writer = app(HasilDirectUdaraWriter::class);
+                    if ($writer->enabled($menu)) {
+                        $order = OrderDetail::where('no_sampel', $data->no_sampel)->first();
+                        if (!$order) {
+                            throw new \RuntimeException('Order tidak ditemukan');
+                        }
+                        $writer->lockOrder($menu, $order);
+                        $rows = HasilDirectUdara::where('id_order_detail', $order->id)
+                            ->where('kode_menu', $menu)
+                            ->where('is_active', 1)
+                            ->get();
+                        foreach ($rows as $row) {
+                            $parameter = Parameter::find($row->id_parameter);
+                            $writer->reject($menu, $order, $parameter, (int) $data->id, $this->karyawan);
+                        }
+                    }
 
                     DB::commit();
                     return response()->json([
