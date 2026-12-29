@@ -288,7 +288,7 @@ class FdlIklimPanasController extends Controller
                         'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
                         // Id shift terkecil, supaya referensi tidak bergantung urutan approve
                         'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_iklim_panas', $inputAnalis[0]['id']),
-                        'percobaan_ke' => 1,
+                        // 'percobaan_ke' => 1,
                         'input_analis' => $inputAnalis,
                         'hasil_analisa' => [
                             'hasil' => $data_kalkulasi['hasil'] ?? null,
