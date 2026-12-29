@@ -320,7 +320,7 @@ class FdlPartikulatMeterController extends Controller
                             'is_personal' => false,
                             'jenis_pengujian' => 'Partikulat Meter',
                             'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_partikulat_meter', $fdl->id),
-                            'percobaan_ke' => 1,
+                            // 'percobaan_ke' => 1,
                             'input_analis' => $inputAnalis,
                             'hasil_analisa' => $hasilAnalisa,
                             'is_approved' => 1,
@@ -331,7 +331,7 @@ class FdlPartikulatMeterController extends Controller
                     }
                 }
 
-                // app(NotificationFdlService::class)->sendApproveNotification("Partikulat Meter pada Shift($initialRecord->shift_pengambilan)", "$initialRecord->no_sampel($initialRecord->parameter)", $this->karyawan, $initialRecord->created_by);
+                app(NotificationFdlService::class)->sendApproveNotification("Partikulat Meter pada Shift($initialRecord->shift_pengambilan)", "$initialRecord->no_sampel($initialRecord->parameter)", $this->karyawan, $initialRecord->created_by);
 
                 DB::commit();
 

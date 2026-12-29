@@ -179,7 +179,7 @@ class FdlKebisinganSoundMeterController extends Controller
                 'jenis_pengujian' => 'Kebisingan Sound Meter',
                 'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
                 'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_kebisingan_by_sound_meter', $data->id),
-                'percobaan_ke' => 1,
+                // 'percobaan_ke' => 1,
                 'input_analis' => $inputAnalis,
                 'hasil_analisa' => [
                     'hasil1' => $calculation['hasil1'],

@@ -20,7 +20,7 @@ use RuntimeException;
  * Jika simpan gagal, lempar exception agar controller melakukan rollback.
  *
  * Kunci unik tabel:
- * id_order_detail + id_parameter + sumber_analisa + referensi_analisa + percobaan_ke
+ * id_order_detail + id_parameter + sumber_analisa + referensi_analisa
  */
 class HasilAnalisaUdaraService
 {
@@ -193,7 +193,7 @@ class HasilAnalisaUdaraService
      * - Swab Tes: data_lapangan_swab:{id}
      *
      * Menu personal memakai is_personal = true.
-     * Nomor percobaan default 1. Isi percobaan_ke jika ada pengulangan.
+     * Kolom percobaan_ke sudah tidak dipakai.
      *
      * @return array
      */
@@ -202,7 +202,7 @@ class HasilAnalisaUdaraService
         return [
             'sumber_analisa' => self::SUMBER_FDL,
             'jenis_analisa' => self::JENIS_DIRECT,
-            'percobaan_ke' => 1,
+            // 'percobaan_ke' => 1,
             'is_approved' => 1,
             'referensi_analisa' => $this->referensiLapangan('data_lapangan_getaran', 123),
         ];
@@ -238,10 +238,10 @@ class HasilAnalisaUdaraService
             throw new InvalidArgumentException('referensi_analisa maksimal 100 karakter');
         }
 
-        $percobaanKe = (int) ($payload['percobaan_ke'] ?? 1);
-        if ($percobaanKe < 1) {
-            throw new InvalidArgumentException('percobaan_ke minimal 1');
-        }
+        // $percobaanKe = (int) ($payload['percobaan_ke'] ?? 1);
+        // if ($percobaanKe < 1) {
+        //     throw new InvalidArgumentException('percobaan_ke minimal 1');
+        // }
 
         if ($petugas === null) {
             throw new InvalidArgumentException('created_by atau approved_atasan_by wajib diisi');
@@ -262,8 +262,8 @@ class HasilAnalisaUdaraService
             'jenis_pengujian' => $payload['jenis_pengujian'] ?? null,
             'sumber_analisa' => $sumberAnalisa,
             'referensi_analisa' => $referensiAnalisa,
-            'percobaan_ke' => $percobaanKe,
-            'tipe_percobaan' => $payload['tipe_percobaan'] ?? null,
+            // 'percobaan_ke' => $percobaanKe,
+            // 'tipe_percobaan' => $payload['tipe_percobaan'] ?? null,
             'input_analis' => $this->jsonPengukuran($payload['input_analis'] ?? null, 'input_analis'),
             'hasil_analisa' => $this->jsonHasil($payload['hasil_analisa'] ?? null, $payload['satuan'] ?? null),
             'hasil_analisa_koreksi' => $payload['hasil_analisa_koreksi'] ?? null,
@@ -286,7 +286,7 @@ class HasilAnalisaUdaraService
             ->where('id_parameter', $data['id_parameter'])
             ->where('sumber_analisa', $data['sumber_analisa'])
             ->where('referensi_analisa', $data['referensi_analisa'])
-            ->where('percobaan_ke', $data['percobaan_ke'])
+            // ->where('percobaan_ke', $data['percobaan_ke'])
             ->exists();
 
         if ($ada) {
@@ -462,13 +462,15 @@ class HasilAnalisaUdaraService
         $kode = (string) $e->getCode();
         $pesan = $e->getMessage();
 
-        return $kode === '23000' || strpos($pesan, 'hasil_udara_sumber_percobaan_unique') !== false;
+        return $kode === '23000'
+            || strpos($pesan, 'hasil_udara_sumber_unique') !== false;
+            // || strpos($pesan, 'hasil_udara_sumber_percobaan_unique') !== false;
     }
 
     private function pesanDuplikat(array $data)
     {
         return 'Hasil pengujian sudah tersimpan untuk sampel ' . $data['no_sampel']
-            . ', parameter ' . $data['nama_parameter']
-            . ', percobaan ke-' . $data['percobaan_ke'];
+            . ', parameter ' . $data['nama_parameter'];
+            // . ', percobaan ke-' . $data['percobaan_ke'];
     }
 }

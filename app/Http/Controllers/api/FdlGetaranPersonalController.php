@@ -245,7 +245,7 @@ class FdlGetaranPersonalController extends Controller
                     'jenis_pengujian' => 'Getaran Personal',
                     'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
                     'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_getaran_personal', $data->id),
-                    'percobaan_ke' => 1,
+                    // 'percobaan_ke' => 1,
                     'input_analis' => [
                         'pengukuran' => json_decode($data->pengukuran, true),
                         'bobot_frekuensi' => json_decode($data->bobot_frekuensi, true),

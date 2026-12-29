@@ -269,7 +269,7 @@ class FdlDirectLainController extends Controller
                         'jenis_pengujian' => 'Direct Lain',
                         'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
                         'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_direct_lain', $fdl->id),
-                        'percobaan_ke' => 1,
+                        // 'percobaan_ke' => 1,
                         'input_analis' => $inputAnalis,
                         'hasil_analisa' => $hasilAnalisa,
                         'is_approved' => 1,

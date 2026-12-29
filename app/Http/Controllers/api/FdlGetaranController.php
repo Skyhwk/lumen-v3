@@ -458,7 +458,7 @@ class FdlGetaranController extends Controller
                     'jenis_pengujian' => 'Getaran',
                     'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
                     'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_getaran', $data->id),
-                    'percobaan_ke' => 1,
+                    // 'percobaan_ke' => 1,
                     'input_analis' => $data->nilai_pengukuran,
                     'hasil_analisa' => $hasil,
                     'is_approved' => 1,

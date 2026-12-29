@@ -281,7 +281,7 @@ class FdlKebisinganController extends Controller
                     'jenis_pengujian' => 'Kebisingan',
                     'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
                     'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_kebisingan', $dataLapangan->id),
-                    'percobaan_ke' => 1,
+                    // 'percobaan_ke' => 1,
                     'no_sampel_lama' => $dataLapangan->no_sampel_lama ?? null,
                     'input_analis' => $inputAnalis,
                     'hasil_analisa' => [
