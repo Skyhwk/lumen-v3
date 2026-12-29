@@ -26,7 +26,8 @@ use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 use App\Models\AnalystFormula as Formula;
 use App\Services\AnalystFormula;
-use App\Services\HasilAnalisaUdaraService;
+// use App\Services\HasilAnalisaUdaraService;
+use App\Services\HasilDirectUdaraWriter;
 
 class FdlMedanLMController extends Controller
 {
@@ -181,70 +182,119 @@ class FdlMedanLMController extends Controller
     {
         DB::beginTransaction();
         try {
-            $hasilService = app(HasilAnalisaUdaraService::class);
             $data = DataLapanganMedanLM::where('id', $request->id)->first();
+            if (!$data) {
+                DB::rollBack();
+                return response()->json(['message' => 'Data lapangan tidak ditemukan'], 404);
+            }
+
             $no_sample = $data->no_sampel;
-            $po = OrderDetail::where('no_sampel', $no_sample)->first();
-            if (isset($request->id) && $request->id != null) {
-                // Cek di Tabel Parameter
-                $parameter = Parameter::where('nama_lab', $data->parameter)->first();
-                $function = Formula::where('id_parameter', $parameter->id)->where('is_active', true)->first()->function;
-                $data_parsing = $request->all();
-                $data_parsing = (object) $data_parsing;
-                $data_parsing->data_lapangan = collect($data)->toArray();
-                $hasil = AnalystFormula::where('function', $function)
-                    ->where('data', $data_parsing)
-                    ->where('id_parameter', $parameter->id)
-                    ->process();
+            $po = OrderDetail::where('no_sampel', $no_sample)->where('is_active', true)->first();
+            if (!$po) {
+                DB::rollBack();
+                return response()->json(['message' => 'OrderDetail tidak ditemukan'], 404);
+            }
 
-                // $headuv = MedanLmHeader::where('no_sampel', $no_sample)->where('parameter', $data->parameter)->where('is_active', true)->first();
+            $writer = app(HasilDirectUdaraWriter::class);
+            $writer->lockOrder('MEDAN_LM', $po);
 
-                $dataL = DataLapanganMedanLM::where('id', $request->id)->first();
-                // dd($ws);
-                // if (empty($headuv)) {
-                //     $headuv = new MedanLmHeader;
-                // }
+            // Cek di Tabel Parameter
+            $parameter = Parameter::where('nama_lab', $data->parameter)->where('id_kategori', 4)->where('is_active', true)->first()
+                ?? Parameter::where('nama_lab', $data->parameter)->first();
+            if (!$parameter) {
+                DB::rollBack();
+                return response()->json(['message' => 'Parameter tidak ditemukan'], 404);
+            }
 
-                // $headuv->no_sampel = $no_sample;
-                // $headuv->id_parameter = $parameter->id;
-                // $headuv->parameter = $parameter->nama_lab;
-                // $headuv->is_approve = true;
-                // // $headuv->lhps = true;
-                // $headuv->approved_by = $this->karyawan;
-                // $headuv->approved_at = Carbon::now()->format('Y-m-d H:i:s');
-                // $headuv->created_by = $this->karyawan;
-                // $headuv->created_at = Carbon::now()->format('Y-m-d H:i:s');
-                // $headuv->save();
+            $formula = Formula::where('id_parameter', $parameter->id)->where('is_active', true)->first();
+            if (!$formula) {
+                DB::rollBack();
+                return response()->json(['message' => 'Formula tidak ditemukan untuk parameter : ' . $parameter->nama_lab], 404);
+            }
 
-                // $ws = WsValueUdara::where('no_sampel', $no_sample)->where('id_medan_lm_header', $headuv->id)->where('is_active', true)->first();
-                // if (empty($ws)) {
-                //     $ws = new WsValueUdara;
-                // }
+            $function = $formula->function;
+            $data_parsing = $request->all();
+            $data_parsing = (object) $data_parsing;
+            $data_parsing->data_lapangan = collect($data)->toArray();
+            $hasil = AnalystFormula::where('function', $function)
+                ->where('data', $data_parsing)
+                ->where('id_parameter', $parameter->id)
+                ->process();
 
-                // $ws->id_medan_lm_header = $headuv->id;
-                // $ws->no_sampel = $no_sample;
-                // $ws->id_po = $po->id;
-                // $ws->hasil1 = json_encode($hasil['hasilWs']) ?? null;
-                // $ws->hasil_asli = json_encode($hasil['hasil_asli']) ?? null;
-                // if($parameter->nama_lab == 'Power Density' || $parameter->nama_lab == 'Gelombang Elektro'){
-                //     // $ws->hasil1 = $hasil['hasil_mwatt'];
-                //     $ws->hasil1 = json_encode($hasil['hasilWs']);
-                //     $ws->satuan = 'mWatt/Cm²';
-                //     $ws->nab_medan_listrik = $hasil['nab']['nab_medan_listrik'];
-                //     $ws->nab_medan_magnet = $hasil['nab']['nab_medan_magnet'];
-                //     $ws->nab_power_density = $hasil['nab']['nab_power_density'];
-                // }
+            $approvedAt = Carbon::now()->format('Y-m-d H:i:s');
 
-                // $ws->hasil24 = $hasil['hasil24'] ?? null;
-                // $ws->hasil25 = $hasil['hasil25'] ?? null;
-                // $ws->hasil26 = $hasil['hasil26'] ?? null;
-                // $ws->frekuensi = $hasil['frekuensi'] ?? null;
-                // $ws->save();
+            $headuv = MedanLmHeader::where('no_sampel', $no_sample)
+                ->where('parameter', $data->parameter)
+                ->where('is_active', true)
+                ->first();
 
-                $dataL->is_approve = true;
-                $dataL->approved_by = $this->karyawan;
-                $dataL->approved_at = Carbon::now()->format('Y-m-d H:i:s');
-                $dataL->save();
+            if (empty($headuv)) {
+                $headuv = new MedanLmHeader;
+            }
+
+            $headuv->no_sampel = $no_sample;
+            $headuv->id_parameter = $parameter->id;
+            $headuv->parameter = $parameter->nama_lab;
+            $headuv->is_approve = true;
+            // $headuv->lhps = true;
+            $headuv->approved_by = $this->karyawan;
+            $headuv->approved_at = $approvedAt;
+            $headuv->created_by = $this->karyawan;
+            $headuv->created_at = $approvedAt;
+            $headuv->save();
+
+            $ws = WsValueUdara::where('no_sampel', $no_sample)
+                ->where('id_medan_lm_header', $headuv->id)
+                ->where('is_active', true)
+                ->first();
+            if (empty($ws)) {
+                $ws = new WsValueUdara;
+            }
+
+            $ws->id_medan_lm_header = $headuv->id;
+            $ws->no_sampel = $no_sample;
+            $ws->id_po = $po->id;
+            $ws->hasil1 = isset($hasil['hasilWs']) ? json_encode($hasil['hasilWs']) : null;
+            $ws->hasil_asli = isset($hasil['hasil_asli']) ? json_encode($hasil['hasil_asli']) : null;
+            if ($parameter->nama_lab == 'Power Density' || $parameter->nama_lab == 'Gelombang Elektro') {
+                // $ws->hasil1 = $hasil['hasil_mwatt'];
+                $ws->hasil1 = isset($hasil['hasilWs']) ? json_encode($hasil['hasilWs']) : null;
+                $ws->satuan = 'mWatt/Cm²';
+                $ws->nab_medan_listrik = $hasil['nab']['nab_medan_listrik'] ?? null;
+                $ws->nab_medan_magnet = $hasil['nab']['nab_medan_magnet'] ?? null;
+                $ws->nab_power_density = $hasil['nab']['nab_power_density'] ?? null;
+            }
+
+            $wsSchema = $ws->getConnection()->getSchemaBuilder();
+            foreach (['hasil24', 'hasil25', 'hasil26', 'frekuensi'] as $col) {
+                if ($wsSchema->hasColumn($ws->getTable(), $col)) {
+                    $ws->$col = $hasil[$col] ?? null;
+                }
+            }
+            $ws->save();
+
+            $data->is_approve = true;
+            $data->approved_by = $this->karyawan;
+            $data->approved_at = $approvedAt;
+            $data->rejected_at = null;
+            $data->rejected_by = null;
+            $data->save();
+
+            if ($writer->enabled('MEDAN_LM')) {
+                $inputFdl = [
+                    'id_fdl' => [(int) $data->id],
+                    'parameter' => $data->parameter,
+                    'magnet_3' => json_decode($data->magnet_3, true),
+                    'magnet_30' => json_decode($data->magnet_30, true),
+                    'magnet_100' => json_decode($data->magnet_100, true),
+                    'listrik_3' => json_decode($data->listrik_3, true),
+                    'listrik_30' => json_decode($data->listrik_30, true),
+                    'listrik_100' => json_decode($data->listrik_100, true),
+                    'frekuensi_3' => json_decode($data->frekuensi_3, true),
+                    'frekuensi_30' => json_decode($data->frekuensi_30, true),
+                    'frekuensi_100' => json_decode($data->frekuensi_100, true),
+                    'waktu_pemaparan' => $data->waktu_pemaparan,
+                ];
 
                 $hasilAnalisa = [
                     'hasil1' => $hasil['hasilWs'] ?? null,
@@ -256,7 +306,6 @@ class FdlMedanLMController extends Controller
                     'satuan' => $hasil['satuan'] ?? null,
                 ];
 
-
                 if ($parameter->nama_lab == 'Power Density' || $parameter->nama_lab == 'Gelombang Elektro') {
                     $hasilAnalisa['satuan'] = 'mWatt/Cm²';
                     $hasilAnalisa['nab_medan_listrik'] = $hasil['nab']['nab_medan_listrik'] ?? null;
@@ -264,52 +313,22 @@ class FdlMedanLMController extends Controller
                     $hasilAnalisa['nab_power_density'] = $hasil['nab']['nab_power_density'] ?? null;
                 }
 
-
-                $hasilService->simpan([
-                    'id_order_detail' => $po->id,
-                    'no_sampel' => $po->no_sampel,
-                    'id_parameter' => $parameter->id,
-                    'nama_parameter' => $parameter->nama_lab,
-                    'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
-                    'is_personal' => false,
-                    'jenis_pengujian' => 'Medan Listrik & Magnet',
-                    'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
-                    'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_medan_lm', $data->id),
-                    'percobaan_ke' => 1,
-                    'no_sampel_lama' => $data->no_sampel_lama ?? null,
-                    'input_analis' => [
-                        'magnet_3' => json_decode($data->magnet_3, true),
-                        'magnet_30' => json_decode($data->magnet_30, true),
-                        'magnet_100' => json_decode($data->magnet_100, true),
-                        'listrik_3' => json_decode($data->listrik_3, true),
-                        'listrik_30' => json_decode($data->listrik_30, true),
-                        'listrik_100' => json_decode($data->listrik_100, true),
-                        'frekuensi_3' => json_decode($data->frekuensi_3, true),
-                        'frekuensi_30' => json_decode($data->frekuensi_30, true),
-                        'frekuensi_100' => json_decode($data->frekuensi_100, true),
-                        'waktu_pemaparan' => $data->waktu_pemaparan,
-                    ],
-                    'hasil_analisa' => $hasilAnalisa,
-                    'is_approved' => 1,
-                    'approved_atasan_by' => $this->karyawan,
-                    'approved_atasan_at' => $dataL->approved_at,
-                    'created_by' => $this->karyawan,
+                $writer->write('MEDAN_LM', $po, $parameter, $inputFdl, $hasilAnalisa, $this->karyawan, [
+                    'approved_at' => $approvedAt,
+                    'legacy_header_type' => $headuv->getTable(),
+                    'legacy_header_id' => $headuv->getKey(),
+                    'legacy_ws_value_udara_id' => $ws->getKey(),
                 ]);
-
-                // app(NotificationFdlService::class)->sendApproveNotification('Medan Listrik & Magnet', $dataL->no_sampel, $this->karyawan, $data->created_by);
-
-                DB::commit();
-                return response()->json([
-                    'message' => "FDL MEDAN Listrik & Magnet, No Sampel : $no_sample berhasil di Approve oleh : $this->karyawan",
-                    'cat' => 1
-                ], 200);
-            } else {
-                return response()->json([
-                    'message' => "FDL MEDAN Listrik & Magnet, No Sampel : $no_sample gagal di Approve oleh : $this->karyawan",
-                ], 401);
             }
-            // DB::commit();
-        } catch (\Exception $e) {
+
+            // app(NotificationFdlService::class)->sendApproveNotification('Medan Listrik & Magnet', $data->no_sampel, $this->karyawan, $data->created_by);
+
+            DB::commit();
+            return response()->json([
+                'message' => "FDL MEDAN Listrik & Magnet, No Sampel : $no_sample berhasil di Approve oleh : $this->karyawan",
+                'cat' => 1
+            ], 200);
+        } catch (\Throwable $e) {
             DB::rollback();
             return response()->json([
                 'message' => $e->getMessage(),
@@ -320,29 +339,54 @@ class FdlMedanLMController extends Controller
     public function reject(Request $request)
     {
         if (isset($request->id) && $request->id != null) {
-            $data = DataLapanganMedanLM::where('id', $request->id)->first();
-            $no_sample = $data->no_sampel;
+            DB::beginTransaction();
+            try {
+                $data = DataLapanganMedanLM::where('id', $request->id)->first();
+                if (!$data) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Data lapangan tidak ditemukan'], 404);
+                }
 
-            $data->is_approve = false;
-            $data->rejected_at = Carbon::now();
-            $data->rejected_by = $this->karyawan;
-            $data->approved_by = null;
-            $data->approved_at = null;
-            $data->save();
-            // dd($data);
+                $po = OrderDetail::where('no_sampel', $data->no_sampel)
+                    ->where('is_active', true)
+                    ->first();
 
-            // if($cek_sampler->pin_user!=null){
-            //     $nama = $this->name;
-            //     $txt = "FDL AIR dengan No sample $no_sample Telah di Reject oleh $nama";
+                $data->is_approve = false;
+                $data->rejected_at = Carbon::now();
+                $data->rejected_by = $this->karyawan;
+                $data->approved_by = null;
+                $data->approved_at = null;
+                $data->save();
 
-            //     $telegram = new Telegram();
-            //     $telegram->send($cek_sampler->pin_user, $txt);
-            // }
+                if ($po) {
+                    $parameter = Parameter::where('nama_lab', $data->parameter)->where('id_kategori', 4)->where('is_active', true)->first()
+                        ?? Parameter::where('nama_lab', $data->parameter)->first();
 
-            return response()->json([
-                'message' => 'Data has ben Reject',
-                'master_kategori' => 1
-            ], 201);
+                    if ($parameter) {
+                        app(HasilDirectUdaraWriter::class)->reject(
+                            'MEDAN_LM',
+                            $po,
+                            $parameter,
+                            (int) $data->id,
+                            $this->karyawan,
+                            $request->reason ?? null
+                        );
+                    }
+                }
+
+                DB::commit();
+
+                return response()->json([
+                    'message' => 'Data has ben Reject',
+                    'master_kategori' => 1
+                ], 201);
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Gagal Reject',
+                    'error' => $e->getMessage()
+                ], 401);
+            }
         } else {
             return response()->json([
                 'message' => 'Gagal Approve'
