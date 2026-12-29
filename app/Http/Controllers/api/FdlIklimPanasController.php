@@ -13,7 +13,7 @@ use App\Models\Parameter;
 use App\Models\IklimHeader;
 use App\Models\WsValueUdara;
 
-use App\Services\HasilAnalisaUdaraService;
+use App\Services\HasilDirectUdaraWriter;
 use App\Services\NotificationFdlService;
 
 use App\Http\Controllers\Controller;
@@ -166,6 +166,11 @@ class FdlIklimPanasController extends Controller
                 $data = DataLapanganIklimPanas::where('id', $request->id)->first();
                 $no_sample = $data->no_sampel;
                 $po = OrderDetail::where('no_sampel', $data->no_sampel)->first();
+                $menu = 'IKLIM_PANAS';
+                $writer = app(HasilDirectUdaraWriter::class);
+                if ($po) {
+                    $writer->lockOrder($menu, $po);
+                }
                 if ($po) {
                     // Decode parameter jika dalam format JSON
                     $decoded = json_decode($po->parameter, true);
@@ -263,8 +268,8 @@ class FdlIklimPanasController extends Controller
 
                 }
 
-                if (isset($data_kalkulasi) && is_array($data_kalkulasi)) {
-                    $inputAnalis = DataLapanganIklimPanas::where('no_sampel', $no_sample)
+                if (isset($data_kalkulasi) && is_array($data_kalkulasi) && $writer->enabled($menu)) {
+                    $semuaShift = DataLapanganIklimPanas::where('no_sampel', $no_sample)
                         ->orderBy('id')
                         ->get([
                             'id',
@@ -273,37 +278,48 @@ class FdlIklimPanasController extends Controller
                             'akumulasi_waktu_paparan',
                             'terpapar_panas_matahari',
                             'pakaian_yang_digunakan',
-                        ])
-                        ->toArray();
+                        ]);
 
-                    $hasilService = app(HasilAnalisaUdaraService::class);
-                    $hasilService->simpan([
-                        'id_order_detail' => $po->id,
-                        'no_sampel' => $data->no_sampel,
-                        'id_parameter' => $parameter->id,
-                        'nama_parameter' => $parameter->nama_lab,
-                        'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
-                        'is_personal' => false,
-                        'jenis_pengujian' => 'Iklim Panas',
-                        'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
-                        // Id shift terkecil, supaya referensi tidak bergantung urutan approve
-                        'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_iklim_panas', $inputAnalis[0]['id']),
-                        // 'percobaan_ke' => 1,
-                        'input_analis' => $inputAnalis,
-                        'hasil_analisa' => [
-                            'hasil' => $data_kalkulasi['hasil'] ?? null,
-                            'hasil_2' => $data_kalkulasi['hasil_2'] ?? null,
-                        ],
-                        'is_approved' => 1,
-                        'approved_atasan_by' => $this->karyawan,
-                        'approved_atasan_at' => Carbon::parse($data->approved_at)->format('Y-m-d H:i:s'),
-                        'created_by' => $this->karyawan,
-                    ]);
+                    $inputFdl = [
+                        'id_fdl' => $semuaShift->pluck('id')->sort()->values()->all(),
+                        'pengukuran' => $semuaShift->map(function ($row) {
+                            return [
+                                'id' => $row->id,
+                                'shift_pengujian' => $row->shift_pengujian,
+                                'pengukuran' => json_decode($row->pengukuran, true),
+                                'akumulasi_waktu_paparan' => $row->akumulasi_waktu_paparan,
+                                'terpapar_panas_matahari' => $row->terpapar_panas_matahari,
+                                'pakaian_yang_digunakan' => $row->pakaian_yang_digunakan,
+                            ];
+                        })->values()->all(),
+                    ];
+
+                    $hasilAnalisa = [
+                        'hasil1' => json_decode($ws->hasil1, true),
+                        'hasil2' => json_decode($ws->hasil2, true),
+                        'hasil' => $data_kalkulasi['hasil'] ?? null,
+                        'hasil_2' => $data_kalkulasi['hasil_2'] ?? null,
+                    ];
+
+                    $writer->write(
+                        $menu,
+                        $po,
+                        $parameter,
+                        $inputFdl,
+                        $hasilAnalisa,
+                        $this->karyawan,
+                        [
+                            'approved_at' => $data->approved_at,
+                            'legacy_header_type' => $headUdara->getTable(),
+                            'legacy_header_id' => $headUdara->getKey(),
+                            'legacy_ws_value_udara_id' => $ws->getKey(),
+                        ]
+                    );
                 }
 
-                app(NotificationFdlService::class)->sendApproveNotification("Iklim Panas pada Shift $data->shift_pengujian", $data->no_sampel, $this->karyawan, $data->created_by);
-
                 DB::commit();
+
+                app(NotificationFdlService::class)->sendApproveNotification("Iklim Panas pada Shift $data->shift_pengujian", $data->no_sampel, $this->karyawan, $data->created_by);
                 return response()->json([
                     'message' => "Data FDL IKLIM PANAS dengan $no_sample berhasil di Approve oleh $this->karyawan",
                     'cat' => 1
@@ -322,29 +338,47 @@ class FdlIklimPanasController extends Controller
     public function reject(Request $request)
     {
         if (isset($request->id) && $request->id != null) {
-            $data = DataLapanganIklimPanas::where('id', $request->id)->first();
-            $no_sample = $data->no_sampel;
+            DB::beginTransaction();
+            try {
+                $data = DataLapanganIklimPanas::where('id', $request->id)->first();
+                $no_sample = $data->no_sampel;
 
-            $data->is_approve = false;
-            $data->rejected_at = Carbon::now();
-            $data->rejected_by = $this->karyawan;
-            $data->approved_by = null;
-            $data->approved_at = null;
-            $data->save();
-            // dd($data);
+                $data->is_approve = false;
+                $data->rejected_at = Carbon::now();
+                $data->rejected_by = $this->karyawan;
+                $data->approved_by = null;
+                $data->approved_at = null;
+                $data->save();
 
-            // if($cek_sampler->pin_user!=null){
-            //     $nama = $this->name;
-            //     $txt = "FDL GETARAN dengan No sample $no_sample Telah di Reject oleh $nama";
+                $menu = 'IKLIM_PANAS';
+                $writer = app(HasilDirectUdaraWriter::class);
+                if ($writer->enabled($menu)) {
+                    $po = OrderDetail::where('no_sampel', $no_sample)->first();
+                    if ($po) {
+                        $decoded = json_decode($po->parameter, true);
+                        $parts = explode(';', $decoded[0] ?? '');
+                        $parameter = Parameter::where('nama_lab', $parts[1] ?? '')
+                            ->where('id_kategori', 4)
+                            ->where('is_active', true)
+                            ->first();
+                        if ($parameter) {
+                            $writer->reject($menu, $po, $parameter, (int) $data->id, $this->karyawan);
+                        }
+                    }
+                }
 
-            //     $telegram = new Telegram();
-            //     $telegram->send($cek_sampler->pin_user, $txt);
-            // }
+                DB::commit();
 
-            return response()->json([
-                'message' => 'Data has ben Reject',
-                'master_kategori' => 1
-            ], 201);
+                return response()->json([
+                    'message' => 'Data has ben Reject',
+                    'master_kategori' => 1
+                ], 201);
+            } catch (\Exception $e) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => $e->getMessage(),
+                ], 401);
+            }
         } else {
             return response()->json([
                 'message' => 'Gagal Approve'
