@@ -23,7 +23,7 @@ class HasilAnalisaUdara extends Sector
         'is_approved' => 'boolean',
         'is_retest' => 'boolean',
         'lhps' => 'boolean',
-        'percobaan_ke' => 'integer',
+        // 'percobaan_ke' => 'integer',
     ];
 
     public function orderDetail()
