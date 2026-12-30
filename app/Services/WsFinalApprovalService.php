@@ -2691,7 +2691,7 @@ class WsFinalApprovalService
         $bySample = collect();
 
         if ($orderDetails !== null) {
-            $items    = collect($orderDetails)->filter(fn ($item) => $item instanceof OrderDetail);
+            $items    = collect($orderDetails)->filter(fn($item) => $item instanceof OrderDetail);
             $byId     = $items->keyBy('id');
             $bySample = $items->keyBy('no_sampel');
         }
@@ -2735,11 +2735,11 @@ class WsFinalApprovalService
             return;
         }
 
-        WsFinalApprovalDetail::where('ws_final_approval_header_id', $header->id)
-            ->where('no_sampel', $orderDetail->no_sampel)
-            ->where('parameter_lab', self::limit($parameterLab, 70))
-            ->delete();
+        // WsFinalApprovalDetail::where('ws_final_approval_header_id', $header->id)
+        //     ->where('no_sampel', $orderDetail->no_sampel)
+        //     ->where('parameter_lab', self::limit($parameterLab, 70))
+        //     ->delete();
 
-        self::refreshApprovalStatusFromDetails((int) $header->id, self::lhpOrderDetails($orderDetail), null);
+        // self::refreshApprovalStatusFromDetails((int) $header->id, self::lhpOrderDetails($orderDetail), null);
     }
 }
