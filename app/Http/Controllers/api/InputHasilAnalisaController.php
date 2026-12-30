@@ -9,6 +9,7 @@ use App\Models\MasterKategori;
 use App\Models\Ftc;
 use App\Models\TemplateStp;
 use App\Services\HasilAnalisaAirService;
+use App\Services\InputHasilAnalisaUdaraService;
 use App\Services\InputAnalystHeaderFooterService;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
@@ -30,7 +31,7 @@ class InputHasilAnalisaController extends Controller
     {
         try {
             $data = TemplateStp::where('is_active', true)
-                ->where('category_id', $request->id_kategori)
+                ->where('category_id', (int) $request->id_kategori)
                 ->select('id', 'name')
                 ->get();
 
@@ -94,6 +95,7 @@ class InputHasilAnalisaController extends Controller
 
             $categoryParts = explode('-', (string) $request->category, 2);
             $isAir = isset($categoryParts[1]) && $categoryParts[1] === 'Air';
+            $isUdara = ($categoryParts[1] ?? '') === 'Udara';
 
             // Ver Sample (Air): t_ftc.no_sample = no_sampel, kolom ftc_verifier
             $ftcBySample = [];
@@ -109,11 +111,12 @@ class InputHasilAnalisaController extends Controller
                 }
             }
 
-            $idStp = (int) $request->id_stp;
             $hasilAktifGrid = collect();
 
             $noSampelList = $kodeRows->flatten()->pluck('no_sampel')->filter()->unique()->values()->all();
-            if ($noSampelList !== []) {
+            if ($isUdara) {
+                $hasilAktifGrid = InputHasilAnalisaUdaraService::activeResults($noSampelList, $columns);
+            } elseif ($noSampelList !== []) {
                 try {
                     // C2/C3: cocokkan per baris kode (kode+sample+parameter), tanpa filter id_stp di query
                     // agar centang tidak hilang jika id_stp simpan tidak sinkron dengan template filter.
@@ -147,10 +150,13 @@ class InputHasilAnalisaController extends Controller
 
                 $data[$index] = $rows->map(function (DataKodeAnalisa $row) use (
                     $isAir,
+                    $isUdara,
                     $ftcBySample,
                     $hasilAktifGrid
                 ) {
-                    $flags = self::resolveCheckFlagsForKodeRow($row, $hasilAktifGrid);
+                    $flags = $isUdara
+                        ? InputHasilAnalisaUdaraService::flagsForKode($row, $hasilAktifGrid->get($row->no_sampel, collect()))
+                        : self::resolveCheckFlagsForKodeRow($row, $hasilAktifGrid);
 
                     return [
                         'id' => $row->id,
@@ -269,10 +275,11 @@ class InputHasilAnalisaController extends Controller
         }
 
         $query = DataKodeAnalisa::query();
+        if ($id) {
+            $query->whereKey($id);
+        }
         if ($kodeAnalisa !== '' && $noUrut !== '') {
             $query->where('kode_analisa', $kodeAnalisa)->where('no_urut', $noUrut);
-        } else {
-            $query->where('id', $id);
         }
 
         $row = $query->first();
@@ -293,11 +300,19 @@ class InputHasilAnalisaController extends Controller
         ], 200);
     }
 
-    /**
-     * Simpan input analis ke hasil_analisa_air saja (tanpa worksheet / header lama).
-     */
     public function storeInput(Request $request)
     {
+        $stp = TemplateStp::with('sample')->find($request->id_stp);
+        if (!$stp || !$stp->is_active || !$stp->sample) {
+            return response()->json(['message' => 'Template tidak tersedia.'], 422);
+        }
+        if ($stp->sample->nama_kategori === 'Udara') {
+            return InputHasilAnalisaUdaraService::persistFromInputHasilAnalisa($request, $stp);
+        }
+        if (str_ends_with((string) $request->input('category'), '-Udara')) {
+            return response()->json(['message' => 'Template tidak sesuai dengan kategori Udara.'], 422);
+        }
+
         DB::beginTransaction();
         try {
             $result = HasilAnalisaAirService::persistFromInputHasilAnalisa($request, $this->karyawan);

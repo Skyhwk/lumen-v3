@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use App\Http\Controllers\api\InputParameterController;
+use App\Http\Controllers\api\InputHasilAnalisaController;
 use App\Models\DustFallHeader;
 use App\Models\HasilAnalisaUdara;
 use App\Models\LingkunganHeader;
@@ -52,6 +53,7 @@ class InputAnalystUdaraWriterTest extends TestCase
         $this->order = (new OrderDetail())->forceFill(['id' => 12, 'tanggal_terima' => '2026-01-01']);
         $this->db->unprepared("
             CREATE TABLE hasil_analisa_udara (
+                id_data_kode_analisa INTEGER, kode_analisa TEXT, approved_tc_by TEXT,
                 data_perhitungan TEXT, tipe_koreksi INTEGER, no_sampel_lama TEXT, lhps INTEGER,
                 id INTEGER PRIMARY KEY, id_order_detail INTEGER NOT NULL, no_sampel TEXT NOT NULL, tanggal_terima TEXT,
                 id_parameter INTEGER NOT NULL, nama_parameter TEXT, id_stp INTEGER, jenis_analisa TEXT, jenis_pengujian TEXT,
@@ -203,6 +205,60 @@ class InputAnalystUdaraWriterTest extends TestCase
         self::assertSame(0, DustFallHeader::count());
     }
 
+    public function testUdaraLabelSelectsExactScanAndPreservesFormulaPayload(): void
+    {
+        $this->db->unprepared(<<<'SQL'
+            CREATE TABLE master_kategori (id INTEGER PRIMARY KEY, nama_kategori);
+            INSERT INTO master_kategori VALUES (4, 'Udara');
+            CREATE TABLE template_stp (id INTEGER PRIMARY KEY, category_id INTEGER, is_active INTEGER, param TEXT);
+            INSERT INTO template_stp VALUES (13, 4, 1, '["H2S"]');
+            CREATE TABLE order_detail (no_sampel, kategori_2, is_active INTEGER);
+            INSERT INTO order_detail VALUES ('A1', '4-Udara', 1);
+            CREATE TABLE data_kode_analisa (id INTEGER PRIMARY KEY, no_sampel, nama_parameter, kode_analisa, no_urut, tanggal_scanned);
+            INSERT INTO data_kode_analisa VALUES (1, 'OLD', 'H2S', 'H2S', '001', '2026-01-01'),
+                (2, 'A1', 'H2S', 'H2S', '001', '2026-01-02'), (3, 'A1', 'H2S', 'H2S', '002', '2026-01-02');
+SQL
+        );
+        $this->dual('spektro_uv_vis');
+        $input = ['no_sample' => 'A1', 'parameter' => 'H2S', 'id_stp' => 13, 'tgl' => '2026-01-02',
+            'jenis_pengujian' => 'sample', 'ks' => ['0.0120'], 'is_follow' => 0];
+        $label = ['id_data_kode_analisa' => 2, 'kode_analisa' => 'H2S', 'no_urut' => '001', 'category' => '4-Udara'];
+        $request = Request::create('/', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode($input + $label));
+        $controller = new InputHasilAnalisaController($request);
+        self::assertSame('A1', $controller->resolveByKode($request)->getData()->no_sampel);
+        $wrong = Request::create('/', 'POST', ['tgl' => '2026-01-01'] + $input + $label);
+        self::assertSame(422, $controller->storeInput($wrong)->getStatusCode());
+
+        $legacy = $this->createMock(InputParameterController::class);
+        $legacy->expects(self::once())->method('addValueParamApi')->willReturnCallback(function ($received) use ($input) {
+            self::assertSame($input, $received->all());
+            $header = (new LingkunganHeader())->forceFill(['id' => 71, 'no_sampel' => 'A1', 'parameter' => 'H2S',
+                'id_parameter' => 51, 'template_stp' => 13, 'note' => 'uji']);
+            $ws = (new WsValueUdara())->forceFill(['id' => 18, 'hasil1' => '<0.05']);
+            $this->db->transaction(function () use ($received, $header, $ws) {
+                $this->writer->copy('spektro_uv_vis', $received, $this->order, $header, $ws);
+            });
+            return response()->json(['status' => 200]);
+        });
+        app()->instance(InputParameterController::class, $legacy);
+        self::assertSame(200, $controller->storeInput($request)->getStatusCode());
+        self::assertSame($input + $label, $request->all());
+        $saved = HasilAnalisaUdara::sole();
+        self::assertSame(2, (int) $saved->id_data_kode_analisa);
+        self::assertSame('H2S', $saved->kode_analisa);
+        self::assertSame('<0.05', $saved->hasil_analisa['hasil1']);
+        $saved->update(['approved_tc_by' => 'TC']);
+        $response = $controller->index(new Request($input + $label));
+        self::assertSame(200, $response->getStatusCode(), $response->getContent());
+        $rows = $response->getData()->data[0];
+        self::assertSame('H2S - 001', $rows[0]->kode_lengkap);
+        self::assertTrue($rows[0]->check2);
+        self::assertTrue($rows[0]->check3);
+        self::assertSame('uji', $rows[0]->ket);
+        self::assertFalse($rows[1]->check2);
+        self::assertFalse($rows[1]->check3);
+    }
+
     /** @dataProvider methods */
     public function testCopiesOnlyExistingIndicesWithoutReformatting($method, $class, $values, $personal): void
     {
@@ -223,6 +279,8 @@ class InputAnalystUdaraWriterTest extends TestCase
 
         $row = HasilAnalisaUdara::sole();
         self::assertSame($values, $row->hasil_analisa);
+        self::assertNull($row->id_data_kode_analisa);
+        self::assertNull($row->kode_analisa);
         self::assertSame(18, $row->legacy_ws_value_udara_id);
         self::assertSame(71, $row->legacy_header_id);
         self::assertSame($personal, $row->is_personal);

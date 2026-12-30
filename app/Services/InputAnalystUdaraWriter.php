@@ -111,7 +111,7 @@ class InputAnalystUdaraWriter
                 throw new RuntimeException('Tipe header legacy tidak dikenali: ' . $type);
             }
 
-            $this->insert($order, $header, $ws, [
+            $this->insert($order, $header, $ws, $this->labelFields($request) + [
                 'id_parameter' => $header->id_parameter,
                 'id_stp' => $header->template_stp,
                 'jenis_analisa' => config('input_analyst_udara.supported_methods.' . $method),
@@ -131,6 +131,12 @@ class InputAnalystUdaraWriter
                 $e
             );
         }
+    }
+
+    private function labelFields(Request $request): array
+    {
+        $label = $request->attributes->get(InputHasilAnalisaUdaraService::LABEL_ATTRIBUTE);
+        return $label ? ['id_data_kode_analisa' => $label->id, 'kode_analisa' => $label->kode_analisa] : [];
     }
 
     private function checkTransaction(Model $header, Model $ws): void
@@ -292,6 +298,7 @@ class InputAnalystUdaraWriter
                 }
 
                 $row = $matches->first();
+                $row->fill($this->labelFields($request));
                 if (isset($subkontrak->tipe_koreksi)) {
                     $row->tipe_koreksi = $subkontrak->tipe_koreksi;
                 }
@@ -306,7 +313,7 @@ class InputAnalystUdaraWriter
             }
 
             // Header subkontrak bisa dipakai lagi untuk baris WS yang berbeda.
-            $this->insert($order, $subkontrak, $ws, [
+            $this->insert($order, $subkontrak, $ws, $this->labelFields($request) + [
                 'id_parameter' => $parameterId,
                 'id_stp' => $request->id_stp,
                 'jenis_analisa' => config('input_analyst_udara.supported_methods.other'),
