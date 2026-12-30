@@ -251,21 +251,29 @@ class WsFinalUdaraIklimKerjaController extends Controller
 
 		try {
 
+			$header = IklimHeader::where('id', $request->id)->first();
+			if (!$header) {
+				return response()->json(['message' => 'Gagal']);
+			}
+
 			$data = IklimHeader::where('id', $request->id)->update([
 
 				'is_approve' => 0,
 
 				'notes_reject' => $request->note,
 
-				'rejected_by' => $this->karyawan,
-
-				'rejected_at' => Carbon::now(),
-
 				'approved_by' => null,
 
 				'approved_at' => null
 
 			]);
+
+			$request->merge([
+				'no_sampel' => $request->no_sampel ?: $header->no_sampel,
+				'parameter' => $request->parameter ?: $header->parameter,
+				'data_type' => $request->data_type ?: 'iklim',
+			]);
+			app(\App\Services\WsFinalUdaraApprovalService::class)->rejectParameterAction($request, $this->karyawan);
 
 
 
@@ -306,6 +314,13 @@ class WsFinalUdaraIklimKerjaController extends Controller
 
 				$cek->save();
 
+				$request->merge([
+					'no_sampel' => $request->no_sampel ?: $cek->no_sampel,
+					'parameter' => $request->parameter ?: $cek->parameter,
+					'data_type' => $request->data_type ?: 'iklim',
+				]);
+				app(\App\Services\WsFinalUdaraApprovalService::class)->syncParameterAction($request, $this->karyawan);
+
 				return response()->json([
 
 					'message' => 'Data has ben Rejected',
@@ -323,6 +338,13 @@ class WsFinalUdaraIklimKerjaController extends Controller
 				$dat->lhps = 1;
 
 				$dat->save();
+
+				$request->merge([
+					'no_sampel' => $request->no_sampel ?: $dat->no_sampel,
+					'parameter' => $request->parameter ?: $dat->parameter,
+					'data_type' => $request->data_type ?: 'iklim',
+				]);
+				app(\App\Services\WsFinalUdaraApprovalService::class)->syncParameterAction($request, $this->karyawan);
 
 				return response()->json([
 
@@ -454,12 +476,35 @@ class WsFinalUdaraIklimKerjaController extends Controller
 			if ($request->id) {
 
 				$data = OrderDetail::where('id', $request->id)->first();
+				if (!$data) {
+					DB::rollBack();
+					return response()->json([
+						'message' => 'Data Not Found.!',
+						'status' => 401,
+						'success' => false,
+					], 401);
+				}
+
+				$approval = app(\App\Services\WsFinalUdaraApprovalService::class);
+				$ready = $approval->worksheetReady($data);
+				if (!$ready['ready']) {
+					DB::rollBack();
+					return response()->json([
+						'message' => 'Hasil pengujian belum lengkap atau belum disetujui.',
+						'success' => false,
+						'status' => 422,
+						'missing' => $ready['missing'],
+						'unapproved' => $ready['unapproved'],
+					], 422);
+				}
 
 				$data->status = 1;
 
 				$data->keterangan_1 = $request->keterangan_1;
 
 				$data->save();
+
+				$approval->snapshotWorksheet($data, $this->karyawan, [], false);
 
 
 
@@ -727,7 +772,12 @@ class WsFinalUdaraIklimKerjaController extends Controller
 
 			IklimHeader::where('no_sampel', $request->no_sampel)
 
-				->update(['is_approved' => 0]);
+				->update(['is_approve' => 0, 'lhps' => 0]);
+
+			$order = OrderDetail::where('no_sampel', $request->no_sampel)->where('is_active', true)->orderByDesc('id')->first();
+			if ($order) {
+				app(\App\Services\WsFinalUdaraApprovalService::class)->rejectSample($order, $this->karyawan, $request->note);
+			}
 
 
 
@@ -810,6 +860,10 @@ class WsFinalUdaraIklimKerjaController extends Controller
 				]);
 
 			\App\Services\WsFinalApprovalService::finalizeSamples($orderDetails, true, $this->karyawan);
+			$approval = app(\App\Services\WsFinalUdaraApprovalService::class);
+			foreach ($orderDetails as $detail) {
+				$approval->markSampleApproved($detail, $this->karyawan);
+			}
 			DB::commit();
 			return response()->json([
 

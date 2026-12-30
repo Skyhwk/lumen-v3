@@ -752,6 +752,7 @@ class WsFinalUdaraUdaraLingkunganKerjaController extends Controller
                     return response()->json(['message' => 'Invalid data_type provided.'], 400);
                 }
                 if ($data) {
+                    app(\App\Services\WsFinalUdaraApprovalService::class)->rejectParameterAction($request, $this->karyawan);
                     return response()->json(['message' => 'Berhasil, Silahkan Cek di Analys!', 'success' => true, 'status' => 200]);
                 } else {
                     return response()->json(['message' => 'Gagal', 'success' => false, 'status' => 400]);
@@ -765,6 +766,18 @@ class WsFinalUdaraUdaraLingkunganKerjaController extends Controller
     }
 
     public function approveWSApi(Request $request)
+    {
+        $user = $request->attributes->get('user');
+        $karyawan = $user && isset($user->karyawan) && $user->karyawan ? $user->karyawan->nama_lengkap : $request->header('token');
+        $response = $this->approveWSApiCore($request);
+        if ($request->id && method_exists($response, 'getStatusCode') && in_array($response->getStatusCode(), [200, 201], true)) {
+            app(\App\Services\WsFinalUdaraApprovalService::class)->syncParameterAction($request, $karyawan);
+        }
+
+        return $response;
+    }
+
+    private function approveWSApiCore(Request $request)
     {
         $user = $request->attributes->get('user');
         $karyawan = $user && isset($user->karyawan) && $user->karyawan ? $user->karyawan->nama_lengkap : $request->header('token');
@@ -1025,6 +1038,14 @@ class WsFinalUdaraUdaraLingkunganKerjaController extends Controller
                 401
             );
         }
+
+        return response()->json(
+            [
+                'message' => 'Gagal Approve',
+                'status' => 401,
+            ],
+            401
+        );
     }
 
     public function AddSubKontrak(Request $request)
@@ -1158,6 +1179,16 @@ class WsFinalUdaraUdaraLingkunganKerjaController extends Controller
     public function validasiApproveWSApi(Request $request)
     {
         $result = \App\Services\WsFinalApprovalService::validateAndApprove($request->all(), $this->karyawan);
+        if (!empty($result['success'])) {
+            $order = OrderDetail::where('id', $request->id)->first();
+            if ($order) {
+                app(\App\Services\WsFinalUdaraApprovalService::class)->snapshotWorksheet(
+                    $order,
+                    $this->karyawan,
+                    is_array($request->detail_data) ? $request->detail_data : []
+                );
+            }
+        }
         return response()->json(
             [
                 'message' => $result['message'],
@@ -1476,6 +1507,10 @@ class WsFinalUdaraUdaraLingkunganKerjaController extends Controller
                 PartikulatHeader::where('no_sampel', $no_sampel)->update(['lhps' => 1]);
             }
             \App\Services\WsFinalApprovalService::finalizeSamples($orderDetails, true, $this->karyawan);
+            $approval = app(\App\Services\WsFinalUdaraApprovalService::class);
+            foreach ($orderDetails as $detail) {
+                $approval->markSampleApproved($detail, $this->karyawan);
+            }
             DB::commit();
             return response()->json(
                 [

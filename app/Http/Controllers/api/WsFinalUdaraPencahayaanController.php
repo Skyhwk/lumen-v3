@@ -408,6 +408,8 @@ class WsFinalUdaraPencahayaanController extends Controller
 
                     'is_approved' => 0,
 
+                    'lhps' => 0,
+
                     'notes_reject' => $request->note,
 
                     'rejected_by' => $this->karyawan,
@@ -423,6 +425,14 @@ class WsFinalUdaraPencahayaanController extends Controller
 
 
                 if ($data) {
+
+                    $header = PencahayaanHeader::where('id', $request->id)->first();
+                    $request->merge([
+                        'no_sampel' => $request->no_sampel ?: optional($header)->no_sampel,
+                        'parameter' => $request->parameter ?: optional($header)->parameter,
+                        'data_type' => $request->data_type ?: 'pencahayaan',
+                    ]);
+                    app(\App\Services\WsFinalUdaraApprovalService::class)->rejectParameterAction($request, $this->karyawan);
 
                     return response()->json(['message' => 'Berhasil, Silahkan Cek di Analys!', 'success' => true, 'status' => 200]);
 
@@ -458,15 +468,27 @@ class WsFinalUdaraPencahayaanController extends Controller
 
             if (in_array($request->kategori, $this->categoryPencahayaan)) {
 
-                $data = PencahayaanHeader::where('parameter', $request->parameter)->where('lhps', 1)->where('no_sampel', $request->no_sampel)->first();
+                $cek = PencahayaanHeader::where('id', $request->id)->first();
+                if (!$cek) {
+                    return response()->json([
+                        'message' => 'Gagal Approve',
+                        'status' => 401,
+                    ], 401);
+                }
 
-                if ($data) {
-
-                    $cek = PencahayaanHeader::where('id', $data->id)->first();
+                if ((int) $cek->lhps === 1) {
 
                     $cek->lhps = 0;
 
                     $cek->save();
+
+                    $request->merge([
+                        'id' => $cek->id,
+                        'no_sampel' => $request->no_sampel ?: $cek->no_sampel,
+                        'parameter' => $request->parameter ?: $cek->parameter,
+                        'data_type' => $request->data_type ?: 'pencahayaan',
+                    ]);
+                    app(\App\Services\WsFinalUdaraApprovalService::class)->syncParameterAction($request, $this->karyawan);
 
                     return response()->json([
 
@@ -480,11 +502,17 @@ class WsFinalUdaraPencahayaanController extends Controller
 
                 } else {
 
-                    $dat = PencahayaanHeader::where('id', $request->id)->first();
+                    $cek->lhps = 1;
 
-                    $dat->lhps = 1;
+                    $cek->save();
 
-                    $dat->save();
+                    $request->merge([
+                        'id' => $cek->id,
+                        'no_sampel' => $request->no_sampel ?: $cek->no_sampel,
+                        'parameter' => $request->parameter ?: $cek->parameter,
+                        'data_type' => $request->data_type ?: 'pencahayaan',
+                    ]);
+                    app(\App\Services\WsFinalUdaraApprovalService::class)->syncParameterAction($request, $this->karyawan);
 
                     return response()->json([
 
@@ -628,6 +656,27 @@ class WsFinalUdaraPencahayaanController extends Controller
             if ($request->id) {
 
                 $data = OrderDetail::where('id', $request->id)->first();
+                if (!$data) {
+                    DB::rollBack();
+                    return response()->json([
+                        'message' => 'Data Not Found.!',
+                        'status' => 401,
+                        'success' => false,
+                    ], 401);
+                }
+
+                $approval = app(\App\Services\WsFinalUdaraApprovalService::class);
+                $ready = $approval->worksheetReady($data);
+                if (!$ready['ready']) {
+                    DB::rollBack();
+                    return response()->json([
+                        'message' => 'Hasil pengujian belum lengkap atau belum disetujui.',
+                        'success' => false,
+                        'status' => 422,
+                        'missing' => $ready['missing'],
+                        'unapproved' => $ready['unapproved'],
+                    ], 422);
+                }
 
                 $data->status = 1;
 
@@ -656,6 +705,8 @@ class WsFinalUdaraPencahayaanController extends Controller
                     'approved_by' => $this->karyawan
 
                 ]);
+
+                $approval->snapshotWorksheet($data, $this->karyawan, [], false);
 
 
 
@@ -1603,7 +1654,14 @@ class WsFinalUdaraPencahayaanController extends Controller
 
                     'is_approved' => 0,
 
+                    'lhps' => 0,
+
                 ]);
+
+            $order = OrderDetail::where('no_sampel', $request->no_sampel)->where('is_active', true)->orderByDesc('id')->first();
+            if ($order) {
+                app(\App\Services\WsFinalUdaraApprovalService::class)->rejectSample($order, $this->karyawan, $request->note);
+            }
 
 
 
@@ -1649,12 +1707,14 @@ class WsFinalUdaraPencahayaanController extends Controller
 
         try {
 
-            $orderDetails = OrderDetail::whereIn('no_sampel', $request->no_sampel_list)->get();
+            $orderDetails = OrderDetail::whereIn('no_sampel', $request->no_sampel_list)
+                ->where('is_active', true)
+                ->get();
 
 
 
            OrderDetail::whereIn('no_sampel', $request->no_sampel_list)
-
+                ->where('is_active', true)
                 ->update([
 
                     'status' => 1,
@@ -1694,6 +1754,10 @@ class WsFinalUdaraPencahayaanController extends Controller
                     'lhps' => 1,
                 ]);
             \App\Services\WsFinalApprovalService::finalizeSamples($orderDetails, true, $this->karyawan);
+            $approval = app(\App\Services\WsFinalUdaraApprovalService::class);
+            foreach ($orderDetails as $detail) {
+                $approval->markSampleApproved($detail, $this->karyawan);
+            }
             DB::commit();
             return response()->json([
 
