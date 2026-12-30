@@ -4,7 +4,10 @@ return [
     // legacy: hanya WS lama. dual: tambahkan salinan pada transaksi submit yang sama.
     'mode' => env('INPUT_ANALYST_UDARA_WRITE_MODE', 'legacy'),
     // Daftar eksplisit, termasuk swab_test bila integrasi controller sudah tersedia.
-    'methods' => array_map('trim', explode(',', (string) env('INPUT_ANALYST_UDARA_METHODS', ''))),
+    'methods' => array_values(array_filter(array_map(
+        'trim',
+        explode(',', (string) env('INPUT_ANALYST_UDARA_METHODS', ''))
+    ))),
     'supported_methods' => [
         'spektro_uv_vis' => 'SPEKTRO UV-VIS',
         'icp' => 'ICP',

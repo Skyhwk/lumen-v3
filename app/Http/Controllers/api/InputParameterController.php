@@ -1479,13 +1479,20 @@ class InputParameterController extends Controller
                         'status' => $result->status
                     ], $result->status);
                 }else{
-                    return response()->json([
+                    $error = [
                         'message'=> $result->message,
                         'status' => $result->status,
-                        'line' => $result->line ?? '',
-                        'file' => $result->file ?? '',
-                        'trace' => $result->trace ?? ''
-                    ], $result->status);
+                    ];
+                    if (!empty($result->line)) {
+                        $error['line'] = $result->line;
+                    }
+                    if (!empty($result->file)) {
+                        $error['file'] = $result->file;
+                    }
+                    if (!empty($result->trace) && is_string($result->trace)) {
+                        $error['trace'] = $result->trace;
+                    }
+                    return response()->json($error, $result->status);
                 }
 				// }
 			}
@@ -1624,7 +1631,16 @@ class InputParameterController extends Controller
 								$result = $rumus->valDustfall($id_po, $request, $par->id, $po->tanggal_terima, $this->karyawan);
 
 								$wsLingkungan = WsValueLingkungan::create($result);
-								app(InputAnalystUdaraWriter::class)->copy('dust_fall', $request, $po, $header, $wsLingkungan);
+								$perhitunganDustfall = array_intersect_key(
+									$result,
+									array_flip([
+										'luas', 't', 'a', 'flow', 'durasi', 'suhu', 'tekanan_udara', 'tekanan',
+										'Qs', 'Vstd', 'V', 'Vu', 'Vs', 'Ta',
+									])
+								);
+								app(InputAnalystUdaraWriter::class)->copy(
+									'dust_fall', $request, $po, $header, $wsLingkungan, null, $perhitunganDustfall
+								);
 
 								DB::commit();
 
@@ -1760,7 +1776,22 @@ class InputParameterController extends Controller
 
 									// Simpan hasil ke tabel ws_value_microbio
 									$wsMicrobio = WsValueMicrobio::create($result);
-									app(InputAnalystUdaraWriter::class)->copy('mikrobiologi', $request, $po, $header, $wsMicrobio);
+									app(InputAnalystUdaraWriter::class)->copy(
+										'mikrobiologi',
+										$request,
+										$po,
+										$header,
+										$wsMicrobio,
+										null,
+										array_filter([
+											'suhu' => $suhu,
+											'tekanan' => $tekanan,
+											'kelembaban' => $kelembaban,
+											'volume' => $volume,
+											'flow_rate' => $flowRate,
+											'durasi' => $durasi,
+										], static fn ($value) => $value !== null)
+									);
 
 									// Commit transaksi jika semua berhasil
 									DB::commit();
@@ -2888,7 +2919,19 @@ class InputParameterController extends Controller
 					$data_udara['satuan'] = $satuan;
 					$wsUdara = WsValueUdara::create($data_udara);
 					app(InputAnalystUdaraWriter::class)->copy(
-						'debu_personal', $request, $order_detail, $header, $wsUdara, $wsLingkungan
+						'debu_personal',
+						$request,
+						$order_detail,
+						$header,
+						$wsUdara,
+						$wsLingkungan,
+						array_filter([
+							'suhu' => $average_suhu,
+							'tekanan' => $average_tekanan_udara,
+							'durasi' => $average_waktu,
+							'average_flow' => $average_flow,
+							'flow' => $average_flow,
+						], static fn ($value) => $value !== null && $value !== '')
 					);
 
 					DB::commit();
@@ -3300,10 +3343,14 @@ class InputParameterController extends Controller
 				];
 			}
 
-			if (isset($data_kalkulasi['status']) == 'error') {
+			if (isset($data_kalkulasi['status']) && $data_kalkulasi['status'] === 'error') {
+				$trace = $data_kalkulasi['trace'] ?? null;
+				if (is_array($trace) || is_object($trace)) {
+					$trace = null;
+				}
 				return (object)[
 					'message' => isset($data_kalkulasi['message']) ? $data_kalkulasi['message'] : null,
-					'trace'   => isset($data_kalkulasi['trace'])   ? $data_kalkulasi['trace']   : null,
+					'trace'   => $trace,
 					'line'    => isset($data_kalkulasi['line'])     ? $data_kalkulasi['line']     : null,
 					'status'  => 500
 				];
@@ -3396,8 +3443,25 @@ class InputParameterController extends Controller
 				
 				$wsUdara = WsValueUdara::create($data_udara);
 				$method = strtolower(str_replace([' ', '-'], '_', $stp->name));
-				app(InputAnalystUdaraWriter::class)->copy($method, $request, $check, $data, $wsUdara);
-
+				$perhitunganLingkungan = array_filter([
+					'tipe_data' => $data_parsing->tipe_data ?? null,
+					'use_absorbansi' => $data_parsing->use_absorbansi ?? null,
+					'suhu' => $data_parsing->suhu ?? null,
+					'tekanan' => $data_parsing->tekanan ?? null,
+					'durasi' => $data_parsing->durasi ?? null,
+					'nilQs' => $data_parsing->nilQs ?? null,
+					'array_qs' => $data_parsing->array_qs ?? null,
+					'data_total' => $data_parsing->data_total ?? null,
+					'average_flow' => $data_parsing->average_flow ?? null,
+					'flow_array' => $data_parsing->flow_array ?? null,
+					'durasi_array' => $data_parsing->durasi_array ?? null,
+					'suhu_array' => $data_parsing->suhu_array ?? null,
+					'tekanan_array' => $data_parsing->tekanan_array ?? null,
+				], static fn ($value) => $value !== null && $value !== '');
+				
+				app(InputAnalystUdaraWriter::class)->copy(
+					$method, $request, $check, $data, $wsUdara, null, $perhitunganLingkungan
+				);
 				// $data_kalkulasi['lingkungan_header_id'] = $data->id;
 				// $data_kalkulasi['tanggal_terima']       = $tgl_terima;
 				// $data_kalkulasi['no_sampel']            = $request->no_sample;
@@ -3411,14 +3475,14 @@ class InputParameterController extends Controller
 					'par'     => $request->parameter,
 					'status'  => 200
 				];
-			} catch (\Exception $e) {
+			} catch (\Throwable $e) {
 				DB::rollback();
 				return (object)[
 					'message' => 'Error : ' . $e->getMessage(),
 					'line'    => $e->getLine(),
 					'file'    => $e->getFile(),
 					'status'  => 500,
-					'trace'   => $e->getTrace()
+					'trace'   => $e->getTraceAsString(),
 				];
 			}
 		}
@@ -3973,7 +4037,17 @@ class InputParameterController extends Controller
 				$data_udara['satuan']               = $data_kalkulasi['satuan'];
 				$wsUdara = WsValueUdara::create($data_udara);
 				app(InputAnalystUdaraWriter::class)->copy(
-					'dust_fall', $request, $order_detail, $header, $wsUdara, $wsLingkungan
+					'dust_fall',
+					$request,
+					$order_detail,
+					$header,
+					$wsUdara,
+					$wsLingkungan,
+					array_filter([
+						'luas' => $luas_botol,
+						't' => $selisih_hari,
+						'a' => $data_kalkulasi['a'] ?? null,
+					], static fn ($value) => $value !== null && $value !== '')
 				);
 
 				DB::commit();
@@ -4169,7 +4243,23 @@ class InputParameterController extends Controller
 				}
 				$wsUdara = WsValueUdara::create($data_udara);
 				app(InputAnalystUdaraWriter::class)->copy(
-					'mikrobiologi', $request, $order_detail, $header, $wsUdara
+					'mikrobiologi',
+					$request,
+					$order_detail,
+					$header,
+					$wsUdara,
+					null,
+					array_filter([
+						'suhu' => $suhu,
+						'tekanan' => $tekanan,
+						'kelembaban' => $kelembaban,
+						'volume' => $volume,
+						'flow_rate' => $flowRate,
+						'durasi' => $durasi,
+						'data_shift' => $data_shift,
+						'volume_shift' => $volume_shift,
+						'luas' => $luas ?? null,
+					], static fn ($value) => $value !== null && $value !== '')
 				);
 
 				// Commit transaksi jika semua berhasil
@@ -4283,7 +4373,19 @@ class InputParameterController extends Controller
                 $data_swab['hasil14'] = isset($data_kalkulasi['hasil4']) ? $data_kalkulasi['hasil4'] : null;
                 $data_swab['hasil19'] = isset($data_kalkulasi['hasil5']) ? $data_kalkulasi['hasil5'] : null;
 				$data_swab['satuan']  = isset($data_kalkulasi['satuan']) ? $data_kalkulasi['satuan'] : null;
-				WsValueUdara::create($data_swab);
+				$wsUdara = WsValueUdara::create($data_swab);
+
+				app(InputAnalystUdaraWriter::class)->copy(
+					'swab_test',
+					$request,
+					$order_detail,
+					$header,
+					$wsUdara,
+					null,
+					array_filter([
+						'luas' => $header->luas,
+					], static fn ($value) => $value !== null && $value !== '')
+				);
 
 				DB::commit();
 

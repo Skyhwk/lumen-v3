@@ -1,10 +1,12 @@
 <?php
+
 namespace App\Http\Controllers\api;
 
 use App\Http\Controllers\Controller;
 use App\Models\DataLapanganKebisingan;
 use App\Models\DataLapanganKebisinganBySoundMeter;
 use App\Models\DataLapanganKebisinganPersonal;
+use App\Models\HasilDirectUdara;
 use App\Models\HistoryAppReject;
 use App\Models\KebisinganHeader;
 use App\Models\LingkunganHeader;
@@ -224,44 +226,135 @@ class WsFinalUdaraKebisinganController extends Controller
             $parameters     = json_decode(html_entity_decode($request->parameter), true);
             $parameterArray = is_array($parameters) ? array_map('trim', explode(';', $parameters[0])) : [];
             if (in_array($request->kategori, $this->categoryKebisingan)) {
-                $data = KebisinganHeader::with(['ws_udara', 'data_lapangan', 'data_lapangan_personal', 'orderDetail'])
-                    ->where('no_sampel', $request->no_sampel)
-                    ->where('is_approved', 1)
-                    ->where('status', 0)
+                $idParameter = isset($parameterArray[0]) && $parameterArray[0] !== '' ? (int) $parameterArray[0] : null;
+                $namaParam   = $parameterArray[1] ?? null;
+
+                $hasilDirectUdara = HasilDirectUdara::where('no_sampel', $request->no_sampel)
+                    ->where('kelompok_hasil', 'KEBISINGAN')
                     ->where('is_active', 1)
+                    ->when($idParameter, function ($q) use ($idParameter) {
+                        $q->where('id_parameter', $idParameter);
+                    })
                     ->first();
 
-                if ($data) {
-
-                    if ($parameterArray[1] == 'Kebisingan (P8J)') {
-                        $jam = $data->data_lapangan_personal->waktu_pengukuran ?? null;
-                    } else {
-                        $jam = $data->data_lapangan->jam_pemaparan ?? null;
-
-                        $jamToMenit = $this->convertHourToMinute($jam);
-
-                        $totalMenit = $jam !== null ? $jamToMenit : null;
+                if ($hasilDirectUdara) {
+                    if (! $hasilDirectUdara->is_approved) {
+                        DB::commit();
+                        return response()->json([
+                            'data'    => [],
+                            'message' => 'Berhasil mendapatkan data',
+                            'success' => true,
+                            'status'  => 200,
+                        ], 200);
                     }
 
-                    $data->ws_udara->nab = isset($totalMenit) ? $this->getNabKebisingan($totalMenit) : null;
-                    $idParameter         = explode(';', $parameters[0])[0];
-                    $method              = Parameter::where('id', $idParameter)->first()->method ?? '-';
+                    $inputFdl     = is_array($hasilDirectUdara->input_fdl) ? $hasilDirectUdara->input_fdl : [];
+                    $hasilAnalisa = is_array($hasilDirectUdara->hasil_analisa) ? $hasilDirectUdara->hasil_analisa : [];
+                    $hasilKoreksi = is_array($hasilDirectUdara->hasil_analisa_koreksi) ? $hasilDirectUdara->hasil_analisa_koreksi : [];
+                    $evaluasiTc   = is_array($hasilDirectUdara->evaluasi_tc) ? $hasilDirectUdara->evaluasi_tc : [];
+                    $legacyWs     = $hasilDirectUdara->legacy_ws_value_udara_id
+                        ? WsValueUdara::find($hasilDirectUdara->legacy_ws_value_udara_id)
+                        : null;
 
-                    $data->save();
+                    $isSoundMeter = $hasilDirectUdara->kode_menu === 'KEBISINGAN_SOUND_METER';
+
+                    $nab = $evaluasiTc['nab'] ?? $hasilAnalisa['nab'] ?? ($legacyWs->nab ?? null);
+                    if ($nab === null && $namaParam !== 'Kebisingan (P8J)') {
+                        $jam = DataLapanganKebisingan::where('no_sampel', $request->no_sampel)->value('jam_pemaparan');
+                        if ($jam !== null && $jam !== '') {
+                            $nab = $this->getNabKebisingan($this->convertHourToMinute($jam));
+                        }
+                    }
+
+                    $method = Parameter::where('id', $idParameter ?: $hasilDirectUdara->id_parameter)->value('method') ?? '-';
+
+                    $row = [
+                        'id'               => $hasilDirectUdara->id,
+                        'no_sampel'        => $hasilDirectUdara->no_sampel,
+                        'id_parameter'     => $hasilDirectUdara->id_parameter,
+                        'parameter'        => $hasilDirectUdara->nama_parameter,
+                        'method'           => $method,
+                        'min'              => $hasilAnalisa['min'] ?? null,
+                        'max'              => $hasilAnalisa['max'] ?? null,
+                        'ls'               => $hasilAnalisa['ls'] ?? null,
+                        'lm'               => $hasilAnalisa['lm'] ?? null,
+                        'leq'              => $hasilAnalisa['leq'] ?? null,
+                        'leq_ls'           => $hasilAnalisa['leq_ls'] ?? ($isSoundMeter ? ($hasilAnalisa['ls'] ?? null) : null),
+                        'leq_lm'           => $hasilAnalisa['leq_lm'] ?? ($isSoundMeter ? ($hasilAnalisa['lm'] ?? null) : null),
+                        'suhu_udara'       => $hasilAnalisa['suhu_udara'] ?? ($inputFdl['suhu_udara'] ?? null),
+                        'kelembapan_udara' => $hasilAnalisa['kelembapan_udara'] ?? ($inputFdl['kelembapan_udara'] ?? null),
+                        'nab'              => $nab,
+                        'created_by'       => $hasilDirectUdara->approved_atasan_by ?? $hasilDirectUdara->created_by,
+                        'catatan'          => $hasilDirectUdara->note,
+                        'lhps'             => (int) $hasilDirectUdara->lhps,
+                        'is_approved'      => (int) $hasilDirectUdara->is_approved,
+                        'ws_udara'         => [
+                            'id'       => $legacyWs->id ?? $hasilDirectUdara->legacy_ws_value_udara_id,
+                            'hasil1'   => $hasilKoreksi['hasil1'] ?? $hasilAnalisa['hasil1'] ?? null,
+                            'hasil2'   => $hasilKoreksi['hasil2'] ?? $hasilAnalisa['hasil2'] ?? null,
+                            'hasil3'   => $hasilKoreksi['hasil3'] ?? $hasilAnalisa['hasil3'] ?? null,
+                            'nab'      => $nab,
+                            'satuan'   => $hasilAnalisa['satuan'] ?? 'dBA',
+                            'tindakan' => $evaluasiTc['tindakan'] ?? ($legacyWs->tindakan ?? null),
+                        ],
+                    ];
 
                     DB::commit();
 
-                    $data->method = $method;
+                    return response()->json([
+                        'data'    => [$row],
+                        'message' => 'Berhasil mendapatkan data',
+                        'success' => true,
+                        'status'  => 200,
+                    ], 200);
                 } else {
-                    $data = collect();
+                    DB::commit();
+                    return response()->json([
+                        'data'    => [],
+                        'message' => 'Berhasil mendapatkan data',
+                        'success' => true,
+                        'status'  => 200,
+                    ], 200);
                 }
 
-                return response()->json([
-                    'data'    => [$data],
-                    'message' => 'Berhasil mendapatkan data',
-                    'success' => true,
-                    'status'  => 200,
-                ], 200);
+                // $data = KebisinganHeader::with(['ws_udara', 'data_lapangan', 'data_lapangan_personal', 'orderDetail'])
+                //     ->where('no_sampel', $request->no_sampel)
+                //     ->where('is_approved', 1)
+                //     ->where('status', 0)
+                //     ->where('is_active', 1)
+                //     ->first();
+
+                // if ($data) {
+
+                //     if ($parameterArray[1] == 'Kebisingan (P8J)') {
+                //         $jam = $data->data_lapangan_personal->waktu_pengukuran ?? null;
+                //     } else {
+                //         $jam = $data->data_lapangan->jam_pemaparan ?? null;
+
+                //         $jamToMenit = $this->convertHourToMinute($jam);
+
+                //         $totalMenit = $jam !== null ? $jamToMenit : null;
+                //     }
+
+                //     $data->ws_udara->nab = isset($totalMenit) ? $this->getNabKebisingan($totalMenit) : null;
+                //     $idParameter         = explode(';', $parameters[0])[0];
+                //     $method              = Parameter::where('id', $idParameter)->first()->method ?? '-';
+
+                //     $data->save();
+
+                //     DB::commit();
+
+                //     $data->method = $method;
+                // } else {
+                //     $data = collect();
+                // }
+
+                // return response()->json([
+                //     'data'    => [$data],
+                //     'message' => 'Berhasil mendapatkan data',
+                //     'success' => true,
+                //     'status'  => 200,
+                // ], 200);
             } else {
                 DB::rollBack();
                 return response()->json([
@@ -797,12 +890,14 @@ class WsFinalUdaraKebisinganController extends Controller
                     $udara = LingkunganHeader::with('ws_value_linkungan')
                         ->where('no_sampel', $request->no_sampel)
                         ->where('is_active', 1)->first();
+                    $udara = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($udara);
 
                     return $this->handleLingkungan($request, $no_sampel, $parameter, $hasil_c, $hasil_c1, $hasil_c2, $udara, $faktor_koreksi);
                 case '27':
                     $udara = LingkunganHeader::with('ws_value_linkungan')
                         ->where('no_sampel', $request->no_sampel)
                         ->where('is_active', 1)->first();
+                    $udara = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($udara);
 
                     return $this->handleLingkungan($request, $no_sampel, $parameter, $hasil_c, $hasil_c1, $hasil_c2, $udara, $faktor_koreksi);
 
