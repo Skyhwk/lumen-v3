@@ -14,7 +14,7 @@
 
 Step 1 dan 2 merupakan pembagian kerja yang sudah disepakati. Urutan dan cakupan Step 3–5 masih bisa berubah. Submit, Cancel, Approval, dan Transfer tetap mengikuti alur yang berlaku.
 
-## Step 1 — Membuat Payroll Header otomatis setiap tanggal 1
+## Step 1 — Membuat Payroll Header setelah rekap absensi per grade
 
 **Batas pekerjaan** — Backend saja. Gunakan Design B. Satu kelompok dengan minimal satu kandidat menghasilkan satu header. Tanpa kandidat, lewati kelompok itu. HRD tetap bisa membuat header manual. Tidak ada perubahan frontend, filter Generate Data, penyimpanan anggota, kalkulasi nominal, atau perhitungan tanggal bayar.
 
@@ -51,23 +51,24 @@ Nilai H+ reguler mengikuti `master_sallary.jadwal_penggajian`. Jika ada Permanen
 
 ### 1.3 Scheduler bulanan
 
-- [x] Daftarkan command di [Console Kernel](../app/Console/Kernel.php) setiap tanggal 1, termasuk hari libur. Konfigurasi awal pukul 00.05 WIB, diverifikasi lewat daftar event Lumen.
+- [x] Jadwalkan rekap di [Console Kernel](../app/Console/Kernel.php) setiap tanggal 1 pukul 10.00 WIB untuk STAFF dan tanggal 15 pukul 23.59 WIB untuk SUPERVISOR, termasuk hari libur.
+- [x] Saat otomatisasi payroll aktif, jalankan pembuatan header hanya jika rekap berhasil (exit code 0). Gunakan grade dan bulan awal yang sama. Jika ada karyawan gagal, perbaiki rekap sebelum menjalankan ulang payroll.
 - [x] Pastikan command dapat dijalankan ulang untuk periode tertentu dan hanya menambah kelompok yang belum ada.
 - [ ] Uji di lingkungan pengujian dan bandingkan dengan daftar kelompok manual HRD sebelum mengaktifkan scheduler produksi.
 
-**Contoh eksekusi 1 Januari 2027**
+**Contoh eksekusi Januari 2027**
 
 | Kelompok | `periode_payroll` | Rentang kerja |
 |---|---|---|
 | Staff | `2026-12` | 1–31 Desember 2026 |
 | SPV | `2026-12` | 16 Desember 2026–15 Januari 2027 |
 
-Kunci SPV mengikuti bulan tanggal 16. Pada tanggal 1, periode SPV masih berjalan. Jangan memakai periode SPV terakhir yang sudah ditutup untuk memilih bulan header. Rekap final SPV belum tersedia saat itu.
+Kunci SPV mengikuti bulan tanggal 16. Scheduler mengirim `--bulan=2026-12` pada 15 Januari karena resolver manual baru menganggap periode itu selesai pada tanggal 16. Periksa absensi yang masuk setelah rekap, terutama shift lintas tengah malam.
 
 ### Keputusan yang masih diperlukan sebelum aktivasi
 
 - [ ] Pastikan penanganan Staff Contract yang keluar dan batas tanggal keluar untuk setiap kelompok. Cek kasus yang sebelumnya terlihat di bulan keluar dan bulan berikutnya agar tidak terhitung dua kali.
-- [ ] Tentukan cara memeriksa ulang kelompok SPV yang baru muncul pada tanggal 1–15, termasuk SPV Exit.
+- [x] Hitung kelompok SPV termasuk SPV Exit saat rekap tanggal 15.
 - [ ] Tentukan penanganan header lama yang ambigu. SPV lama dan SPV reguler baru bisa sama-sama memiliki H+ NULL dan `is_exit = 0`. Dua kolom ini tidak membuktikan asal header.
 
 ### Checklist selesai Step 1
@@ -103,7 +104,9 @@ php artisan migrate --path=database/migrations/2026_12_22_000001_add_group_field
 php artisan payroll:generate-headers --dry-run
 ```
 
-Aktifkan `PAYROLL_HEADER_AUTO_GENERATE=true` pada environment yang menjalankan `schedule:run` setiap menit. Default nonaktif. Untuk mengisi kelompok yang terlewat, jalankan `php artisan payroll:generate-headers --period=2026-12` setelah meninjau simulasi periode yang sama. Command tanpa `--dry-run` menulis header dan mencatat ringkasan di log. Untuk menghentikan otomatisasi, ubah flag menjadi `false`. Simpan cadangan sebelum rollback skema karena kedua kolom akan hilang.
+Pastikan server menjalankan `schedule:run` tiap menit dan tidak menjalankan cron STAFF langsung secara ganda. Jadwal absensi aktif terpisah dari flag payroll. Setelah migration dan validasi, aktifkan `PAYROLL_HEADER_AUTO_GENERATE=true` untuk menjalankan payroll setelah absensi. Nilai default `false` hanya menonaktifkan payroll.
+
+Untuk mengisi kelompok yang terlewat, tinjau `php artisan payroll:generate-headers --period=2026-12 --grade=SUPERVISOR --dry-run` lalu hapus `--dry-run` untuk menyimpan. Gunakan `--grade=STAFF` untuk Staff. Tanpa grade, command manual tetap memproses kedua kelompok. Simpan cadangan sebelum rollback skema karena kedua kolom akan hilang.
 
 ## Step 2 — Menyaring karyawan saat HRD memilih Generate Data
 

@@ -76,6 +76,26 @@ class PayrollHeaderGeneratorServiceTest extends TestCase
             ->map(static fn ($value) => (int) $value)->all());
     }
 
+    public function testMonthlyRunsOnlyCreateHeadersForTheirOwnGrade(): void
+    {
+        $this->employee(2);
+        $this->employee(null, 'Permanent', null, 'SUPERVISOR');
+        $this->employee(null, 'Permanent', '2027-01-15', 'SPV');
+
+        $staff = $this->service->generate('2026-12', false, 'STAFF');
+        $this->assertSame(['STAFF - Permanent H+2'], array_column($staff['groups'], 'label'));
+        $spv = $this->service->generate('2026-12', false, 'SPV');
+        $this->assertSame(['SPV - Regular', 'SPV - Exit'], array_column($spv['groups'], 'label'));
+        $this->assertSame(2, $this->service->generate('2026-12', false, 'SUPERVISOR')['skipped']);
+        $this->assertSame(3, $this->db->table('payroll_header')->count());
+    }
+
+    public function testInvalidGradeDoesNotFallBackToAllEmployees(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->service->generate('2026-12', false, 'INVALID');
+    }
+
     public function testExitAndSupervisorCutoff(): void
     {
         $this->employee(null, 'Permanent', '2026-12-31');
