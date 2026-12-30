@@ -7,6 +7,7 @@ use App\Models\Colorimetri;
 use App\Models\DataLapanganAir;
 use App\Models\Gravimetri;
 use App\Models\HasilAnalisaAir;
+use App\Models\HasilDirectUdara;
 use App\Models\MasterBakumutu;
 use App\Models\OrderDetail;
 use App\Models\Parameter;
@@ -117,7 +118,7 @@ class WsFinalApprovalService
         // Bypass untuk subkategori Udara Lingkungan Kerja, Udara Lingkungan Hidup / Udara Ambient, dan Emisi Sumber Tidak Bergerak
         // Perkecualian khusus untuk parameter Ergonomi, Legionella, & Gelombang Elektro/Mikro agar tetap diproses
         $isException = $orderDetail->kategori_3 && (
-            str_contains(strtolower($orderDetail->kategori_3), 'ergonomi') || 
+            str_contains(strtolower($orderDetail->kategori_3), 'ergonomi') ||
             str_contains(strtolower((string)$orderDetail->parameter), 'ergonomi') ||
             str_contains(strtolower((string)$orderDetail->parameter), 'psikologi') ||
             str_contains(strtolower((string)$orderDetail->parameter), 'legionella') ||
@@ -126,9 +127,9 @@ class WsFinalApprovalService
         );
 
         if (!$isException && $orderDetail->kategori_3 && (
-            str_contains(strtolower($orderDetail->kategori_3), 'lingkungan kerja') || 
-            str_contains(strtolower($orderDetail->kategori_3), 'lingkungan hidup') || 
-            str_contains(strtolower($orderDetail->kategori_3), 'ambient') || 
+            str_contains(strtolower($orderDetail->kategori_3), 'lingkungan kerja') ||
+            str_contains(strtolower($orderDetail->kategori_3), 'lingkungan hidup') ||
+            str_contains(strtolower($orderDetail->kategori_3), 'ambient') ||
             str_contains(strtolower($orderDetail->kategori_3), 'tidak bergerak')
         )) {
             return;
@@ -189,9 +190,9 @@ class WsFinalApprovalService
 
         // Bypass untuk subkategori Udara Lingkungan Kerja, Udara Lingkungan Hidup / Udara Ambient, dan Emisi Sumber Tidak Bergerak
         if ($orderDetail->kategori_3 && (
-            str_contains(strtolower($orderDetail->kategori_3), 'lingkungan kerja') || 
-            str_contains(strtolower($orderDetail->kategori_3), 'lingkungan hidup') || 
-            str_contains(strtolower($orderDetail->kategori_3), 'ambient') || 
+            str_contains(strtolower($orderDetail->kategori_3), 'lingkungan kerja') ||
+            str_contains(strtolower($orderDetail->kategori_3), 'lingkungan hidup') ||
+            str_contains(strtolower($orderDetail->kategori_3), 'ambient') ||
             str_contains(strtolower($orderDetail->kategori_3), 'tidak bergerak')
         )) {
             return;
@@ -211,7 +212,7 @@ class WsFinalApprovalService
         // Bypass untuk subkategori Udara Lingkungan Kerja, Udara Lingkungan Hidup / Udara Ambient, dan Emisi Sumber Tidak Bergerak
         // Perkecualian khusus untuk parameter Ergonomi, Legionella, & Gelombang Elektro/Mikro agar tetap diproses
         $isException = $orderDetail->kategori_3 && (
-            str_contains(strtolower($orderDetail->kategori_3), 'ergonomi') || 
+            str_contains(strtolower($orderDetail->kategori_3), 'ergonomi') ||
             str_contains(strtolower((string)$orderDetail->parameter), 'ergonomi') ||
             str_contains(strtolower((string)$orderDetail->parameter), 'psikologi') ||
             str_contains(strtolower((string)$orderDetail->parameter), 'legionella') ||
@@ -220,9 +221,9 @@ class WsFinalApprovalService
         );
 
         if (!$isException && $orderDetail->kategori_3 && (
-            str_contains(strtolower($orderDetail->kategori_3), 'lingkungan kerja') || 
-            str_contains(strtolower($orderDetail->kategori_3), 'lingkungan hidup') || 
-            str_contains(strtolower($orderDetail->kategori_3), 'ambient') || 
+            str_contains(strtolower($orderDetail->kategori_3), 'lingkungan kerja') ||
+            str_contains(strtolower($orderDetail->kategori_3), 'lingkungan hidup') ||
+            str_contains(strtolower($orderDetail->kategori_3), 'ambient') ||
             str_contains(strtolower($orderDetail->kategori_3), 'tidak bergerak')
         )) {
             return;
@@ -496,9 +497,20 @@ class WsFinalApprovalService
 
         // Eager load semua relasi LHP untuk performa maksimal (menghindari N+1 query)
         $orderDetails->load([
-            'lhps_air', 'lhps_padatan', 'lhps_emisi', 'lhps_emisi_c', 'lhps_emisi_isokinetik',
-            'lhps_getaran', 'lhps_kebisingan', 'lhps_kebisingan_personal', 'lhps_ling',
-            'lhps_medanlm', 'lhps_pencahayaan', 'lhps_sinaruv', 'lhps_iklim', 'lhps_swab_udara',
+            'lhps_air',
+            'lhps_padatan',
+            'lhps_emisi',
+            'lhps_emisi_c',
+            'lhps_emisi_isokinetik',
+            'lhps_getaran',
+            'lhps_kebisingan',
+            'lhps_kebisingan_personal',
+            'lhps_ling',
+            'lhps_medanlm',
+            'lhps_pencahayaan',
+            'lhps_sinaruv',
+            'lhps_iklim',
+            'lhps_swab_udara',
             'lhps_microbiologi'
         ]);
 
@@ -538,10 +550,10 @@ class WsFinalApprovalService
                         continue;
                     }
 
-                    $parameterLab = $lhpDetail->parameter_lab 
-                        ?? $lhpDetail->parameter 
-                        ?? $lhpDetail->param 
-                        ?? $lhpDetail->parameter_uji 
+                    $parameterLab = $lhpDetail->parameter_lab
+                        ?? $lhpDetail->parameter
+                        ?? $lhpDetail->param
+                        ?? $lhpDetail->parameter_uji
                         ?? null;
 
                     if ($parameterLab === null || trim((string)$parameterLab) === '') {
@@ -568,11 +580,11 @@ class WsFinalApprovalService
                     } elseif (isset($lhpDetail->hasil) && trim((string)$lhpDetail->hasil) !== '' && trim((string)$lhpDetail->hasil) !== '-') {
                         $hasil = $lhpDetail->hasil;
                     } else {
-                        $hasil = $lhpDetail->hasil_terkoreksi 
-                            ?? $lhpDetail->terkoreksi 
-                            ?? $lhpDetail->hasil_uji 
-                            ?? $lhpDetail->C 
-                            ?? $lhpDetail->hasil 
+                        $hasil = $lhpDetail->hasil_terkoreksi
+                            ?? $lhpDetail->terkoreksi
+                            ?? $lhpDetail->hasil_uji
+                            ?? $lhpDetail->C
+                            ?? $lhpDetail->hasil
                             ?? '';
                     }
 
@@ -615,10 +627,10 @@ class WsFinalApprovalService
                             continue;
                         }
 
-                        $parameterLab = $lhpCustom->parameter_lab 
-                            ?? $lhpCustom->parameter 
-                            ?? $lhpCustom->param 
-                            ?? $lhpCustom->parameter_uji 
+                        $parameterLab = $lhpCustom->parameter_lab
+                            ?? $lhpCustom->parameter
+                            ?? $lhpCustom->param
+                            ?? $lhpCustom->parameter_uji
                             ?? null;
 
                         if ($parameterLab === null || trim((string)$parameterLab) === '') {
@@ -645,11 +657,11 @@ class WsFinalApprovalService
                         } elseif (isset($lhpCustom->hasil) && trim((string)$lhpCustom->hasil) !== '' && trim((string)$lhpCustom->hasil) !== '-') {
                             $hasil = $lhpCustom->hasil;
                         } else {
-                            $hasil = $lhpCustom->hasil_terkoreksi 
-                                ?? $lhpCustom->terkoreksi 
-                                ?? $lhpCustom->hasil_uji 
-                                ?? $lhpCustom->C 
-                                ?? $lhpCustom->hasil 
+                            $hasil = $lhpCustom->hasil_terkoreksi
+                                ?? $lhpCustom->terkoreksi
+                                ?? $lhpCustom->hasil_uji
+                                ?? $lhpCustom->C
+                                ?? $lhpCustom->hasil
                                 ?? '';
                         }
 
@@ -697,7 +709,7 @@ class WsFinalApprovalService
 
             if ($isErgonomi) {
                 $paramsArray = self::arrayValue($detail->parameter);
-                
+
                 // Fallback jika array parameter di order detail kosong, coba cari di lhps_ergonomi_header
                 if (empty($paramsArray) && class_exists(\App\Models\LhpsErgonomiHeader::class)) {
                     $ergonomiHeader = \App\Models\LhpsErgonomiHeader::where('no_sampel', $detail->no_sampel)
@@ -785,9 +797,9 @@ class WsFinalApprovalService
         $history = null;
         if (!empty($sampleAndLhpNumbers)) {
             $history = DB::table('history_app_reject')
-                ->where(function($query) use ($sampleAndLhpNumbers) {
+                ->where(function ($query) use ($sampleAndLhpNumbers) {
                     $query->whereIn('no_sampel', $sampleAndLhpNumbers)
-                          ->orWhereIn('no_lhp', $sampleAndLhpNumbers);
+                        ->orWhereIn('no_lhp', $sampleAndLhpNumbers);
                 })
                 ->where('status', 'approve')
                 ->where('menu', 'like', '%WS Final%')
@@ -1142,13 +1154,13 @@ class WsFinalApprovalService
             $firstRow = $rows->first();
             $kategori2 = isset($firstRow->kategori_2) ? strtolower($firstRow->kategori_2) : '';
             $kategori3 = isset($firstRow->kategori_3) ? strtolower($firstRow->kategori_3) : '';
-            
+
             // Bypass subkategori yang dilarang diotak-atik karena sudah produksi
             // Perkecualian khusus untuk parameter Ergonomi & Gelombang Elektro agar tetap dihitung progress CFR-nya
             $isBypassedSubcategory = (
-                str_contains($kategori3, 'lingkungan kerja') || 
-                str_contains($kategori3, 'lingkungan hidup') || 
-                str_contains($kategori3, 'ambient') || 
+                str_contains($kategori3, 'lingkungan kerja') ||
+                str_contains($kategori3, 'lingkungan hidup') ||
+                str_contains($kategori3, 'ambient') ||
                 str_contains($kategori3, 'tidak bergerak') ||
                 str_contains($kategori3, 'isokinetik')
             ) && !(
@@ -1191,7 +1203,7 @@ class WsFinalApprovalService
                     if ($cfr && isset($orderDetailsByCfr[$cfr])) {
                         $cfrDetails = $orderDetailsByCfr[$cfr];
                         $row->no_sampel = $cfrDetails->pluck('no_sampel')->unique()->implode(', ');
-                        
+
                         // Update tanggal_sampling dan tanggal_terima agar mencakup seluruh sampel CFR
                         $row->tanggal_sampling = $cfrDetails->pluck('tanggal_sampling')->filter()->unique()->implode(', ');
                         $row->tanggal_terima = $cfrDetails->pluck('tanggal_terima')->filter()->unique()->implode(', ');
@@ -1258,7 +1270,7 @@ class WsFinalApprovalService
         }
 
         return collect(explode(',', (string) $value))
-            ->map(fn ($sample) => trim($sample))
+            ->map(fn($sample) => trim($sample))
             ->filter()
             ->values()
             ->all();
@@ -1743,7 +1755,8 @@ class WsFinalApprovalService
     {
         $value = self::stringValue($value);
 
-        if ($value !== null
+        if (
+            $value !== null
             && str_contains($value, 'Data By Customer')
             && preg_match('/\((.*?)\)/', $value, $matches)
         ) {
@@ -1849,8 +1862,18 @@ class WsFinalApprovalService
     private static function extractIsokinetikResult(Model $value): ?string
     {
         $result = self::extractFirstFilledAttribute($value, [
-            'f_koreksi_c', 'f_koreksi_c1', 'f_koreksi_c2', 'f_koreksi_c3', 'f_koreksi_c4', 'f_koreksi_c5',
-            'C', 'C1', 'C2', 'C3', 'C4', 'C5',
+            'f_koreksi_c',
+            'f_koreksi_c1',
+            'f_koreksi_c2',
+            'f_koreksi_c3',
+            'f_koreksi_c4',
+            'f_koreksi_c5',
+            'C',
+            'C1',
+            'C2',
+            'C3',
+            'C4',
+            'C5',
         ]);
 
         if ($result !== null) {
@@ -2061,8 +2084,7 @@ class WsFinalApprovalService
         OrderDetail $orderDetail,
         string $parameterLab,
         ?Model $source = null
-    ): ?string
-    {
+    ): ?string {
         $headerParameters = collect(self::arrayValue($orderDetail->parameter))
             ->map(function ($parameter) {
                 $value = self::stringValue($parameter) ?: '';
@@ -2084,7 +2106,8 @@ class WsFinalApprovalService
             ? self::numericValue($source->getAttribute('id_parameter'))
             : null;
 
-        if ($sourceParameterId !== null
+        if (
+            $sourceParameterId !== null
             && $headerParameters->contains('id', $sourceParameterId)
         ) {
             return self::parameterRegulationName($sourceParameterId);
@@ -2346,7 +2369,6 @@ class WsFinalApprovalService
                 'message' => 'Data hasbeen Approved.!',
                 'status'  => 200,
             ];
-
         } catch (\Throwable $e) {
             DB::rollBack();
             return [
@@ -2383,13 +2405,13 @@ class WsFinalApprovalService
             $parameterArray = self::arrayValue($orderDetail->parameter);
             $totalParameter = count($parameterArray);
             $approvedParameters = WsFinalApprovalDetail::where('no_sampel', $orderDetail->no_sampel)->count();
-            
+
             $isApproved = ($totalParameter > 0 && $approvedParameters >= $totalParameter);
 
             $headerId = self::upsertHeader($orderDetail, [
                 'is_approved' => $isApproved ? 1 : 0,
                 'approved_by' => self::limit($karyawan, 100),
-                'approved_at' => $isApproved ? Carbon::now() : null, 
+                'approved_at' => $isApproved ? Carbon::now() : null,
             ]);
 
             $parameterLab = is_object($data) ? ($data->parameter ?? null) : ($data['parameter'] ?? null);
@@ -2485,7 +2507,7 @@ class WsFinalApprovalService
                         ->delete();
                 }
             }
-            
+
             DB::commit();
 
             return [
@@ -2494,7 +2516,6 @@ class WsFinalApprovalService
                 'header_id' => $headerId,
                 'status'    => 200
             ];
-
         } catch (\Throwable $th) {
             DB::rollBack();
             return [
@@ -2504,5 +2525,219 @@ class WsFinalApprovalService
             ];
         }
     }
-}
 
+    private static function buildDirectUdaraSnapshot(
+        HasilDirectUdara $direct,
+        OrderDetail $orderDetail,
+        ?string $actor = null
+    ): array {
+        $hasilAnalisa = is_array($direct->hasil_analisa) ? $direct->hasil_analisa : [];
+        $hasilKoreksi = is_array($direct->hasil_analisa_koreksi) ? $direct->hasil_analisa_koreksi : [];
+        $evaluasiTc   = is_array($direct->evaluasi_tc) ? $direct->evaluasi_tc : [];
+
+        $legacyWs = $direct->legacy_ws_value_udara_id
+            ? \App\Models\WsValueUdara::find($direct->legacy_ws_value_udara_id)
+            : null;
+
+        $nab      = $evaluasiTc['nab'] ?? ($hasilAnalisa['nab'] ?? ($legacyWs->nab ?? null));
+        $tindakan = $evaluasiTc['tindakan'] ?? ($legacyWs->tindakan ?? null);
+        $satuan   = $hasilKoreksi['satuan'] ?? ($hasilAnalisa['satuan'] ?? ($legacyWs->satuan ?? null));
+
+        return [
+            'source'                   => 'hasil_direct_udara',
+            'id_hasil_direct_udara'    => (int) $direct->id,
+            'id_order_detail'          => (int) $direct->id_order_detail,
+            'no_sampel'                => $orderDetail->no_sampel,
+            'no_lhp'                   => $orderDetail->cfr,
+            'id_parameter'             => (int) $direct->id_parameter,
+            'parameter'                => $direct->nama_parameter,
+            'kode_menu'                => $direct->kode_menu,
+            'kelompok_hasil'           => $direct->kelompok_hasil,
+            'legacy_header_type'       => $direct->legacy_header_type,
+            'legacy_header_id'         => $direct->legacy_header_id,
+            'legacy_ws_value_udara_id' => $direct->legacy_ws_value_udara_id,
+            'input_fdl'                => is_array($direct->input_fdl) ? $direct->input_fdl : [],
+            'hasil_analisa'            => $hasilAnalisa,
+            'tipe_koreksi'             => $direct->tipe_koreksi,
+            'input_koreksi'            => is_array($direct->input_koreksi) ? $direct->input_koreksi : [],
+            'hasil_analisa_koreksi'    => $hasilKoreksi,
+            'evaluasi_tc'              => array_merge($evaluasiTc, [
+                'nab'      => $nab,
+                'tindakan' => $tindakan,
+            ]),
+            'nab'                      => $nab,
+            'tindakan'                 => $tindakan,
+            'satuan'                   => $satuan,
+            'note'                     => $direct->note,
+            'approved_tc_by'           => $direct->approved_tc_by ?: $actor,
+            'approved_tc_at'           => $direct->approved_tc_at ?: Carbon::now()->format('Y-m-d H:i:s'),
+        ];
+    }
+
+    private static function extractDirectUdaraHasil(array $snapshot): string
+    {
+        $koreksi = is_array($snapshot['hasil_analisa_koreksi'] ?? null) ? $snapshot['hasil_analisa_koreksi'] : [];
+        $analisa = is_array($snapshot['hasil_analisa'] ?? null) ? $snapshot['hasil_analisa'] : [];
+
+        $candidates = [
+            $koreksi['hasil1'] ?? null,
+            $koreksi['hasil2'] ?? null,
+            $koreksi['hasil3'] ?? null,
+            $analisa['hasil1'] ?? null,
+            $analisa['leq'] ?? null,
+            $analisa['hasil_asli'] ?? null,
+            $analisa['hasil2'] ?? null,
+            $analisa['hasil3'] ?? null,
+        ];
+
+        foreach ($candidates as $value) {
+            if ($value === null || $value === '' || $value === []) {
+                continue;
+            }
+
+            return is_array($value)
+                ? (json_encode($value, JSON_UNESCAPED_UNICODE) ?: '')
+                : trim((string) $value);
+        }
+
+        return '';
+    }
+
+    public static function approveDirectUdara(
+        HasilDirectUdara $direct,
+        ?string $karyawan = null,
+        ?OrderDetail $orderDetail = null
+    ): array {
+        $orderDetail = $orderDetail
+            ?: ($direct->id_order_detail ? OrderDetail::where('id', $direct->id_order_detail)->first() : null)
+            ?: ($direct->no_sampel ? self::findOrderDetail((string) $direct->no_sampel) : null);
+
+        if (!$orderDetail) {
+            return ['success' => false, 'message' => 'Order Detail tidak ditemukan.', 'status' => 404];
+        }
+
+        $parameterLab = self::stringValue($direct->nama_parameter)
+            ?: ($direct->id_parameter ? self::stringValue(Parameter::where('id', $direct->id_parameter)->value('nama_lab')) : null);
+
+        if ($parameterLab === null) {
+            return ['success' => false, 'message' => 'Parameter hasil direct tidak ditemukan.', 'status' => 422];
+        }
+
+        $headerId = self::upsertHeader($orderDetail);
+        if ($headerId === 0) {
+            return ['success' => false, 'message' => 'Gagal menyimpan ws_final_approval_header.', 'status' => 500];
+        }
+
+        $actor = $karyawan ?: ($direct->approved_tc_by ?: self::currentUserName());
+        $isApproved = (int) $direct->is_active === 1 && (int) $direct->lhps === 1;
+
+        if (!$isApproved) {
+            WsFinalApprovalDetail::where('ws_final_approval_header_id', $headerId)
+                ->where('no_sampel', $orderDetail->no_sampel)
+                ->where('parameter_lab', self::limit($parameterLab, 70))
+                ->delete();
+
+            self::refreshApprovalStatusFromDetails($headerId, self::lhpOrderDetails($orderDetail), $actor);
+
+            return [
+                'success'   => true,
+                'message'   => 'Snapshot approval berhasil dibatalkan.',
+                'header_id' => $headerId,
+                'status'    => 200,
+            ];
+        }
+
+        $parameterRegulasi = ($direct->id_parameter ? self::parameterRegulationName((int) $direct->id_parameter) : null)
+            ?: self::findParameterRegulasi($orderDetail, $parameterLab)
+            ?: $parameterLab;
+
+        $snapshot = self::buildDirectUdaraSnapshot($direct, $orderDetail, $actor);
+        $hasil    = self::extractDirectUdaraHasil($snapshot);
+        $approvedAt = $direct->approved_tc_at
+            ? Carbon::parse($direct->approved_tc_at)->format('Y-m-d H:i:s')
+            : Carbon::now()->format('Y-m-d H:i:s');
+
+        WsFinalApprovalDetail::updateOrInsert([
+            'ws_final_approval_header_id' => $headerId,
+            'no_sampel'                   => $orderDetail->no_sampel,
+            'parameter_lab'               => self::limit($parameterLab, 70),
+        ], [
+            'parameter_regulasi' => self::limit($parameterRegulasi, 100),
+            'hasil'              => self::limit($hasil, 50),
+            'snapshot'           => self::jsonValue($snapshot),
+            'approved_by'        => self::limit($actor, 255),
+            'approved_at'        => $approvedAt,
+            'is_active'          => 1,
+        ]);
+
+        self::refreshApprovalStatusFromDetails($headerId, self::lhpOrderDetails($orderDetail), $actor);
+
+        return [
+            'success'   => true,
+            'message'   => 'Snapshot approval berhasil disimpan.',
+            'header_id' => $headerId,
+            'status'    => 200,
+        ];
+    }
+
+    public static function approveDirectUdaraBatch(
+        iterable $directs,
+        ?string $karyawan = null,
+        $orderDetails = null
+    ): void {
+        $byId     = collect();
+        $bySample = collect();
+
+        if ($orderDetails !== null) {
+            $items    = collect($orderDetails)->filter(fn ($item) => $item instanceof OrderDetail);
+            $byId     = $items->keyBy('id');
+            $bySample = $items->keyBy('no_sampel');
+        }
+
+        foreach ($directs as $direct) {
+            if (!$direct instanceof HasilDirectUdara) {
+                continue;
+            }
+
+            $orderDetail = $byId->get($direct->id_order_detail)
+                ?: $bySample->get($direct->no_sampel);
+
+            self::approveDirectUdara($direct, $karyawan, $orderDetail);
+        }
+    }
+
+    public static function rejectDirectUdara(
+        HasilDirectUdara $direct,
+        ?OrderDetail $orderDetail = null
+    ): void {
+        $orderDetail = $orderDetail
+            ?: ($direct->id_order_detail ? OrderDetail::where('id', $direct->id_order_detail)->first() : null)
+            ?: ($direct->no_sampel ? self::findOrderDetail((string) $direct->no_sampel) : null);
+
+        if (!$orderDetail) {
+            return;
+        }
+
+        $parameterLab = self::stringValue($direct->nama_parameter)
+            ?: ($direct->id_parameter ? self::stringValue(Parameter::where('id', $direct->id_parameter)->value('nama_lab')) : null);
+
+        if ($parameterLab === null) {
+            return;
+        }
+
+        $header = DB::table('ws_final_approval_header')
+            ->where('no_lhp', $orderDetail->cfr)
+            ->first();
+
+        if (!$header) {
+            return;
+        }
+
+        WsFinalApprovalDetail::where('ws_final_approval_header_id', $header->id)
+            ->where('no_sampel', $orderDetail->no_sampel)
+            ->where('parameter_lab', self::limit($parameterLab, 70))
+            ->delete();
+
+        self::refreshApprovalStatusFromDetails((int) $header->id, self::lhpOrderDetails($orderDetail), null);
+    }
+}
