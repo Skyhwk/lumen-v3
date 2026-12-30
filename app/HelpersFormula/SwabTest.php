@@ -40,10 +40,6 @@ class SwabTest
 				$hasil3 = ((($n * $f) / ($a / 25)) * $d) * $fp;
 	
 				$hasil4 = ((($n * $f) / ($a / 10000)) * $d) * $fp;
-				$rumus = $this->formatHasilSwab($rumus, $mdl);
-				$hasil2 = $this->formatHasilSwab($hasil2, $mdl);
-				$hasil3 = $this->formatHasilSwab($hasil3, $mdl);
-				$hasil4 = $this->formatHasilSwab($hasil4, $mdl);
 
 				$satuan = 'CFU/cm2';
 				$processed = [
