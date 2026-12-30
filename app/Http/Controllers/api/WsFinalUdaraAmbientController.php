@@ -193,6 +193,7 @@ class WsFinalUdaraAmbientController extends Controller
 					->select('id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approve', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active')
 					->addSelect(DB::raw("'direct' as data_type"))
 					->get();
+				$directData = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($directData);
 
 				$lingkunganData = LingkunganHeader::with('ws_value_linkungan')
 					->where('no_sampel', $request->no_sampel)
@@ -202,6 +203,7 @@ class WsFinalUdaraAmbientController extends Controller
 					->select('id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approved', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active')
 					->addSelect(DB::raw("'lingkungan' as data_type"))
 					->get();
+				$lingkunganData = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($lingkunganData);
 				$subkontrak = Subkontrak::with(['ws_value_linkungan'])
 					->where('no_sampel', $request->no_sampel)
 					->where('is_approve', 1)
@@ -275,6 +277,7 @@ class WsFinalUdaraAmbientController extends Controller
 					->where('is_approved', 1)
 					->where('status', 0)
 					->get();
+				$data = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($data);
 				foreach ($data as $item) {
 					$kategori = $item->data_lapangan->kategori;
 					$item->jenis_pengukuran = ($kategori == 'Pencahayaan Umum') ? 'umum' : 'lokal';
@@ -286,7 +289,8 @@ class WsFinalUdaraAmbientController extends Controller
 				$data = IklimHeader::with(['iklim_panas', 'iklim_dingin', 'ws_udara'])
 					->where('no_sampel', $request->no_sampel)
 					->where('is_approve', 1)
-					->where('status', 0);
+					->where('status', 0)->get();
+				$data = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($data);
 
 				return Datatables::of($data)->make(true);
 			} else if (in_array($request->kategori, $this->categoryGetaran)) {
@@ -1429,12 +1433,14 @@ class WsFinalUdaraAmbientController extends Controller
 					$udara = LingkunganHeader::with('ws_value_linkungan')
 						->where('no_sampel', $request->no_sampel)
 						->where('is_active', 1)->first();
+					$udara = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($udara);
 
 					return $this->handleLingkungan($request, $no_sampel, $parameter, $hasil_c, $hasil_c1, $hasil_c2, $udara, $faktor_koreksi);
 				case '27':
 					$udara = LingkunganHeader::with('ws_value_linkungan')
 						->where('no_sampel', $request->no_sampel)
 						->where('is_active', 1)->first();
+					$udara = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($udara);
 
 					return $this->handleLingkungan($request, $no_sampel, $parameter, $hasil_c, $hasil_c1, $hasil_c2, $udara, $faktor_koreksi);
 

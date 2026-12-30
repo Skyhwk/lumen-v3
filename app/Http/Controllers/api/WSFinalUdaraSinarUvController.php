@@ -556,6 +556,7 @@ class WSFinalUdaraSinarUvController extends Controller
 
 
                 ->get();
+            $directData = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($directData);
 
 
 
@@ -580,6 +581,7 @@ class WSFinalUdaraSinarUvController extends Controller
 
 
                 ->get();
+            $lingkunganData = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($lingkunganData);
 
 
             $subkontrak = Subkontrak::with(['ws_value_linkungan'])
@@ -3171,6 +3173,7 @@ class WSFinalUdaraSinarUvController extends Controller
 
 
                         ->where('is_active', 1)->first();
+                    $udara = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($udara);
 
 
 
@@ -3189,6 +3192,7 @@ class WSFinalUdaraSinarUvController extends Controller
 
 
                         ->where('is_active', 1)->first();
+                    $udara = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($udara);
 
 
 

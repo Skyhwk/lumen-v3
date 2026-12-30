@@ -377,6 +377,7 @@ class WsFinalUdaraUdaraUmumController extends Controller
 					->addSelect(DB::raw("'direct' as data_type"))
 
 					->get();
+				$directData = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($directData);
 
 
 
@@ -393,6 +394,7 @@ class WsFinalUdaraUdaraUmumController extends Controller
 					->addSelect(DB::raw("'lingkungan' as data_type"))
 
 					->get();
+				$lingkunganData = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($lingkunganData);
 
 				$subkontrak = Subkontrak::with(['ws_value_linkungan'])
 
@@ -533,6 +535,7 @@ class WsFinalUdaraUdaraUmumController extends Controller
 					->where('status', 0)
 
 					->get();
+				$data = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($data);
 
 				foreach ($data as $item) {
 
@@ -556,7 +559,8 @@ class WsFinalUdaraUdaraUmumController extends Controller
 
 					->where('is_approve', 1)
 
-					->where('status', 0);
+					->where('status', 0)->get();
+				$data = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($data);
 
 
 
@@ -2815,6 +2819,7 @@ class WsFinalUdaraUdaraUmumController extends Controller
 						->where('no_sampel', $request->no_sampel)
 
 						->where('is_active', 1)->first();
+					$udara = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($udara);
 
 
 
@@ -2827,6 +2832,7 @@ class WsFinalUdaraUdaraUmumController extends Controller
 						->where('no_sampel', $request->no_sampel)
 
 						->where('is_active', 1)->first();
+					$udara = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($udara);
 
 
 

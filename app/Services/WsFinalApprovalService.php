@@ -1037,6 +1037,8 @@ class WsFinalApprovalService
                     $approvedBySample->put($sample, $parameters);
                 });
         }
+
+        app(HasilDirectUdaraReader::class)->reconcileProgress($orderDetails, $approvedBySample);
     }
 
     private static function kpgiFieldSamples($orderDetails): array
