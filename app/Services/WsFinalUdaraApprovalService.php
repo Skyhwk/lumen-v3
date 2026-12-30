@@ -122,6 +122,13 @@ class WsFinalUdaraApprovalService
 
     public function resolveParameterSource(OrderDetail $order, array $parameter, ?Request $request = null): ?array
     {
+        if ($request && strtoupper((string) $request->sumber_hasil) === 'ANALIS') {
+            $analyst = $this->findAnalyst($order, $parameter, $request);
+            if ($analyst) {
+                return $analyst;
+            }
+        }
+
         $direct = $this->findDirect($order, $parameter, $request);
         if ($direct) {
             $menu = (string) $direct->kode_menu;
@@ -145,7 +152,7 @@ class WsFinalUdaraApprovalService
 
     public function syncParameterAction(Request $request, ?string $actor): void
     {
-        $order = $this->findOrder($request->no_sampel, $request->id_order_detail ?? null);
+        $order = $this->findOrder($request->no_sampel, $request->id_order_detail ?? $request->order_id ?? null);
         if (!$order) {
             return;
         }
@@ -168,7 +175,7 @@ class WsFinalUdaraApprovalService
 
     public function rejectParameterAction(Request $request, ?string $actor): void
     {
-        $order = $this->findOrder($request->no_sampel);
+        $order = $this->findOrder($request->no_sampel, $request->id_order_detail ?? $request->order_id ?? null);
         if (!$order && $request->id) {
             $header = $this->legacyHeaderFromRequest($request);
             if ($header) {
@@ -187,6 +194,11 @@ class WsFinalUdaraApprovalService
         $source = $this->resolveParameterSource($order, $parameter, $request);
         $this->rejectStoredSource($order, $parameter, $source, $actor, $request->note);
         $this->deleteParameterDetail($order, $parameter['parameter']);
+    }
+
+    public function deleteSelectedDetail(OrderDetail $order, string $parameter): void
+    {
+        $this->deleteParameterDetail($order, $parameter);
     }
 
     public function snapshotWorksheet(OrderDetail $order, ?string $actor, array $detailData = [], bool $requireReady = false): array
@@ -224,12 +236,18 @@ class WsFinalUdaraApprovalService
 
     public function markSampleApproved(OrderDetail $order, ?string $actor): void
     {
+        $lingkungan = app(WsFinalUdaraLingkunganHasilService::class)->isLingkunganOrder($order);
         foreach ($this->resolveOrderSources($order) as $source) {
             if (!$source['tested']) {
                 continue;
             }
-            $this->setLegacyLhps($source, true);
-            $this->syncStoredApproval($source, true, $actor, null);
+            if ($lingkungan && !$this->sourceLhpsApproved($source)) {
+                continue;
+            }
+            if (!$lingkungan) {
+                $this->setLegacyLhps($source, true);
+                $this->syncStoredApproval($source, true, $actor, null);
+            }
         }
         $this->snapshotWorksheet($order, $actor, [], false);
     }
@@ -357,8 +375,15 @@ class WsFinalUdaraApprovalService
             return null;
         }
 
-        if ($request && in_array((string) $request->data_type, ['hasil_direct_udara', 'direct_udara'], true) && $request->id) {
-            $row = HasilDirectUdara::where('id', $request->id)->where('is_active', 1)->first();
+        if ($request && strtoupper((string) $request->sumber_hasil) === 'ANALIS') {
+            return null;
+        }
+
+        if ($request && (strtoupper((string) $request->sumber_hasil) === 'DIRECT' || in_array((string) $request->data_type, ['hasil_direct_udara', 'direct_udara'], true)) && ($request->id_hasil || $request->id)) {
+            $row = HasilDirectUdara::where('id', $request->id_hasil ?: $request->id)
+                ->where('id_order_detail', $order->id)
+                ->where('is_active', 1)
+                ->first();
             if ($row) {
                 return $row;
             }
@@ -373,7 +398,12 @@ class WsFinalUdaraApprovalService
             return null;
         }
 
-        $row = $query->orderByDesc('id')->first();
+        $selected = (clone $query)->where('lhps', 1)->orderBy('id')->first();
+        if ($selected) {
+            return $selected;
+        }
+
+        $row = $query->orderBy('id')->first();
         if ($row) {
             return $row;
         }
@@ -404,18 +434,34 @@ class WsFinalUdaraApprovalService
 
     private function findAnalyst(OrderDetail $order, array $parameter, ?Request $request = null): ?array
     {
-        if ($this->analystReadEnabled() && $this->analystTableReady()) {
+        $lingkungan = app(WsFinalUdaraLingkunganHasilService::class)->isLingkunganOrder($order);
+        if (($this->analystReadEnabled() || $lingkungan) && $this->analystTableReady()) {
+            if ($request && strtoupper((string) $request->sumber_hasil) === 'DIRECT') {
+                return null;
+            }
             $query = HasilAnalisaUdara::where('id_order_detail', $order->id)
                 ->where('is_active', 1)
                 ->where('sumber_analisa', 'ANALIS');
-            if ($request && $request->data_type === 'hasil_analisa_udara' && $request->id) {
-                $query->where('id', $request->id);
-            } elseif (!empty($parameter['id_parameter'])) {
+            if ($request && (strtoupper((string) $request->sumber_hasil) === 'ANALIS' || $request->data_type === 'hasil_analisa_udara') && ($request->id_hasil || $request->id)) {
+                $query->where('id', $request->id_hasil ?: $request->id);
+                $row = $query->first();
+                if ($row) {
+                    return $this->sourceFromAnalyst($order, $row, $parameter);
+                }
+                $query = HasilAnalisaUdara::where('id_order_detail', $order->id)
+                    ->where('is_active', 1)
+                    ->where('sumber_analisa', 'ANALIS');
+            }
+            if (!empty($parameter['id_parameter'])) {
                 $query->where('id_parameter', $parameter['id_parameter']);
             } else {
                 $query->where('nama_parameter', $parameter['parameter']);
             }
-            $row = $query->orderByDesc('id')->first();
+            if ($lingkungan) {
+                $query->where('is_approved', 1)->where('jenis_analisa', '<>', 'OTHER');
+            }
+            $selected = (clone $query)->where('lhps', 1)->orderBy('id')->first();
+            $row = $selected ?: $query->orderBy('id')->first();
             if ($row) {
                 return $this->sourceFromAnalyst($order, $row, $parameter);
             }
@@ -531,6 +577,19 @@ class WsFinalUdaraApprovalService
 
     private function parameterApprovedAfterAction(array $source, Request $request): bool
     {
+        if ($request->filled('sumber_hasil')) {
+            if (!empty($source['direct'])) {
+                $direct = $source['direct']->fresh() ?: $source['direct'];
+                return (int) $direct->lhps === 1;
+            }
+            if (!empty($source['analyst_row'])) {
+                $analyst = $source['analyst_row']->fresh() ?: $source['analyst_row'];
+                return (int) $analyst->lhps === 1;
+            }
+
+            return $this->sourceLhpsApproved($source);
+        }
+
         $header = $this->legacyHeaderFromRequest($request);
         if ($header && Schema::hasColumn($header->getTable(), 'lhps')) {
             $header = $header->fresh() ?: $header;
@@ -572,7 +631,9 @@ class WsFinalUdaraApprovalService
             $direct->save();
         }
 
-        $analyst = $source['analyst_row'] ?? $this->matchingAnalystRowFromSource($source);
+        $analyst = ($source['tipe_sumber'] ?? '') === self::TIPE_DIRECT
+            ? null
+            : ($source['analyst_row'] ?? $this->matchingAnalystRowFromSource($source));
         if ($analyst) {
             $analyst->lhps = $approved ? 1 : 0;
             $analyst->approved_tc_by = $approved ? $actor : null;
@@ -586,7 +647,8 @@ class WsFinalUdaraApprovalService
     private function rejectStoredSource(OrderDetail $order, array $parameter, ?array $source, ?string $actor, ?string $note): void
     {
         $now = Carbon::now();
-        $direct = $source['direct'] ?? $this->findDirect($order, $parameter);
+        $tipe = $source['tipe_sumber'] ?? null;
+        $direct = ($tipe === self::TIPE_ANALYST) ? null : ($source['direct'] ?? $this->findDirect($order, $parameter));
         if ($direct) {
             $direct->is_approved = 0;
             $direct->lhps = 0;
@@ -600,7 +662,7 @@ class WsFinalUdaraApprovalService
             $direct->save();
         }
 
-        $analyst = $source['analyst_row'] ?? $this->matchingAnalystRow($order, $parameter);
+        $analyst = ($tipe === self::TIPE_DIRECT) ? null : ($source['analyst_row'] ?? $this->matchingAnalystRow($order, $parameter));
         if ($analyst) {
             $analyst->is_approved = 0;
             $analyst->lhps = 0;

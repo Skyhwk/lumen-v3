@@ -180,242 +180,8 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 	public function detail(Request $request)
 	{
 		try {
-			$parameters = json_decode(html_entity_decode($request->parameter), true);
-			$parameterArray = is_array($parameters) ? array_map('trim', explode(';', $parameters[0])) : [];
-
-
-			$directData = DirectLainHeader::with(['ws_udara'])
-				->where('no_sampel', $request->no_sampel)
-				->where('is_approve', 1)
-				->where('is_active', 1)
-				->where('status', 0)
-				->select('id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approve', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active')
-				->addSelect(DB::raw("'direct' as data_type"))
-				->get();
-			$directData = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($directData);
-
-			$lingkunganData = LingkunganHeader::with(['ws_udara', 'ws_value_linkungan'])
-				->where('no_sampel', $request->no_sampel)
-				->where('is_approved', 1)
-				->where('status', 0)
-				->where('is_active', 1)
-				->select('id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approved', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active', 'note')
-				->addSelect(DB::raw("'lingkungan' as data_type"))
-				->get();
-			$lingkunganData = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($lingkunganData);
-			$dustfallData = DustFallHeader::with(['ws_udara'])
-				->where('no_sampel', $request->no_sampel)
-				->where('is_approved', 1)
-				->where('is_active', 1)
-				->where('status', 0)
-				->select('id', 'no_sampel', 'id_parameter', 'parameter', 'lhps', 'is_approved', 'approved_by', 'approved_at', 'created_by', 'created_at', 'status', 'is_active')
-				->addSelect(DB::raw("'dustfall' as data_type"))
-				->get();
-			$subkontrak = Subkontrak::with(['ws_udara'])
-				->where('no_sampel', $request->no_sampel)
-				->where('is_approve', 1)
-				->where('is_active', 1)
-				->select('id', 'no_sampel', 'parameter', 'lhps', 'is_approve', 'approved_by', 'approved_at', 'created_by', 'created_at', 'lhps as status', 'is_active')
-				->addSelect(DB::raw("'subKontrak' as data_type"))
-				->get();
-			$partikulat = PartikulatHeader::with(['ws_udara'])
-				->where('no_sampel', $request->no_sampel)
-				->where('is_approve', 1)
-				->where('is_active', 1)
-				->select('id', 'no_sampel', 'parameter', 'lhps', 'is_approve', 'approved_by', 'approved_at', 'created_by', 'created_at', 'lhps as status', 'is_active')
-				->addSelect(DB::raw("'partikulat' as data_type"))
-				->get();
-			$partikulat = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($partikulat);
-
-
-
-			$combinedData = collect()
-				->merge($lingkunganData)
-				->merge($dustfallData)
-				->merge($subkontrak)
-				->merge($directData)
-				->merge($partikulat);
-
-
-			$processedData = $combinedData->map(function ($item) {
-				switch ($item->data_type) {
-					case 'lingkungan':
-						$item->source = 'Lingkungan';
-						break;
-					case 'subKontrak':
-						$item->source = 'Subkontrak';
-						break;
-					case 'direct':
-						$item->source = 'Direct Lain';
-						break;
-					case 'partikulat':
-						$item->source = 'Partikulat';
-						break;
-					case 'dustfall':
-						$item->source = 'Dust Fall';
-						break;
-				}
-				return $item;
-			});
-			$id_regulasi = $request->regulasi;
-			foreach ($processedData as $item) {
-
-				$dataLapangan = DetailLingkunganHidup::where('no_sampel', $item->no_sampel)
-					->select('durasi_pengambilan')
-					->where('parameter', $item->parameter)
-					->first();
-				$bakuMutu = MasterBakumutu::where("parameter", $item->parameter)
-					->where('id_regulasi', $id_regulasi)
-					->where('is_active', 1)
-					->select('baku_mutu', 'satuan', 'method', 'nama_header')
-					->first();
-				// dd($bakuMutu,  $item->id_parameter, $id_regulasi);
-				$item->durasi = $dataLapangan->durasi_pengambilan ?? null;
-				$item->satuan = $bakuMutu->satuan ?? null;
-				$item->baku_mutu = $bakuMutu->baku_mutu ?? null;
-				$item->method = $bakuMutu->method ?? null;
-				$item->nama_header = $bakuMutu->nama_header ?? null;
-				// dd($bakuMutu);
-			}
-
-            $getSatuan = new HelperSatuan;
-
-            $parameters = collect(json_decode($request->parameter))->map(fn($item) => ['id' => explode(";", $item)[0], 'parameter' => explode(";", $item)[1]]);
-            $mdlUdara = MdlUdaraService::loadForParameterIds($parameters->pluck('id'));
-            $getHasilUji = fn ($index, $parameterId, $hasilUji) => MdlUdaraService::formatHasilUjiForDisplay(
-                $hasilUji,
-                (int) $index,
-                $parameterId,
-                $mdlUdara
-            );
-
-			$parameterHasKoreksi = [
-				"SO2",
-				"SO2 (6 Jam)",
-				"SO2 (8 Jam)",
-				"SO2 (24 Jam)",
-				"NO2",
-				"NO2 (6 Jam)",
-				"NO2 (8 Jam)",
-				"NO2 (24 Jam)",
-				"O3",
-				"O3 (8 Jam)",
-				"TSP",
-				"TSP (6 Jam)",
-				"TSP (24 Jam)",
-				"TSP (8 Jam)",
-				"PM 10",
-				"PM 10 (8 Jam)",
-				"PM 10 (24 Jam)",
-				"PM 2.5 (8 Jam)",
-				"PM 2.5 (24 Jam)",
-				"PM 2.5",
-				"CO",
-				"C O",
-				"CO (24 Jam)",
-				"CO (8 Jam)",
-				"CO (6 Jam)",
-			];
-
-			return Datatables::of($processedData)
-				->addColumn('nilai_uji', function ($item) use ($getSatuan, $getHasilUji) {
-					// ambil satuan dan index (boleh null)
-					$satuan = $item->satuan ?? null;
-					$index  = $getSatuan->udara($satuan);
-
-					// pilih sumber hasil: ws_udara dulu, kalau ga ada pakai ws_value_linkungan
-					$source = $item->ws_udara ?? $item->ws_value_linkungan ?? null;
-					if (!$source) return 'noWs';
-
-					// pastikan array
-					$hasil = is_array($source) ? $source : $source->toArray();
-					// helper kecil: cek tersedia dan tidak kosong
-					$has = function ($key) use ($hasil) {
-						return isset($hasil[$key]) && $hasil[$key] !== null && $hasil[$key] !== '';
-					};
-
-					// jika index tidak diketahui, coba serangkaian fallback (dari paling prioritas ke paling umum)
-					if ($index === null) {
-						// 1) f_koreksi_c (tanpa nomor) lalu f_koreksi_c1..f_koreksi_c16
-						if ($has('f_koreksi_c')) return $getHasilUji(1, $item->id_parameter, $hasil['f_koreksi_c']);
-
-						for ($i = config('column_ws.ws_value_lingkungan.min'); $i <= config('column_ws.ws_value_lingkungan.max'); $i++) {
-							if ((int) $i === 0) continue;
-							$k = "f_koreksi_c{$i}";
-							if ($has($k)) return $getHasilUji($i + 1, $item->id_parameter, $hasil[$k]);
-						}
-
-
-						// 2) C (tanpa nomor) lalu C1..C16
-						if ($has('C')) return $getHasilUji(1, $item->id_parameter, $hasil['C']);
-						for ($i = config('column_ws.ws_value_lingkungan.min'); $i <= config('column_ws.ws_value_lingkungan.max'); $i++) {
-							$k = "C{$i}";
-							if ($has($k)) return $getHasilUji($i + 1, $item->id_parameter, $hasil[$k]);
-						}
-
-						// 3) f_koreksi_1..f_koreksi_17
-						for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
-							$k = "f_koreksi_{$i}";
-							if ($has($k)) return $getHasilUji($i, $item->id_parameter, $hasil[$k]);
-						}
-
-						// 4) hasil1..hasil17
-						for ($i = config('column_ws.ws_value_udara.min'); $i <= config('column_ws.ws_value_udara.max'); $i++) {
-							$k = "hasil{$i}";
-							if ($has($k)) return $getHasilUji($i, $item->id_parameter, $hasil[$k]);
-						}
-
-						// kalau semua gagal
-						return '-';
-					}
-
-					$CIndex = $index == 1 ? '' : $index - 1;
-					// bila index diketahui, cek urutan preferensi khusus index itu
-					$keysToTry = [
-						"f_koreksi_c{$index}", // contoh: f_koreksi_c3
-						"C{$CIndex}",           // contoh: C3
-						"f_koreksi_{$index}",  // contoh: f_koreksi_3
-						"hasil{$index}"
-					];
-
-					if ($index == 17) {
-						foreach ($keysToTry as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-						foreach (['f_koreksi_c2', 'C2', 'f_koreksi_2', 'hasil2'] as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-					} elseif ($index == 15) {
-						foreach ($keysToTry as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-						foreach (['f_koreksi_c3', 'C3', 'f_koreksi_3', 'hasil3'] as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-					} elseif ($index == 16) {
-						foreach ($keysToTry as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-						foreach (['f_koreksi_c1', 'C1', 'f_koreksi_1', 'hasil1'] as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-					} else {
-						foreach ($keysToTry as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-						foreach (['f_koreksi_c1', 'C1', 'f_koreksi_1', 'hasil1'] as $k) {
-							if ($has($k)) return $getHasilUji($index, $item->id_parameter, $hasil[$k]);
-						}
-					}
-
-					return '-';
-				})->addColumn("koreksi_udara", function($item) use ($parameterHasKoreksi) {
-					return $parameterHasKoreksi;
-				})->addColumn("index_satuan", function($item) use ($getSatuan) {
-					$satuan = $item->satuan ?? null;
-					return $getSatuan->udara($satuan);
-				})
-				->make(true);
+			$processedData = app(\App\Services\WsFinalUdaraLingkunganHasilService::class)->worksheetRows($request);
+			return Datatables::of($processedData)->make(true);
 		} catch (\Throwable $th) {
 			return response()->json([
 				'message' => $th->getMessage(),
@@ -465,6 +231,10 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 	{
 		try {
 			if (in_array($request->kategori, $this->categoryLingkunganKerja)) {
+				$hasil = app(\App\Services\WsFinalUdaraLingkunganHasilService::class);
+				if ($hasil->usesCombinedSource($request)) {
+					return $hasil->rejectResult($request, $this->karyawan);
+				}
 				if ($request->data_type == 'lingkungan') {
 					// Update data for 'lingkungan'
 					$data = LingkunganHeader::where('id', $request->id)->update([
@@ -577,6 +347,17 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 
 		if ($request->id) {
 			if (in_array($request->kategori, $this->categoryLingkunganKerja)) {
+				$hasil = app(\App\Services\WsFinalUdaraLingkunganHasilService::class);
+				if ($hasil->usesCombinedSource($request)) {
+					$response = $hasil->toggleApproval($request, $karyawan);
+					$payload = method_exists($response, 'getData') ? $response->getData(true) : [];
+					if (!empty($payload['dispatch'])) {
+						unset($payload['dispatch']);
+						dispatch(new ApproveWsParameterJob($request->all(), $karyawan));
+						return response()->json($payload, $response->getStatusCode());
+					}
+					return $response;
+				}
 				if ($request->data_type == 'lingkungan') {
 					$data = LingkunganHeader::where('parameter', $request->parameter)->where('lhps', 1)->where('no_sampel', $request->no_sampel)->first();
 					// dd($data);
@@ -924,6 +705,20 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 
 	public function validasiApproveWSApi(Request $request)
 	{
+		$order = OrderDetail::where('id', $request->id)->first();
+		if ($order) {
+			$ready = app(\App\Services\WsFinalUdaraApprovalService::class)->worksheetReady($order);
+			if (!$ready['ready']) {
+				return response()->json([
+					'message' => 'Hasil pengujian belum lengkap atau belum disetujui.',
+					'status' => 422,
+					'success' => false,
+					'missing' => $ready['missing'],
+					'unapproved' => $ready['unapproved'],
+				], 422);
+			}
+		}
+
 		$result = \App\Services\WsFinalApprovalService::validateAndApprove($request->all(), $this->karyawan);
 		if (!empty($result['success'])) {
 			$order = OrderDetail::where('id', $request->id)->first();
@@ -1172,6 +967,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 			// 	$valuews->save();
 			// }
 
+			app(\App\Services\WsFinalUdaraLingkunganHasilService::class)->persistKoreksi($request, $index_satuan, $val, $this->karyawan);
 			DB::commit();
 			return response()->json(['message' => 'Data berhasil diupdate.', 'status' => 200, "success" => true], 200);
 		} catch (\Exception $ex) {
@@ -1352,6 +1148,7 @@ class WsFinalUdaraUdaraLingkunganHidupController extends Controller
 							}
 							$wsUdara->save();
 
+							app(\App\Services\WsFinalUdaraLingkunganHasilService::class)->persistNilaiUji($request, $this->karyawan);
 							WsFinalResultEditLogService::record($request, $this->karyawan);
 							DB::commit();
 							return response()->json([

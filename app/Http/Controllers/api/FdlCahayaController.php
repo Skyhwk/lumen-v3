@@ -280,25 +280,9 @@ class FdlCahayaController extends Controller
                             })->values()->all(),
                         ];
 
-                        $titikHasil = [];
-                        if ($existing && is_array($existing->hasil_analisa['titik'] ?? null)) {
-                            foreach ($existing->hasil_analisa['titik'] as $item) {
-                                if (isset($item['id'])) {
-                                    $titikHasil[(int) $item['id']] = $item;
-                                }
-                            }
-                        }
-                        $titikHasil[(int) $data->id] = [
-                            'id' => $data->id,
-                            'hasil' => $data_kalkulasi['hasil'],
-                            'satuan' => $data_kalkulasi['satuan'] ?? null,
-                        ];
-
                         $hasilAnalisa = [
                             'hasil1' => $ws->hasil1,
                             'satuan' => $ws->satuan,
-                            'lhps' => (int) $header->lhps,
-                            'titik' => array_values($titikHasil),
                         ];
 
                         $writer->write(
