@@ -3,6 +3,8 @@
 return [
     // legacy: hanya WS lama. dual: tambahkan salinan pada transaksi submit yang sama.
     'mode' => env('INPUT_ANALYST_UDARA_WRITE_MODE', 'legacy'),
+    // Pembacaan WS Final Analyst: legacy sampai sumber baru dialihkan.
+    'read_mode' => env('INPUT_ANALYST_UDARA_READ_MODE', 'legacy'),
     // Daftar eksplisit, termasuk swab_test bila integrasi controller sudah tersedia.
     'methods' => array_values(array_filter(array_map(
         'trim',

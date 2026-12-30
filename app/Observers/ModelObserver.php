@@ -10,18 +10,27 @@ class ModelObserver
     {
         $original = $model->getOriginal();
         $changes = $model->getDirty();
-        Log::channel('transaction')->info('Before Update Model '.get_class($model).':', ['original' => $original]);
-        Log::channel('transaction')->info('Changes:', ['changes' => $changes]);
+        $this->write('transaction', 'Before Update Model '.get_class($model).':', ['original' => $original]);
+        $this->write('transaction', 'Changes:', ['changes' => $changes]);
     }
 
     public function updated($model)
     {
-        Log::channel('transaction')->info('After Update Model '.get_class($model).':', ['commit' => $model->toArray()]);
+        $this->write('transaction', 'After Update Model '.get_class($model).':', ['commit' => $model->toArray()]);
     }
 
 
     public function deleted($model)
     {
-        Log::channel('delete')->info('Delete from Model '.get_class($model).':', ['data' => $model->toArray()]);
+        $this->write('delete', 'Delete from Model '.get_class($model).':', ['data' => $model->toArray()]);
+    }
+
+    private function write(string $channel, string $message, array $context): void
+    {
+        try {
+            Log::channel($channel)->info($message, $context);
+        } catch (\Throwable $e) {
+            // Logging must not abort the model update.
+        }
     }
 }
