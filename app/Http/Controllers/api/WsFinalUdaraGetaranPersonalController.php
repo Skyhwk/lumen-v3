@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\api;
 
 use App\Models\HistoryAppReject;
+use App\Models\HasilDirectUdara;
 use App\Models\OrderDetail;
+use App\Models\Parameter;
 use App\Models\WsValueLingkungan;
 use App\Models\WsValueUdara;
 use App\Models\DetailLingkunganHidup;
@@ -206,79 +208,204 @@ class WsFinalUdaraGetaranPersonalController extends Controller
 	{
 		try {
 			$parameters = json_decode(html_entity_decode($request->parameter), true);
-			$parameterArray = is_array($parameters) ? array_map('trim', explode(';', $parameters[0])) : [];
-			$data = GetaranHeader::with(['lapangan_getaran', 'lapangan_getaran_personal', 'ws_udara'])
-				->where('no_sampel', $request->no_sampel)
-				->where('is_approve', 1)
-				->where('status', 0)
+			$parameterArray = is_array($parameters) && isset($parameters[0])
+				? array_map('trim', explode(';', $parameters[0]))
+				: [];
+			$idParameter = isset($parameterArray[0]) && $parameterArray[0] !== '' ? (int) $parameterArray[0] : null;
+			$namaParam = $parameterArray[1] ?? null;
+
+			$hasilDirectUdara = HasilDirectUdara::where('no_sampel', $request->no_sampel)
+				->where('kode_menu', 'GETARAN_PERSONAL')
 				->where('is_active', 1)
-				->get();
+				->when($idParameter, function ($q) use ($idParameter) {
+					$q->where('id_parameter', $idParameter);
+				})
+				->first();
 
-			$ws = WsValueUdara::where('no_sampel', $request->no_sampel)->first();
+			if ($hasilDirectUdara) {
+				if (!$hasilDirectUdara->is_approved) {
+					return Datatables::of(collect())->make(true);
+				}
 
-			if ($parameterArray[1] == 'Getaran (LK) TL') {
-				foreach ($data as $item) {
-					$dataLapanganDurasi = $item->lapangan_getaran_personal->durasi_paparan ? $item->lapangan_getaran_personal->durasi_paparan : null;
-					$dataLapanganDurasi = json_decode($dataLapanganDurasi);
-					if (is_array($dataLapanganDurasi)) {
-						// Gunakan floatval supaya 0.01 tidak berubah jadi 0
-						$dataLapanganDurasi = array_sum(array_map('floatval', $dataLapanganDurasi));
-					} else {
-						// Gunakan floatval untuk menangani nilai tunggal desimal
-						$dataLapanganDurasi = floatval($dataLapanganDurasi);
+				$inputFdl     = is_array($hasilDirectUdara->input_fdl) ? $hasilDirectUdara->input_fdl : [];
+				$hasilAnalisa = is_array($hasilDirectUdara->hasil_analisa) ? $hasilDirectUdara->hasil_analisa : [];
+				$hasilKoreksi = is_array($hasilDirectUdara->hasil_analisa_koreksi) ? $hasilDirectUdara->hasil_analisa_koreksi : [];
+				$evaluasiTc   = is_array($hasilDirectUdara->evaluasi_tc) ? $hasilDirectUdara->evaluasi_tc : [];
+				$legacyWs     = $hasilDirectUdara->legacy_ws_value_udara_id
+					? WsValueUdara::find($hasilDirectUdara->legacy_ws_value_udara_id)
+					: null;
+
+				$fdlId = $inputFdl['id_fdl'][0] ?? null;
+				$lapanganPersonal = $fdlId
+					? DataLapanganGetaranPersonal::find($fdlId)
+					: DataLapanganGetaranPersonal::where('no_sampel', $request->no_sampel)->first();
+
+				$rawDurasi = $inputFdl['durasi_paparan'] ?? ($lapanganPersonal ? $lapanganPersonal->durasi_paparan : null);
+				$decodedDurasi = is_string($rawDurasi) ? json_decode($rawDurasi, true) : $rawDurasi;
+				$totalDurasi = is_array($decodedDurasi)
+					? array_sum(array_map('floatval', $decodedDurasi))
+					: floatval($decodedDurasi ?? 0);
+				$paparan = $this->convertHourToMinute($totalDurasi);
+
+				$nab = $evaluasiTc['nab'] ?? $hasilAnalisa['nab'] ?? null;
+				$paramLabel = $namaParam ?: $hasilDirectUdara->nama_parameter;
+				if ($nab === null) {
+					if ($paramLabel == 'Getaran (LK) TL') {
+						if ($paparan < 30) {
+							$nab = 20;
+						} else if ($paparan >= 30 && $paparan < 60) {
+							$nab = 14;
+						} else if ($paparan >= 60 && $paparan < 120) {
+							$nab = 10;
+						} else if ($paparan >= 120 && $paparan < 240) {
+							$nab = 7;
+						} else if ($paparan >= 240 && $paparan < 360) {
+							$nab = 6;
+						} else if ($paparan >= 360 && $paparan <= 480) {
+							$nab = 5;
+						}
+					} else if ($paramLabel == 'Getaran (LK) ST') {
+						if ($paparan == 30) {
+							$nab = 3.4644;
+						} else if ($paparan == 60) {
+							$nab = 2.4497;
+						} else if ($paparan == 120) {
+							$nab = 1.7322;
+						} else if ($paparan == 240) {
+							$nab = 1.2249;
+						} else if ($paparan == 480) {
+							$nab = 0.8661;
+						} else if ($totalDurasi > 0) {
+							$hitung = 2.45 / $this->akarPangkatN($totalDurasi, 2);
+							$nab = round($hitung, 4);
+						}
 					}
-					$paparan = $this->convertHourToMinute($dataLapanganDurasi);
-					$item->lapangan_getaran_personal->durasi_paparan = $dataLapanganDurasi;
-					if ($paparan < 30) {
-						$item->nab = 20;
-					} else if ($paparan >= 30 && $paparan < 60) {
-						$item->nab = 14;
-					} else if ($paparan >= 60 && $paparan < 120) {
-						$item->nab = 10;
-					} else if ($paparan >= 120 && $paparan < 240) {
-						$item->nab = 7;
-					} else if ($paparan >= 240 && $paparan < 360) {
-						$item->nab = 6;
-					} else if ($paparan >= 360 && $paparan <= 480) {
-						$item->nab = 5;
+
+					if ($nab === null && $legacyWs) {
+						$nab = $legacyWs->nab;
 					}
-					$ws->nab = $item->nab;
-					$ws->save();
-					// dd($item->nab);
+
+					if ($legacyWs && $nab !== null && (string) $legacyWs->nab !== (string) $nab) {
+						$legacyWs->nab = $nab;
+						$legacyWs->save();
+					}
 				}
-			} else if ($parameterArray[1] == 'Getaran (LK) ST') {
-				foreach ($data as $item) {
-					$dataLapanganDurasi = $item->lapangan_getaran_personal->durasi_paparan ? $item->lapangan_getaran_personal->durasi_paparan : null;
-					$dataLapanganDurasi = json_decode($dataLapanganDurasi);
-					if (is_array($dataLapanganDurasi)) {
-						// Gunakan floatval supaya 0.01 tidak berubah jadi 0
-						$dataLapanganDurasi = array_sum(array_map('floatval', $dataLapanganDurasi));
-					} else {
-						// Gunakan floatval untuk menangani nilai tunggal desimal
-						$dataLapanganDurasi = floatval($dataLapanganDurasi);
-					}
-					$paparan = $this->convertHourToMinute($dataLapanganDurasi);
-					$item->lapangan_getaran_personal->durasi_paparan = $dataLapanganDurasi;
-					if ($paparan == 30) {
-						$item->nab = 3.4644;
-					} else if ($paparan == 60) {
-						$item->nab = 2.4497;
-					} else if ($paparan == 120) {
-						$item->nab = 1.7322;
-					} else if ($paparan == 240) {
-						$item->nab = 1.2249;
-					} else if ($paparan == 480) {
-						$item->nab = 0.8661;
-					} else {
-						$hitung = 2.45 / $this->akarPangkatN($dataLapanganDurasi, 2);
-						$item->nab = round($hitung, 4);
-					}
-					$ws->nab = $item->nab;
-					$ws->save();
-				}
+
+				$hasil1Raw = $hasilKoreksi['hasil1'] ?? $hasilAnalisa['hasil1'] ?? null;
+				$hasil2Raw = $hasilKoreksi['hasil2'] ?? $hasilAnalisa['hasil2'] ?? null;
+				$hasil3Raw = $hasilKoreksi['hasil3'] ?? $hasilAnalisa['hasil3'] ?? null;
+
+				$hasil1Str = is_array($hasil1Raw) ? json_encode($hasil1Raw) : $hasil1Raw;
+				$hasil2Str = is_array($hasil2Raw) ? json_encode($hasil2Raw) : $hasil2Raw;
+				$hasil3Str = is_array($hasil3Raw) ? json_encode($hasil3Raw) : $hasil3Raw;
+
+				$method = Parameter::where('id', $idParameter ?: $hasilDirectUdara->id_parameter)->value('method') ?? '-';
+				$analyst = $hasilDirectUdara->approved_atasan_by ?? $hasilDirectUdara->created_by;
+				$lapanganArr = $lapanganPersonal ? $lapanganPersonal->toArray() : [];
+				$lapanganArr['durasi_paparan'] = $totalDurasi;
+
+				$row = [
+					'id'                        => $hasilDirectUdara->id,
+					'no_sampel'                 => $hasilDirectUdara->no_sampel,
+					'id_parameter'              => $hasilDirectUdara->id_parameter,
+					'parameter'                 => $hasilDirectUdara->nama_parameter,
+					'data_type'                 => 'getaran_personal',
+					'method'                    => $method,
+					'nab'                       => $nab,
+					'analyst'                   => $analyst,
+					'created_by'                => $analyst,
+					'catatan'                   => $hasilDirectUdara->note ?? $hasilDirectUdara->notes_reject ?? null,
+					'lhps'                      => (int) $hasilDirectUdara->lhps,
+					'is_approved'               => (int) $hasilDirectUdara->is_approved,
+					'lapangan_getaran_personal' => $lapanganArr,
+					'ws_udara'                  => [
+						'id'       => $legacyWs->id ?? $hasilDirectUdara->legacy_ws_value_udara_id ?? $hasilDirectUdara->id,
+						'hasil1'   => $hasil1Str,
+						'hasil2'   => $hasil2Str,
+						'hasil3'   => $hasil3Str,
+						'nab'      => $nab,
+						'satuan'   => $hasilAnalisa['satuan'] ?? 'm/det²',
+						'tindakan' => $evaluasiTc['tindakan'] ?? ($legacyWs->tindakan ?? null),
+					],
+				];
+
+				return Datatables::of(collect([$row]))->make(true);
+			} else {
+				return Datatables::of(collect())->make(true);
 			}
 
-			return Datatables::of($data)->make(true);
+			// $data = GetaranHeader::with(['lapangan_getaran', 'lapangan_getaran_personal', 'ws_udara'])
+			// 	->where('no_sampel', $request->no_sampel)
+			// 	->where('is_approve', 1)
+			// 	->where('status', 0)
+			// 	->where('is_active', 1)
+			// 	->get();
+
+			// $ws = WsValueUdara::where('no_sampel', $request->no_sampel)->first();
+
+			// if ($parameterArray[1] == 'Getaran (LK) TL') {
+			// 	foreach ($data as $item) {
+			// 		$dataLapanganDurasi = $item->lapangan_getaran_personal->durasi_paparan ? $item->lapangan_getaran_personal->durasi_paparan : null;
+			// 		$dataLapanganDurasi = json_decode($dataLapanganDurasi);
+			// 		if (is_array($dataLapanganDurasi)) {
+			// 			// Gunakan floatval supaya 0.01 tidak berubah jadi 0
+			// 			$dataLapanganDurasi = array_sum(array_map('floatval', $dataLapanganDurasi));
+			// 		} else {
+			// 			// Gunakan floatval untuk menangani nilai tunggal desimal
+			// 			$dataLapanganDurasi = floatval($dataLapanganDurasi);
+			// 		}
+			// 		$paparan = $this->convertHourToMinute($dataLapanganDurasi);
+			// 		$item->lapangan_getaran_personal->durasi_paparan = $dataLapanganDurasi;
+			// 		if ($paparan < 30) {
+			// 			$item->nab = 20;
+			// 		} else if ($paparan >= 30 && $paparan < 60) {
+			// 			$item->nab = 14;
+			// 		} else if ($paparan >= 60 && $paparan < 120) {
+			// 			$item->nab = 10;
+			// 		} else if ($paparan >= 120 && $paparan < 240) {
+			// 			$item->nab = 7;
+			// 		} else if ($paparan >= 240 && $paparan < 360) {
+			// 			$item->nab = 6;
+			// 		} else if ($paparan >= 360 && $paparan <= 480) {
+			// 			$item->nab = 5;
+			// 		}
+			// 		$ws->nab = $item->nab;
+			// 		$ws->save();
+			// 		// dd($item->nab);
+			// 	}
+			// } else if ($parameterArray[1] == 'Getaran (LK) ST') {
+			// 	foreach ($data as $item) {
+			// 		$dataLapanganDurasi = $item->lapangan_getaran_personal->durasi_paparan ? $item->lapangan_getaran_personal->durasi_paparan : null;
+			// 		$dataLapanganDurasi = json_decode($dataLapanganDurasi);
+			// 		if (is_array($dataLapanganDurasi)) {
+			// 			// Gunakan floatval supaya 0.01 tidak berubah jadi 0
+			// 			$dataLapanganDurasi = array_sum(array_map('floatval', $dataLapanganDurasi));
+			// 		} else {
+			// 			// Gunakan floatval untuk menangani nilai tunggal desimal
+			// 			$dataLapanganDurasi = floatval($dataLapanganDurasi);
+			// 		}
+			// 		$paparan = $this->convertHourToMinute($dataLapanganDurasi);
+			// 		$item->lapangan_getaran_personal->durasi_paparan = $dataLapanganDurasi;
+			// 		if ($paparan == 30) {
+			// 			$item->nab = 3.4644;
+			// 		} else if ($paparan == 60) {
+			// 			$item->nab = 2.4497;
+			// 		} else if ($paparan == 120) {
+			// 			$item->nab = 1.7322;
+			// 		} else if ($paparan == 240) {
+			// 			$item->nab = 1.2249;
+			// 		} else if ($paparan == 480) {
+			// 			$item->nab = 0.8661;
+			// 		} else {
+			// 			$hitung = 2.45 / $this->akarPangkatN($dataLapanganDurasi, 2);
+			// 			$item->nab = round($hitung, 4);
+			// 		}
+			// 		$ws->nab = $item->nab;
+			// 		$ws->save();
+			// 	}
+			// }
+
+			// return Datatables::of($data)->make(true);
 		} catch (\Throwable $th) {
 			return response()->json([
 				'message' => $th->getMessage(),
@@ -871,17 +998,31 @@ class WsFinalUdaraGetaranPersonalController extends Controller
 	public function updateTindakan(Request $request)
 	{
 		try {
-			// dd($request->all());
 			$data = WsValueUdara::where('id', $request->id)->first();
-			$data->tindakan = $request->tindakan;
-			$data->save();
+			if ($data) {
+				$data->tindakan = $request->tindakan;
+				$data->save();
+			}
+
+			$direct = HasilDirectUdara::where('kode_menu', 'GETARAN_PERSONAL')
+				->where('is_active', 1)
+				->where(function ($q) use ($request) {
+					$q->where('legacy_ws_value_udara_id', $request->id)
+						->orWhere('id', $request->id);
+				})
+				->first();
+			if ($direct) {
+				$evaluasiTc = is_array($direct->evaluasi_tc) ? $direct->evaluasi_tc : [];
+				$evaluasiTc['tindakan'] = $request->tindakan;
+				$direct->evaluasi_tc = $evaluasiTc;
+				$direct->save();
+			}
 
 			return response()->json([
 				'message' => 'Data berhasil diupdate.',
 				'status' => 200
 			]);
-		} catch (Exception $e) {
-			DB::rollBack();
+		} catch (\Throwable $e) {
 			return response()->json([
 				'message' => $e->getMessage(),
 				'status' => 401
@@ -893,15 +1034,30 @@ class WsFinalUdaraGetaranPersonalController extends Controller
 	{
 		try {
 			$data = WsValueUdara::where('id', $request->id)->first();
-			$data->nab = $request->nab;
-			$data->save();
+			if ($data) {
+				$data->nab = $request->nab;
+				$data->save();
+			}
+
+			$direct = HasilDirectUdara::where('kode_menu', 'GETARAN_PERSONAL')
+				->where('is_active', 1)
+				->where(function ($q) use ($request) {
+					$q->where('legacy_ws_value_udara_id', $request->id)
+						->orWhere('id', $request->id);
+				})
+				->first();
+			if ($direct) {
+				$evaluasiTc = is_array($direct->evaluasi_tc) ? $direct->evaluasi_tc : [];
+				$evaluasiTc['nab'] = $request->nab;
+				$direct->evaluasi_tc = $evaluasiTc;
+				$direct->save();
+			}
 
 			return response()->json([
 				'message' => 'Data berhasil diupdate.',
 				'status' => 200
 			]);
-		} catch (Exception $e) {
-			DB::rollBack();
+		} catch (\Throwable $e) {
 			return response()->json([
 				'message' => $e->getMessage(),
 				'status' => 401
