@@ -26,6 +26,9 @@ use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
 use App\Models\AnalystFormula as Formula;
 use App\Services\AnalystFormula;
+use Exception;
+// use App\Services\HasilAnalisaUdaraService;
+use App\Services\HasilDirectUdaraWriter;
 
 class FdlKebisinganController extends Controller
 {
@@ -100,6 +103,8 @@ class FdlKebisinganController extends Controller
     {
         DB::beginTransaction();
         try {
+            // $hasilService = app(HasilAnalisaUdaraService::class);
+            $writer = app(HasilDirectUdaraWriter::class);
             // ==== Validasi Awal ====
             if (empty($request->id)) {
                 return response()->json([
@@ -114,6 +119,8 @@ class FdlKebisinganController extends Controller
             if (!$po) {
                 throw new Exception("OrderDetail tidak ditemukan untuk no sampel {$request->no_sampel}");
             }
+
+            $writer->lockOrder('KEBISINGAN', $po);
 
             // ==== Ambil Parameter ====
             $decoded = json_decode($po->parameter, true);
@@ -174,11 +181,12 @@ class FdlKebisinganController extends Controller
             $dataParsing = (object) $request->all();
             $dataParsing->total = $total;
             $approvedCount = DataLapanganKebisingan::where('no_sampel', $no_sample)
+                ->where('id', '!=', $dataLapangan->id)
                 ->where('is_approve', true)
                 ->count();
 
             $function = null;
-            
+
             if ($jenis_durasi === "24 Jam") {
                 if ($approvedCount >= 6) {
                     $function = 'DirectKebisingan24L7';
@@ -255,13 +263,106 @@ class FdlKebisinganController extends Controller
                 $ws->satuan               = $calculate['satuan'] ?? null;
                 $ws->is_active            = true;
                 $ws->save();
+
+                if ($writer->enabled('KEBISINGAN')) {
+                    $inputFdl = [
+                        'id_fdl' => $countL->pluck('id')->map(fn($id) => (int) $id)->sort()->values()->all(),
+                        'jenis_durasi' => $jenis_durasi,
+                        'pengukuran' => $countL->map(fn($row) => [
+                            'id' => (int) $row->id,
+                            'jenis_durasi_sampling' => $row->jenis_durasi_sampling,
+                            'suhu_udara' => $row->suhu_udara,
+                            'kelembapan_udara' => $row->kelembapan_udara,
+                            'value_kebisingan' => json_decode($row->value_kebisingan, true),
+                        ])->values()->all(),
+                    ];
+
+                    $hasilAnalisa = [
+                        'hasil1' => $ws->hasil1,
+                        'hasil2' => $ws->hasil2,
+                        'satuan' => $ws->satuan,
+                        'min' => $dataHeader->min,
+                        'max' => $dataHeader->max,
+                        'ls' => $dataHeader->ls,
+                        'lm' => $dataHeader->lm,
+                        'leq' => $dataHeader->leq,
+                        'leq_ls' => $dataHeader->leq_ls,
+                        'leq_lm' => $dataHeader->leq_lm,
+                        'suhu_udara' => $dataHeader->suhu_udara,
+                        'kelembapan_udara' => $dataHeader->kelembapan_udara,
+                    ];
+
+                    $writer->write(
+                        'KEBISINGAN',
+                        $po,
+                        $param,
+                        $inputFdl,
+                        $hasilAnalisa,
+                        $this->karyawan,
+                        [
+                            'approved_at' => $dataHeader->approved_at,
+                            'legacy_header_type' => $dataHeader->getTable(),
+                            'legacy_header_id' => $dataHeader->getKey(),
+                            'legacy_ws_value_udara_id' => $ws->getKey(),
+                        ]
+                    );
+                }
+
+                // ------Service lama (HasilAnalisaUdaraService)-----
+
+                // $inputAnalis = [
+                //     'jenis_durasi' => $jenis_durasi,
+                //     'function' => $function,
+                //     'pengukuran' => $countL->map(fn($row) => [
+                //         'id' => $row->id,
+                //         'jenis_durasi_sampling' => $row->jenis_durasi_sampling,
+                //         'suhu_udara' => $row->suhu_udara,
+                //         'kelembapan_udara' => $row->kelembapan_udara,
+                //         'value_kebisingan' => json_decode($row->value_kebisingan, true),
+                //     ])->values()->all(),
+                // ];
+
+                // $hasilService->simpan([
+                //     'id_order_detail' => $po->id,
+                //     'no_sampel' => $po->no_sampel,
+                //     'id_parameter' => $param->id,
+                //     'nama_parameter' => $param->nama_lab,
+                //     'jenis_analisa' => HasilAnalisaUdaraService::JENIS_DIRECT,
+                //     'is_personal' => false,
+                //     'jenis_pengujian' => 'Kebisingan',
+                //     'sumber_analisa' => HasilAnalisaUdaraService::SUMBER_FDL,
+                //     'referensi_analisa' => $hasilService->referensiLapangan('data_lapangan_kebisingan', $dataLapangan->id),
+                //     'percobaan_ke' => 1,
+                //     'no_sampel_lama' => $dataLapangan->no_sampel_lama ?? null,
+                //     'input_analis' => $inputAnalis,
+                //     'hasil_analisa' => [
+                //         'hasil1' => $calculate['hasil'] ?? null,
+                //         'hasil2' => $calculate['hasil2'] ?? null,
+                //         'satuan' => $calculate['satuan'] ?? null,
+                //         'min' => $nilaiMin,
+                //         'max' => $nilaiMax,
+                //         'suhu_udara' => $reratasuhu,
+                //         'kelembapan_udara' => $reratakelemb,
+                //         'ls' => $calculate['totalLSM'] ?? null,
+                //         'lm' => $calculate['rerataLSM'] ?? null,
+                //         'leq_ls' => $calculate['leqLS'] ?? null,
+                //         'leq_lm' => $calculate['leqLM'] ?? null,
+                //         'leq' => $calculate['jumlah_leq'] ?? null,
+                //     ],
+                //     'is_approved' => 1,
+                //     'approved_atasan_by' => $this->karyawan,
+                //     'approved_atasan_at' => $dataLapangan->approved_at,
+                //     'created_by' => $this->karyawan,
+                // ]);
+
+                // ------Service lama (HasilAnalisaUdaraService)-----
             }
 
             // ==== Update status Approve ====
             $dataLapangan->update([
                 'is_approve' => true,
                 'approved_by' => $this->karyawan,
-                'approved_at' => Carbon::now(),
+                'approved_at' => Carbon::now()->format('Y-m-d H:i:s'),
             ]);
 
             // ==== Kirim Notifikasi ====
@@ -279,7 +380,6 @@ class FdlKebisinganController extends Controller
                 'status' => "Berhasil Di Approve",
                 'message' => "Data Lapangan Kebisingan {$no_sample} berhasil diapprove oleh {$this->karyawan}",
             ], 200);
-
         } catch (Exception $e) {
             DB::rollBack();
             return response()->json([
@@ -293,22 +393,58 @@ class FdlKebisinganController extends Controller
     public function reject(Request $request)
     {
         if (isset($request->id) && $request->id != null) {
-            $data = DataLapanganKebisingan::where('id', $request->id)->first();
-            $no_sample = $data->no_sampel;
+            DB::beginTransaction();
+            try {
+                $data = DataLapanganKebisingan::where('id', $request->id)->first();
 
-            $data->is_approve = false;
-            $data->rejected_at = Carbon::now();
-            $data->rejected_by = $this->karyawan;
-            $data->approved_by = null;
-            $data->approved_at = null;
-            $data->save();
+                $po = OrderDetail::where('no_sampel', $data->no_sampel)
+                    ->where('is_active', true)
+                    ->first();
 
-            return response()->json([
-                'message' => 'Data no sample ' . $data->no_sampel . ' telah di reject'
-            ], 201);
+                $data->is_approve = false;
+                $data->rejected_at = Carbon::now();
+                $data->rejected_by = $this->karyawan;
+                $data->approved_by = null;
+                $data->approved_at = null;
+                $data->save();
+
+                if ($po) {
+                    $decoded = json_decode($po->parameter, true);
+                    $parts = explode(';', is_array($decoded) ? ($decoded[0] ?? '') : '');
+                    $parameterValue = $parts[1] ?? null;
+                    if ($parameterValue) {
+                        $param = Parameter::where('nama_lab', $parameterValue)
+                            ->where('id_kategori', 4)
+                            ->where('is_active', true)
+                            ->first();
+                        if ($param) {
+                            app(HasilDirectUdaraWriter::class)->reject(
+                                'KEBISINGAN',
+                                $po,
+                                $param,
+                                (int) $data->id,
+                                $this->karyawan,
+                                $request->reason ?? null
+                            );
+                        }
+                    }
+                }
+
+                DB::commit();
+
+                return response()->json([
+                    'message' => 'Data no sample ' . $data->no_sampel . ' telah di reject'
+                ], 201);
+            } catch (Exception $e) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => $e->getMessage(),
+                    'line' => $e->getLine(),
+                ], 500);
+            }
         } else {
             return response()->json([
-                'message' => 'Gagal Approve'
+                'message' => 'Gagal Reject'
             ], 401);
         }
     }
@@ -478,8 +614,8 @@ class FdlKebisinganController extends Controller
             $data->save();
 
             app(NotificationFdlService::class)->sendRejectNotification("Kebisingan pada Shift $data->jenis_durasi_sampling", $request->no_sampel, $request->reason, $this->karyawan, $data->created_by);
-            
-            
+
+
             try {
                 app(\App\Services\RejectFdlService::class)->recordReject(
                     $data,

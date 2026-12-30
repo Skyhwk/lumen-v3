@@ -1,0 +1,61 @@
+<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Input Analyst Udara</title>
+<style>body{font:16px/1.6 system-ui;color:#203445;max-width:920px;margin:auto;padding:4%}h1,h2,h3{color:#09595b}h2{border-top:2px solid #a9d6d3;padding-top:16px}pre{padding:16px;background:#edf6f5;overflow:auto}code{overflow-wrap:anywhere}button{padding:9px;background:#09595b;color:white;border:none;cursor:pointer}@media print{button{display:none}pre{white-space:pre-wrap}}</style>
+<button onclick="navigator.clipboard.writeText(document.querySelector('main').innerText).then(()=>this.textContent='Tersalin')">Salin charter dan paket kerja</button><main>
+<h1>Penyimpanan hasil Input Analyst Udara saat submit</h1>
+<h2>Charter project</h2>
+<p>Tipe Feature · Prioritas Normal · Aplikasi Backend Lumen V3</p>
+<h3>Ringkasan bisnis</h3>
+<p>Saat Analyst menyimpan pengujian Udara, simpan juga input asli, komponen perhitungan dan hasil WS ke <code>hasil_analisa_udara</code> untuk metode yang diaktifkan. Pertahankan penyimpanan lama agar Worksheet sampai LHP tetap berjalan seperti sekarang.</p>
+<h3>Acceptance criteria</h3>
+<p>☐ Delapan metode Web menghasilkan salinan yang sesuai dengan sumber lama pada mode dual. Mode legacy dan metode nonaktif hanya menulis ke tabel lama.</p>
+<p>☐ Input Analyst, data perhitungan, hasil dan koreksi tersimpan terpisah tanpa perubahan angka, indeks hasil, MDL, satuan atau pembulatan.</p>
+<p>☐ Validasi sample dan retest, pengukuran bertahap, approval otomatis dan kedua jalur Other tetap mengikuti perilaku lama.</p>
+<p>☐ Jika salah satu penyimpanan gagal, seluruh perubahan pada transaksi submit dibatalkan.</p>
+<p>☐ Form, kontrak API dan pembacaan Worksheet hingga LHP tetap sama.</p>
+<h2>P1 - Lengkapi proses simpan delapan metode Input Analyst Udara</h2>
+<h3>Identitas dan penugasan</h3>
+<p>Satu paket untuk satu programmer backend. Urutan 1. PIC, jam rencana dan jadwal diisi oleh koordinator.</p>
+<h3>Deskripsi</h3>
+<p>Kerjakan integrasi pada <code>app/Http/Controllers/api/InputParameterController.php</code> dan tes integrasinya. Migration, model, konfigurasi dan <code>App\Services\InputAnalystUdaraWriter</code> sudah disiapkan. Pertahankan pemanggilan writer yang sudah ada dengan melengkapi argumennya. Swab Test memerlukan pemanggilan baru.</p>
+<h3>Alur teknis</h3>
+<p>1. Rekam hasil submit pembanding pada database QA untuk tiap metode. Gunakan kondisi awal yang sama saat menguji legacy dan dual.</p>
+<p>2. Di masing-masing helper, ambil hanya komponen yang sudah dihitung untuk metode tersebut. Jangan mengirim seluruh request sebagai data perhitungan. Teruskan request asli ke writer tanpa memodifikasi nilai form.</p>
+<p>3. Panggil writer tepat sekali sesudah header dan seluruh WS lama sukses disimpan, sebelum commit, di koneksi dan transaksi yang sama. Biarkan exception mencapai rollback controller. Writer memeriksa mode dan daftar metode.</p>
+<p>4. Lengkapi <code>HelperLingkungan</code> untuk <code>spektro_uv_vis</code>, <code>icp</code> dan <code>gravimetri</code>. Teruskan suhu, tekanan, durasi, aliran, Qs, data per shift dan nilai antara yang tersedia. Pertahankan approval absorbansi dan indeks hasil WS.</p>
+<p>5. Di <code>HelperDebuPersonal</code> dan <code>HelperDustFall</code>, pertahankan kedua model WS. Teruskan komponen kalkulasi tambahan pada argumen ketujuh bila belum tersedia di header atau WS. Pertahankan syarat pengukuran lengkap dan hasil6 Dust Fall.</p>
+<p>6. Di <code>HelperMikrobiologi</code>, teruskan data perhitungan lapangan termasuk volume per pengukuran dan flow_rate. Pertahankan hasil9 atau indeks lainnya sesuai hasil WS. Writer sudah membaca data_shift, volume_shift dan data_pershift dari header.</p>
+<p>7. Di <code>HelperSwabTest</code>, tampung model hasil create yang sudah ada dan panggil writer sebelum commit seperti contoh. Jangan membuat WS kedua. Pertahankan hasil10, hasil11, hasil13, hasil14, hasil19 dan satuan.</p>
+<p>8. Di <code>HelperOthers</code>, pertahankan kedua pemanggilan alternatif <code>copyOther</code>. Untuk tanggal terima sebelum 2025-11-01 dengan header Lingkungan aktif, koreksi hanya pasangan WS yang dipilih proses lama. Untuk WS baru, pertahankan hasil awal kosong dan f_koreksi_N. Jangan mengganti hasil awal saat koreksi.</p>
+<p>9. Pastikan response sukses dan validasi lama tetap sama. Jangan mengubah formula, konfigurasi, struktur tabel, data historis, FDL, LIMS, frontend, Worksheet, WS Final, TQC atau LHP.</p>
+<h3>Contoh HelperLingkungan</h3>
+<p>Ganti pemanggilan copy yang lama. Contoh ini mengambil sebagian field yang tersedia. Lengkapi sesuai cabang helper dan gunakan nilai yang benar-benar dihitung sistem.</p>
+<pre>$perhitungan = [
+    'suhu' =&gt; $data_parsing-&gt;suhu,
+    'tekanan' =&gt; $data_parsing-&gt;tekanan,
+    'durasi' =&gt; $data_parsing-&gt;durasi,
+    'nilQs' =&gt; $data_parsing-&gt;nilQs,
+];
+app(InputAnalystUdaraWriter::class)-&gt;copy(
+    $method, $request, $check, $data, $wsUdara, null, $perhitungan
+);
+</pre>
+<p>Argumen keenam untuk model WsValueLingkungan bila ada. Argumen ketujuh opsional untuk komponen perhitungan tambahan. Periksa daftar CALCULATION_FIELDS pada writer. Nilai eksplisit diprioritaskan, lalu header dan WS. Tipe koreksi dibaca dari header.</p>
+<h3>Contoh HelperSwabTest</h3>
+<p>Ganti satu baris create yang ada dengan blok berikut sebelum commit.</p>
+<pre>$wsUdara = WsValueUdara::create($data_swab);
+app(InputAnalystUdaraWriter::class)-&gt;copy(
+    'swab_test', $request, $order_detail, $header, $wsUdara,
+    null, ['luas' =&gt; $header-&gt;luas]
+);
+</pre>
+<h3>Checklist tes</h3>
+<p>☐ Bandingkan delapan metode di QA. Lampirkan ID header, ID WS, ID hasil baru dan perbandingan nilai per indeks untuk masing-masing metode.</p>
+<p>☐ Buktikan mode legacy dan metode nonaktif tidak menambah salinan. Mode dual menambah tepat satu salinan per WS baru yang didukung.</p>
+<p>☐ Uji nol, NULL, desimal, tanda &lt;, satuan, indeks berlubang, input array, data shift, pengukuran belum lengkap dan approval otomatis.</p>
+<p>☐ Uji sample dan retest saat hasil lama aktif serta setelah dinonaktifkan. Hasil validasi harus sama dengan baseline.</p>
+<p>☐ Uji Swab Test dan kedua jalur Other, termasuk koreksi nol dan pasangan WS yang tidak ditemukan. Pastikan record lain tidak berubah.</p>
+<p>☐ Simulasikan kegagalan simpan di QA. Pastikan header, WS dan salinan kembali ke kondisi sebelum submit.</p>
+<p>☐ Jalankan tes writer dan tes integrasi helper. Pastikan response serta pembacaan lama tetap berfungsi.</p>
+<h3>Catatan rilis untuk koordinator</h3>
+<p>Konfigurasi lokal tidak ikut Git. Pastikan kode writer yang mendukung swab_test sudah tersedia sebelum memasukkan metode tersebut ke daftar dual di lingkungan tujuan. Jangan menjalankan migration ulang di database yang sudah mencatat batch 407.</p>
+</main></html>

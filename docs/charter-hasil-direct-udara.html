@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Charter dan task FDL Udara</title>
+<style>body{font:16px/1.55 system-ui;color:#17324a;margin:0 auto;padding:2rem;max-width:940px}h1{line-height:1.22;font-size:1.7rem;border-top:5px solid #08786f;padding-top:1rem}h2{font-size:1.25rem;color:#12675e}li{margin:.5em 0}code{overflow-wrap:anywhere;background:#edf4f6}a{color:#075a94}button{float:right;border:1px solid #08786f;background:white;color:#06534c;border-radius:6px;padding:.65rem;margin:1.1rem 0 .6rem 1rem;cursor:pointer}section{margin-bottom:3rem}@media print{button{display:none}section+section{break-before:page}li{break-inside:avoid}}</style></head><body>
+<section><button onclick="copyBlock(this)">Salin charter</button><article>
+<h1>Charter Project — Penyimpanan hasil Direct saat Approve Data Lapangan Udara</h1>
+<p><strong>Tipe</strong> Feature</p>
+<p><strong>Prioritas</strong> Normal</p>
+<p><strong>Cakupan</strong> Web → Sampling → Data Lapangan → 14 menu Udara</p>
+<h2>Ringkasan bisnis</h2>
+<p>Saat petugas menyetujui data lapangan, hasil Direct perlu tersimpan terpisah dari hasil Input Analyst. Tim harus bisa menelusuri hasil hingga ke pengukuran asal, termasuk ketika beberapa shift membentuk satu nilai. Petugas tetap menggunakan tombol Approve yang sama. WS Final, TQC dan LHP tetap menerima nilai sesuai proses berjalan.</p>
+<h2>Acceptance criteria</h2>
+<ul>
+<li>☐ AC1. Ke-14 menu menyimpan hasil Direct saat syarat terpenuhi. Input Analyst dan data historis tidak berubah.</li>
+<li>☐ AC2. Dengan input sama, jumlah hasil, nilai, presisi, satuan, NAB, titik dan sumbu sama dengan keluaran lama.</li>
+<li>☐ AC3. Approval parsial yang sah hanya mencatat persetujuan. Klik ulang dan approval bersamaan tidak menggandakan hasil atau mempercepat perhitungan.</li>
+<li>☐ AC4. Petugas dapat menelusuri input, hasil, waktu dan pelaku approval. Perbaikan yang sah memperbarui hasil yang tepat tanpa menimpa koreksi atau pilihan laporan secara otomatis.</li>
+<li>☐ AC5. Jika satu penyimpanan wajib gagal, seluruh perubahan aksi dibatalkan dan notifikasi sukses tidak terkirim.</li>
+<li>☐ AC6. Pengalihan dapat dimatikan per menu. Hasil tetap dapat diproses di WS Final, TQC, Draft dan LHP tanpa selisih tambahan.</li>
+</ul>
+<h2>Kesepakatan implementasi kedua task</h2>
+<p>Gunakan <a href="desain-dua-sumber-udara.md">desain final dan matriks hasil</a>, <a href="alur-identitas-direct-udara.svg">alur simpan</a> dan <a href="alur-dua-sumber-udara.svg">alur pelaporan</a>. Tabel <code>hasil_direct_udara</code> sudah dibuat. Tidak perlu migration kedua. Kedua paket hanya mengintegrasikan dan menguji menu masing-masing. Jangan membuat model, service atau config terpisah.</p>
+<ul>
+<li>P1 dan P2 masing-masing mencakup AC1–AC6 untuk tujuh menu miliknya. Gunakan lingkungan uji serta data pembanding sebelum pengalihan FDL. Simpan bukti per menu berupa input uji, hasil lama, hasil baru, status, dan hasil verifikasi di pembaca berikutnya.</li>
+<li>Pertahankan formula, validasi, hak akses, pembulatan, aturan approval, header dan WS lama. Pulihkan penulisan lama yang dikomentari di PR sesuai perilaku sebelumnya. Jangan meneruskan FDL baru ke <code>hasil_analisa_udara</code>. Jangan mengubah Input Analyst, memindahkan 28 FDL historis atau menggabungkan pasangan ambigu.</li>
+<li>Mode <code>legacy</code> mempertahankan jalur lama. Mode <code>dual</code> menyalin keluaran yang sama ke Direct dalam transaksi yang sama. Pertahankan pembacaan lama selama fase ini. Penggantian pembaca dan penghentian penulisan lama di luar kedua task.</li>
+<li>Backend menentukan <code>kode_menu</code> sesuai handler. Database menghitung <code>kelompok_hasil</code> dan <code>parameter_kunci</code>. Jangan menulis dua kolom generated. Kunci aktif memakai ID order, kelompok hasil dan parameter kunci. ID header, WS dan FDL terakhir hanya referensi penelusuran.</li>
+<li>Simpan sumber dan seluruh ID pembentuk di <code>input_fdl</code>, hasil asli di <code>hasil_analisa</code>. Pertahankan koreksi, evaluasi, pilihan LHPS dan audit TC yang sudah ada sesuai aturan menu. Reject biasa berbeda dari penonaktifan sah. Jika target ambigu, hentikan aksi sebelum menimpa data.</li>
+</ul>
+</article></section>
+<section><button onclick="copyBlock(this)">Salin P1</button><article>
+<h1>P1 - Simpan hasil Lingkungan, Direct Lain, Partikulat, Iklim dan Pencahayaan</h1>
+<p><strong>Penanggung jawab</strong> Programmer A · Backend · 7 menu</p>
+<p><strong>Dependensi</strong> Tabel tersedia. Model, writer dan config sudah tersedia. P1 dapat langsung dimulai secara paralel dengan P2.</p>
+<h2>Deskripsi</h2>
+<p>Kerjakan integrasi tujuh menu berikut menggunakan komponen bersama yang tersedia. Pastikan satu persetujuan dapat menghasilkan beberapa parameter tanpa menghitung ulang formula.</p>
+<ul>
+<li><strong>Lingkungan Hidup</strong> · <a href="../app/Http/Controllers/api/FdlLingkunganHidupController.php">LINGKUNGAN_HIDUP</a> — Suhu, kelembapan dan ventilasi sesuai target order. Pertahankan pasangan hasil12/C11, hasil5/C4 dan hasil8/C7.</li>
+<li><strong>Lingkungan Kerja</strong> · <a href="../app/Http/Controllers/api/FdlLingkunganKerjaController.php">LINGKUNGAN_KERJA</a> — Seperti Lingkungan Hidup, termasuk aturan angin dan Pertukaran Udara (hasil18/C17). Tekanan tanpa nilai tetap kosong.</li>
+<li><strong>Direct Lain</strong> · <a href="../app/Http/Controllers/api/FdlDirectLainController.php">DIRECT_LAIN</a> — Kelompokkan input menurut awalan shift. Pertahankan hasil1–5, 15–17, 23 dan satuan.</li>
+<li><strong>Partikulat Meter</strong> · <a href="../app/Http/Controllers/api/FdlPartikulatMeterController.php">PARTIKULAT_METER</a> — Cek kategori PM, kelengkapan shift dan jumlah approval. Simpan hasil1, 2, 16, 17, satuan dan pengukuran.</li>
+<li><strong>Iklim Panas</strong> · <a href="../app/Http/Controllers/api/FdlIklimPanasController.php">IKLIM_PANAS</a> — Tunggu persetujuan lengkap. Hasil1/2, aktivitas, NAB dan ekuivalen. Berlaku penguncian tambahan per order.</li>
+<li><strong>Iklim Dingin</strong> · <a href="../app/Http/Controllers/api/FdlIklimDinginController.php">IKLIM_DINGIN</a> — Tunggu persetujuan lengkap. Hasil1, hasil_asli, rata_suhu, rata_kecepatan_angin, aktivitas, NAB dan interpretasi.</li>
+<li><strong>Pencahayaan</strong> · <a href="../app/Http/Controllers/api/FdlCahayaController.php">PENCAHAYAAN</a> — Hasil1 numerik atau JSON, jenis pengukuran, satuan dan NAB. Pertahankan pilihan LHPS otomatis yang berlaku.</li>
+</ul>
+<p>Ikuti <a href="desain-dua-sumber-udara.md#kontrak-integrasi-untuk-p1-dan-p2">kontrak dan contoh pemanggilan</a>. Gunakan app/Services/HasilDirectUdaraWriter.php dan config/direct_udara.php. Uji DIRECT_UDARA_&lt;KODE_MENU&gt;=dual hanya pada lingkungan uji. Default legacy. Simpan semua ID pembentuk di input_fdl.id_fdl. Jika writer gagal, rollback seluruh transaksi.</p>
+<h2>Alur teknis</h2>
+<ol>
+<li>Gunakan HasilDirectUdaraWriter yang tersedia. Tetapkan kode tiap menu dari handler. Panggil lockOrder sebelum menghitung approval, write saat hasil siap dan reject untuk perbaikan sumber sesuai aturan menu.</li>
+<li>Gunakan metode <code>approveData</code> untuk Lingkungan Kerja dan <code>approve</code> untuk enam menu lainnya. Mulai transaksi pada koneksi yang sama. Kunci order, anggota pengukuran dalam urutan ID tetap dan hasil terkait. Validasi ulang status sebelum menghitung.</li>
+<li>Pisahkan parameter Direct dari parameter pendukung lab. Petakan ID dan nama dari pasangan order yang benar. Pertahankan aturan Pertukaran Udara, kelompok shift Direct Lain, kategori dan kelengkapan PM.</li>
+<li>Kunci seluruh hasil Iklim aktif per order pada kedua jalur. Iklim Panas hanya boleh memiliki satu hasil aktif per order. Tolak konflik sumber atau parameter sebelum menimpa hasil. Pertahankan LHPS otomatis Pencahayaan sesuai aturan lama.</li>
+<li>Gunakan satu keluaran perhitungan untuk kedua jalur simpan. Jika kunci tersedia lakukan insert. Jika ada hasil yang sama dan perbaikan diizinkan, update ID yang sama. Klik ulang tanpa perubahan tidak menulis lagi. Tangani konflik transaksi dengan membaca ulang keadaan terbaru.</li>
+<li>Simpan setiap hasil, header, WS dan status dalam satu transaksi. Batalkan seluruh aksi bila validasi atau simpan wajib gagal. Kirim notifikasi yang berlaku setelah commit.</li>
+</ol>
+<h2>Checklist tes</h2>
+<ul>
+<li>☐ Uji ketujuh menu dalam mode legacy dan dual. Bandingkan nilai sampai Draft dan LHP uji serta periksa sumber FDL.</li>
+<li>☐ Order Suhu, Kelembapan dan SO₂ menerbitkan dua hasil Direct bila SO₂ menunggu Analyst. Gagalkan parameter kedua dan pastikan semuanya rollback.</li>
+<li>☐ Uji Direct Lain dan PM sebelum dan sesudah shift lengkap, kategori tidak sah, nilai nol, klik ganda dan satuan PM.</li>
+<li>☐ Uji dua approval Iklim bersamaan serta konflik Panas/Dingin. Verifikasi rata-rata, data asli dan hasil per posisi yang berlaku.</li>
+<li>☐ Uji Pencahayaan dengan beberapa pengukuran, hasil numerik dan JSON, LHPS otomatis, reject dan approve ulang.</li>
+<li>☐ Periksa pemetaan ketujuh kode menu, ID anggota FDL dan pasangan header serta WS yang dikirim ke writer. Pastikan mode satu menu tidak memengaruhi menu lain.</li>
+</ul>
+<p><strong>Selesai jika</strong> ketujuh menu lulus AC1–AC6 dan bukti perbandingan per menu serta uji rollback tersedia.</p>
+</article></section>
+<section><button onclick="copyBlock(this)">Salin P2</button><article>
+<h1>P2 - Simpan hasil Kebisingan, Getaran, Sinar UV dan Medan Listrik dan Magnet</h1>
+<p><strong>Penanggung jawab</strong> Programmer B · Backend · 7 menu</p>
+<p><strong>Dependensi</strong> Model, writer dan config sudah tersedia. P2 dapat langsung dimulai secara paralel dengan P1.</p>
+<h2>Deskripsi</h2>
+<p>Kerjakan tujuh menu berikut. Pertahankan hasil gabungan beberapa shift, informasi personal, nilai per posisi dan struktur hasil multidimensi sampai ke pembaca laporan.</p>
+<ul>
+<li><strong>Kebisingan</strong> · <a href="../app/Http/Controllers/api/FdlKebisinganController.php">KEBISINGAN</a> — Sesaat sesuai formula. Untuk 24 jam perlu ≥6 approval sebelumnya, untuk 8 jam ≥7. Pertahankan hasil1/2, min, max, LS, LM, LEQ, leq_ls, leq_lm, suhu, kelembapan dan satuan.</li>
+<li><strong>Kebisingan Personal</strong> · <a href="../app/Http/Controllers/api/FdlKebisinganPersonalController.php">KEBISINGAN_PERSONAL</a> — Hasil1 dan NAB sesuai durasi. Pertahankan relasi ke pekerja, departemen dan durasi paparan.</li>
+<li><strong>Kebisingan Sound Meter</strong> · <a href="../app/Http/Controllers/api/FdlKebisinganSoundMeterController.php">KEBISINGAN_SOUND_METER</a> — Cek pembacaan. Simpan hasil1, LS, LM, LEQ, min, max, data_per_shift dan satuan.</li>
+<li><strong>Getaran</strong> · <a href="../app/Http/Controllers/api/FdlGetaranController.php">GETARAN</a> — Pertahankan hasil1 terstruktur per titik dan sumbu, satuan, NAB serta koreksi.</li>
+<li><strong>Getaran Personal</strong> · <a href="../app/Http/Controllers/api/FdlGetaranPersonalController.php">GETARAN_PERSONAL</a> — Pertahankan hasil1 terstruktur, satuan tiap sumbu, NAB dan sumber personal.</li>
+<li><strong>Sinar UV</strong> · <a href="../app/Http/Controllers/api/FdlSinarUVController.php">SINAR_UV</a> — Hasil1/2/3 untuk mata, siku dan betis. Sertakan waktu paparan dan NAB.</li>
+<li><strong>Medan Listrik dan Magnet</strong> · <a href="../app/Http/Controllers/api/FdlMedanLMController.php">MEDAN_LM</a> — Medan listrik dan magnet. Hasil1, hasil_asli, hasil24–26, frekuensi, satuan dan NAB umum, listrik, magnet serta power density bila tersedia.</li>
+</ul>
+<p>Ikuti <a href="desain-dua-sumber-udara.md#kontrak-integrasi-untuk-p1-dan-p2">kontrak dan contoh pemanggilan</a>. Gunakan app/Services/HasilDirectUdaraWriter.php dan config/direct_udara.php. Uji DIRECT_UDARA_&lt;KODE_MENU&gt;=dual hanya pada lingkungan uji. Default legacy. Simpan semua ID pembentuk di input_fdl.id_fdl. Jika writer gagal, rollback seluruh transaksi.</p>
+<h2>Alur teknis</h2>
+<ol>
+<li>Petakan input, header dan hasil WS lama tiap metode <code>approve</code>. Siapkan contoh output sebelum pengalihan termasuk bentuk data, satuan, waktu paparan dan NAB.</li>
+<li>Gunakan HasilDirectUdaraWriter yang tersedia. Panggil lockOrder sebelum menghitung approval, write saat hasil siap dan reject untuk perbaikan sumber sesuai aturan menu. Tentukan menu dari handler, verifikasi kesesuaian ID FDL, order dan parameter. Periksa ulang status setelah kunci diperoleh.</li>
+<li>Pada Kebisingan, hitung hanya persetujuan sah. Jangan menjadikan ID terakhir sebagai identitas hasil. Pertahankan validasi Sound Meter dan perhitungan durasi Personal.</li>
+<li>Untuk Getaran, simpan struktur titik, sumbu dan satuan tanpa encoding ganda. Pada Sinar UV pertahankan urutan mata, siku dan betis. Untuk Medan, cocokkan hasil asli, frekuensi, indeks tambahan dan NAB khusus dengan keluaran metode.</li>
+<li>Cek sumber pada kunci bersama sebelum update. Jika Kebisingan dan Sound Meter atau dua jalur Getaran menyasar hasil berbeda dengan kunci yang sama, batalkan aksi dan laporkan konflik. Jangan memindahkan hasil antarmenu secara otomatis.</li>
+<li>Ikuti aturan reject dan perbaikan setiap menu. Pertahankan ID hasil untuk perbaikan biasa. Uji rollback dan pastikan notifikasi sukses hanya setelah commit.</li>
+</ol>
+<h2>Checklist tes</h2>
+<ul>
+<li>☐ Uji ketujuh menu dalam mode legacy dan dual. Cocokkan nilai serta keputusan validasi baku mutu TQC sampai Draft dan LHP uji.</li>
+<li>☐ Uji Kebisingan Sesaat, 8 jam dan 24 jam tepat sebelum serta sesudah batas approval. Ulangi satu shift, kirim dua request bersamaan, lalu reject dan perbaiki shift yang bukan terakhir.</li>
+<li>☐ Verifikasi durasi Personal dan NAB. Uji Sound Meter tanpa pembacaan dan dengan data per shift lengkap.</li>
+<li>☐ Bandingkan Getaran dan Getaran Personal per titik dan sumbu. Uji benturan antarjalur tanpa menimpa hasil lama.</li>
+<li>☐ Verifikasi tiga posisi UV, beberapa parameter Medan pada satu order, frekuensi, satuan dan NAB khusus.</li>
+<li>☐ Simulasikan gagal simpan Direct setelah WS lama ditulis. Periksa rollback, audit, notifikasi, koreksi dan pilihan LHPS. Matikan dual satu menu dan pastikan menu lain tetap berjalan.</li>
+</ul>
+<p><strong>Selesai jika</strong> ketujuh menu lulus AC1–AC6 dan bukti perbandingan hasil serta konflik antarjalur tersedia.</p>
+</article></section>
+<script>
+function copyBlock(button){
+ const node=button.nextElementSibling, copy=node.cloneNode(true), old=button.textContent;
+ copy.querySelectorAll('a').forEach(a=>a.replaceWith(a.textContent));
+ const selection=window.getSelection(), range=document.createRange();
+ range.selectNodeContents(node);selection.removeAllRanges();selection.addRange(range);
+ function onCopy(e){e.preventDefault();e.clipboardData.setData('text/html',copy.innerHTML);e.clipboardData.setData('text/plain',node.innerText)}
+ document.addEventListener('copy',onCopy);
+ try{if(document.execCommand('copy')){button.textContent='Tersalin';selection.removeAllRanges()}else{button.textContent='Tekan Ctrl+C'}}catch{button.textContent='Tekan Ctrl+C'}finally{document.removeEventListener('copy',onCopy)}
+ setTimeout(()=>button.textContent=old,2300)
+}
+</script></body></html>

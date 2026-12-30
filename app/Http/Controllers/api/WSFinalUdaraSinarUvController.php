@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Datatables;
 use Carbon\Carbon;
 use App\Models\HistoryAppReject;
+use App\Models\HasilDirectUdara;
 use App\Models\OrderDetail;
 use App\Models\WsValueLingkungan;
 use App\Models\WsValueUdara;
@@ -304,27 +305,110 @@ class WSFinalUdaraSinarUvController extends Controller
 
 
     public function detail(Request $request)
-
-
     {
-
-
         try {
-
-
             $parameters = json_decode(html_entity_decode($request->parameter), true);
+            $parameterArray = is_array($parameters) && isset($parameters[0])
+                ? array_map('trim', explode(';', $parameters[0]))
+                : [];
+            $idParameter = isset($parameterArray[0]) && $parameterArray[0] !== '' ? (int) $parameterArray[0] : null;
+            $namaParam = $parameterArray[1] ?? null;
 
+            $hasilDirectUdara = HasilDirectUdara::where('no_sampel', $request->no_sampel)
+                ->where('kode_menu', 'SINAR_UV')
+                ->where('is_active', 1)
+                ->when($idParameter, function ($q) use ($idParameter) {
+                    $q->where('id_parameter', $idParameter);
+                })
+                ->first();
 
-            $parameterArray = is_array($parameters) ? array_map('trim', explode(';', $parameters[0])) : [];
+            if ($hasilDirectUdara) {
+                if (!$hasilDirectUdara->is_approved) {
+                    return Datatables::of(collect())->make(true);
+                }
 
+                $inputFdl     = is_array($hasilDirectUdara->input_fdl) ? $hasilDirectUdara->input_fdl : [];
+                $hasilAnalisa = is_array($hasilDirectUdara->hasil_analisa) ? $hasilDirectUdara->hasil_analisa : [];
+                $hasilKoreksi = is_array($hasilDirectUdara->hasil_analisa_koreksi) ? $hasilDirectUdara->hasil_analisa_koreksi : [];
+                $evaluasiTc   = is_array($hasilDirectUdara->evaluasi_tc) ? $hasilDirectUdara->evaluasi_tc : [];
+                $legacyWs     = $hasilDirectUdara->legacy_ws_value_udara_id
+                    ? WsValueUdara::find($hasilDirectUdara->legacy_ws_value_udara_id)
+                    : null;
 
-            $idParameter = isset($parameterArray[0]) ? $parameterArray[0] : null;
+                $fdlId = $inputFdl['id_fdl'][0] ?? null;
+                $dataLapangan = $fdlId
+                    ? DataLapanganSinarUV::find($fdlId)
+                    : DataLapanganSinarUV::where('no_sampel', $request->no_sampel)->first();
 
+                $resolvedParamId = $idParameter ?: $hasilDirectUdara->id_parameter;
+                $method = Parameter::where('id', $resolvedParamId)->value('method') ?? '-';
 
+                $paramIds = collect(is_array($parameters) ? $parameters : [])
+                    ->map(function ($item) {
+                        return (int) (explode(';', (string) $item)[0] ?? 0);
+                    })
+                    ->filter()
+                    ->push($resolvedParamId)
+                    ->unique()
+                    ->values();
 
+                $mdlUdara = MdlUdara::whereIn('parameter_id', $paramIds)->get();
 
+                $getHasilUji = function ($index, $parameterId, $hasilUji) use ($mdlUdara) {
+                    if ($hasilUji !== null && $hasilUji !== '' && $hasilUji !== '-' && strpos((string) $hasilUji, '<') === false) {
+                        $colToSearch = 'hasil' . ($index ?: 1);
+                        $mdlRow = $mdlUdara->where('parameter_id', $parameterId)->whereNotNull($colToSearch)->first();
+                        if ($mdlRow && (float) $mdlRow->$colToSearch > (float) $hasilUji) {
+                            $hasilUji = '<' . $mdlRow->$colToSearch;
+                        }
+                    }
 
-            if ($parameterArray[1] == 'Sinar UV') {
+                    return $hasilUji;
+                };
+
+                $hasil1 = $getHasilUji(1, $resolvedParamId, $hasilKoreksi['hasil1'] ?? $hasilAnalisa['hasil1'] ?? null);
+                $hasil2 = $getHasilUji(2, $resolvedParamId, $hasilKoreksi['hasil2'] ?? $hasilAnalisa['hasil2'] ?? null);
+                $hasil3 = $getHasilUji(3, $resolvedParamId, $hasilKoreksi['hasil3'] ?? $hasilAnalisa['hasil3'] ?? null);
+                $nab = $evaluasiTc['nab'] ?? $hasilAnalisa['nab'] ?? ($legacyWs->nab ?? null);
+
+                $lapanganArr = $dataLapangan ? $dataLapangan->toArray() : [];
+                if (!isset($lapanganArr['waktu_pemaparan']) || $lapanganArr['waktu_pemaparan'] === null) {
+                    $lapanganArr['waktu_pemaparan'] = $inputFdl['waktu_pemaparan'] ?? $hasilAnalisa['waktu_pemaparan'] ?? null;
+                }
+                if (!isset($lapanganArr['sumber_radiasi'])) {
+                    $lapanganArr['sumber_radiasi'] = $inputFdl['sumber_radiasi'] ?? null;
+                }
+
+                $row = [
+                    'id'           => $hasilDirectUdara->id,
+                    'no_sampel'    => $hasilDirectUdara->no_sampel,
+                    'id_parameter' => $hasilDirectUdara->id_parameter,
+                    'parameter'    => $hasilDirectUdara->nama_parameter,
+                    'data_type'    => 'sinar_uv',
+                    'method'       => $method,
+                    'nab'          => $nab,
+                    'created_by'   => $hasilDirectUdara->approved_atasan_by ?? $hasilDirectUdara->created_by,
+                    'lhps'         => (int) $hasilDirectUdara->lhps,
+                    'is_approved'  => (int) $hasilDirectUdara->is_approved,
+                    'datalapangan' => $lapanganArr,
+                    'ws_udara'     => [
+                        'id'       => $legacyWs->id ?? $hasilDirectUdara->legacy_ws_value_udara_id ?? $hasilDirectUdara->id,
+                        'hasil1'   => $hasil1,
+                        'hasil2'   => $hasil2,
+                        'hasil3'   => $hasil3,
+                        'nab'      => $nab,
+                        'satuan'   => $hasilAnalisa['satuan'] ?? ($legacyWs->satuan ?? 'mW/cm²'),
+                        'tindakan' => $evaluasiTc['tindakan'] ?? ($legacyWs->tindakan ?? null),
+                    ],
+                ];
+
+                return Datatables::of(collect([$row]))->make(true);
+            } else {
+                return Datatables::of(collect())->make(true);
+            }
+
+            // Legacy SinarUvHeader implementation replaced by HasilDirectUdara above.
+            if (false && ($parameterArray[1] ?? null) == 'Sinar UV') {
 
 
                 $data = SinarUvHeader::with('datalapangan', 'ws_udara')
@@ -472,6 +556,7 @@ class WSFinalUdaraSinarUvController extends Controller
 
 
                 ->get();
+            $directData = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($directData);
 
 
 
@@ -496,6 +581,7 @@ class WSFinalUdaraSinarUvController extends Controller
 
 
                 ->get();
+            $lingkunganData = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($lingkunganData);
 
 
             $subkontrak = Subkontrak::with(['ws_value_linkungan'])
@@ -3087,6 +3173,7 @@ class WSFinalUdaraSinarUvController extends Controller
 
 
                         ->where('is_active', 1)->first();
+                    $udara = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($udara);
 
 
 
@@ -3105,6 +3192,7 @@ class WSFinalUdaraSinarUvController extends Controller
 
 
                         ->where('is_active', 1)->first();
+                    $udara = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($udara);
 
 
 
@@ -3351,65 +3439,38 @@ class WSFinalUdaraSinarUvController extends Controller
 
 
     public function updateTindakan(Request $request)
-
-
     {
-
-
-
-
-
         try {
-
-
-
-
-
             $data = WsValueUdara::where('id', $request->id)->first();
+            if ($data) {
+                $data->tindakan = $request->tindakan;
+                $data->save();
+            }
 
-
-            $data->tindakan = $request->tindakan;
-
-
-            $data->save();
-
-
-
-
+            $direct = HasilDirectUdara::where('kode_menu', 'SINAR_UV')
+                ->where('is_active', 1)
+                ->where(function ($q) use ($request) {
+                    $q->where('legacy_ws_value_udara_id', $request->id)
+                        ->orWhere('id', $request->id);
+                })
+                ->first();
+            if ($direct) {
+                $evaluasiTc = is_array($direct->evaluasi_tc) ? $direct->evaluasi_tc : [];
+                $evaluasiTc['tindakan'] = $request->tindakan;
+                $direct->evaluasi_tc = $evaluasiTc;
+                $direct->save();
+            }
 
             return response()->json([
-
-
                 'message' => 'Data berhasil diupdate.',
-
-
                 'status' => 200
-
-
             ]);
-
-
-        } catch (Exception $e) {
-
-
-            DB::rollBack();
-
-
+        } catch (\Throwable $e) {
             return response()->json([
-
-
                 'message' => $e->getMessage(),
-
-
                 'status' => 401
-
-
             ], 401);
-
-
         }
-
-
     }
 
 
@@ -3474,65 +3535,38 @@ class WSFinalUdaraSinarUvController extends Controller
 
 
     public function updateNab(Request $request)
-
-
     {
-
-
         try {
-
-
-
-
-
             $data = WsValueUdara::where('id', $request->id)->first();
+            if ($data) {
+                $data->nab = $request->nab;
+                $data->save();
+            }
 
-
-
-
-
-            $data->nab = $request->nab;
-
-
-            $data->save();
-
-
-
-
+            $direct = HasilDirectUdara::where('kode_menu', 'SINAR_UV')
+                ->where('is_active', 1)
+                ->where(function ($q) use ($request) {
+                    $q->where('legacy_ws_value_udara_id', $request->id)
+                        ->orWhere('id', $request->id);
+                })
+                ->first();
+            if ($direct) {
+                $evaluasiTc = is_array($direct->evaluasi_tc) ? $direct->evaluasi_tc : [];
+                $evaluasiTc['nab'] = $request->nab;
+                $direct->evaluasi_tc = $evaluasiTc;
+                $direct->save();
+            }
 
             return response()->json([
-
-
                 'message' => 'Data berhasil diupdate.',
-
-
                 'status' => 200
-
-
             ]);
-
-
-        } catch (Exception $e) {
-
-
-            DB::rollBack();
-
-
+        } catch (\Throwable $e) {
             return response()->json([
-
-
                 'message' => $e->getMessage(),
-
-
                 'status' => 401
-
-
             ], 401);
-
-
         }
-
-
     }
 
 

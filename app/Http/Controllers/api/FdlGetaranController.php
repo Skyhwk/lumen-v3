@@ -13,6 +13,8 @@ use App\Models\Parameter;
 use App\Models\GetaranHeader;
 use App\Models\WsValueUdara;
 
+// use App\Services\HasilAnalisaUdaraService;
+use App\Services\HasilDirectUdaraWriter;
 use App\Services\NotificationFdlService;
 
 use App\Http\Controllers\Controller;
@@ -27,7 +29,7 @@ use Yajra\Datatables\Datatables;
 
 class FdlGetaranController extends Controller
 {
-    
+
     public function tabCounts()
     {
         $base = DataLapanganGetaran::query();
@@ -97,7 +99,8 @@ class FdlGetaranController extends Controller
             ->make(true);
     }
 
-    public function updateNoSampel(Request $request){
+    public function updateNoSampel(Request $request)
+    {
         $request->merge([
             'no_sampel_baru' => trim((string) $request->input('no_sampel_baru', '')),
         ]);
@@ -107,20 +110,20 @@ class FdlGetaranController extends Controller
                 $data = DataLapanganGetaran::where('id', $request->id)->first();
 
                 GetaranHeader::where('no_sampel', $request->no_sampel_lama)
-                ->update(
-                    [
-                        'no_sampel' => $request->no_sampel_baru,
-                        'no_sampel_lama' => $request->no_sampel_lama
-                    ]
-                );
+                    ->update(
+                        [
+                            'no_sampel' => $request->no_sampel_baru,
+                            'no_sampel_lama' => $request->no_sampel_lama
+                        ]
+                    );
 
                 WsValueUdara::where('no_sampel', $request->no_sampel_lama)
-                ->update(
-                    [
-                        'no_sampel' => $request->no_sampel_baru,
-                        'no_sampel_lama' => $request->no_sampel_lama
-                    ]
-                );
+                    ->update(
+                        [
+                            'no_sampel' => $request->no_sampel_baru,
+                            'no_sampel_lama' => $request->no_sampel_lama
+                        ]
+                    );
 
                 $data->no_sampel = $request->no_sampel_baru;
                 $data->no_sampel_lama = $request->no_sampel_lama;
@@ -132,12 +135,12 @@ class FdlGetaranController extends Controller
 
                 DB::commit();
                 return response()->json([
-                    'message' => 'Berhasil ubah no sampel '.$request->no_sampel_lama.' menjadi '.$request->no_sampel_baru
+                    'message' => 'Berhasil ubah no sampel ' . $request->no_sampel_lama . ' menjadi ' . $request->no_sampel_baru
                 ], 200);
             } catch (\Exception $e) {
                 DB::rollBack();
                 return response()->json([
-                    'message' => 'Gagal ubah no sampel '.$request->no_sampel_lama.' menjadi '.$request->no_sampel_baru,
+                    'message' => 'Gagal ubah no sampel ' . $request->no_sampel_lama . ' menjadi ' . $request->no_sampel_baru,
                     'error' => $e->getMessage()
                 ], 401);
             }
@@ -148,36 +151,41 @@ class FdlGetaranController extends Controller
         }
     }
 
-    public function approve(Request $request){
+    public function approve(Request $request)
+    {
         DB::beginTransaction();
         try {
             if (isset($request->id) && $request->id != null) {
                 $data = DataLapanganGetaran::where('id', $request->id)->first();
                 $no_sample = $data->no_sampel;
                 $kategori_3 = $data->kategori_3;
-                $po = OrderDetail::where('no_sampel', $data->no_sampel)->first();
-                if ($po) {
-                    // Decode parameter jika dalam format JSON
-                    $decoded = json_decode($po->parameter, true);
-
-                    // Pastikan JSON ter-decode dengan benar dan berisi data
-                    if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
-                        // Ambil elemen pertama dari array hasil decode
-                        $parts = explode(';', $decoded[0] ?? '');
-
-                        // Pastikan elemen kedua tersedia setelah explode
-                        $parameterValue = $parts[1] ?? 'Data tidak valid';
-
-                        // dd($parameterValue); // Output: "Pencahayaan"
-                    } else {
-                        dd("Parameter tidak valid atau bukan JSON");
-                    }
-
-                } else {
-                    dd("OrderDetail tidak ditemukan");
+                $po = OrderDetail::where('no_sampel', $data->no_sampel)->where('is_active', true)->first();
+                if (!$po) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'OrderDetail tidak ditemukan'], 404);
                 }
-                
-                $param = Parameter::where('nama_lab', $parameterValue)->first();
+
+                $writer = app(HasilDirectUdaraWriter::class);
+                $writer->lockOrder('GETARAN', $po);
+
+                $decoded = json_decode($po->parameter, true);
+                if (json_last_error() !== JSON_ERROR_NONE || !is_array($decoded)) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Parameter tidak valid atau bukan JSON'], 400);
+                }
+
+                $parts = explode(';', $decoded[0] ?? '');
+                $parameterId = $parts[0] ?? null;
+                $parameterValue = $parts[1] ?? null;
+
+                $param = ($parameterId ? Parameter::where('id', (int) $parameterId)->where('is_active', true)->first() : null)
+                    ?? ($parameterValue ? Parameter::where('nama_lab', $parameterValue)->where('id_kategori', 4)->where('is_active', true)->first() : null)
+                    ?? ($parameterValue ? Parameter::where('nama_lab', $parameterValue)->first() : null);
+
+                if (!$param) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Parameter tidak ditemukan'], 404);
+                }
 
                 $dataa = json_decode($data->nilai_pengukuran);
                 $totData = count(array_keys(get_object_vars($dataa)));
@@ -201,7 +209,7 @@ class FdlGetaranController extends Controller
 
                 foreach ($dataa as $idx => $val) {
 
-                    
+
                     foreach ($val as $idf => $vale) {
 
                         if ($idf == "min_per") {
@@ -237,11 +245,9 @@ class FdlGetaranController extends Controller
                         } else if ($idf == "kecmaxB") {
                             $kecmaxB += $vale;
                         }
-                        
                     }
-
                 }
-                
+
 
                 $min_per_1 = number_format($min_per / $totData, 4);
                 $max_per_1 = number_format($max_per / $totData, 4);
@@ -353,72 +359,79 @@ class FdlGetaranController extends Controller
                 $percepP_mms2 = $percepP_mms2 < 0.1 ? '<0.1' : $percepP_mms2;
                 $percepB_mms2 = $percepB_mms2 < 0.1 ? '<0.1' : $percepB_mms2;
 
-                
-                
 
-                if($kategori_3 == 13 || $kategori_3 == 14 || $kategori_3 == 15 || $kategori_3 == 16 || $kategori_3 == 17 || $kategori_3 == 18 || $kategori_3 == 19) {
+
+
+                $hasilData = [];
+                if ($kategori_3 == 13 || $kategori_3 == 14 || $kategori_3 == 15 || $kategori_3 == 16 || $kategori_3 == 17 || $kategori_3 == 18 || $kategori_3 == 19) {
                     if ($kercep_mms == '') {
+                        DB::rollBack();
                         return response()->json([
                             'message' => 'Data belum di calculate.!!'
                         ], 401);
                     }
-                    if($kategori_3 == 17) {
+                    if ($kategori_3 == 17) {
                         if ($percepB_mms2) {
-                            $hasil = json_encode([
+                            $hasilData = [
                                 "Percepatan_Tangan" => $percepT_mms2,
                                 "Percepatan_Pinggang" => $percepP_mms2,
                                 "Percepatan_Betis" => $percepB_mms2,
                                 "Kecepatan_Tangan" => $kercepT_mms,
                                 "Kecepatan_Pinggang" => $kercepP_mms,
                                 "Kecepatan_Betis" => $kercepB_mms
-                            ]);
+                            ];
                         } else {
-                            $hasil = json_encode([
+                            $hasilData = [
                                 "Percepatan_Tangan" => $percepT_mms2,
                                 "Percepatan_Pinggang" => $percepP_mms2,
                                 "Kecepatan_Tangan" => $kercepT_mms,
                                 "Kecepatan_Pinggang" => $kercepP_mms
-                            ]);
+                            ];
                         }
-                        
-                    }else {
-                        $hasil = json_encode([
+                    } else {
+                        $hasilData = [
                             "Percepatan" => $percep_mms2,
                             "Kecepatan" => $kercep_mms
-                        ]);
+                        ];
                     }
-                }else if($kategori_3 == 20 ) {
+                } else if ($kategori_3 == 20) {
                     if ($kercepT_mms == '') {
+                        DB::rollBack();
                         return response()->json([
                             'message' => 'Data belum di calculate.!!'
                         ], 401);
                     }
 
                     if ($percepB_mms2) {
-                        $hasil = json_encode([
+                        $hasilData = [
                             "Percepatan_Tangan" => $percepT_mms2,
                             "Percepatan_Pinggang" => $percepP_mms2,
                             "Percepatan_Betis" => $percepB_mms2,
                             "Kecepatan_Tangan" => $kercepT_mms,
                             "Kecepatan_Pinggang" => $kercepP_mms,
                             "Kecepatan_Betis" => $kercepB_mms
-                        ]);
+                        ];
                     } else {
-                        $hasil = json_encode([
+                        $hasilData = [
                             "Percepatan_Tangan" => $percepT_mms2,
                             "Percepatan_Pinggang" => $percepP_mms2,
                             "Kecepatan_Tangan" => $kercepT_mms,
                             "Kecepatan_Pinggang" => $kercepP_mms
-                        ]);
+                        ];
                     }
                 }
-                
+
+                $hasil = json_encode($hasilData);
+                $approvedAt = Carbon::now()->format('Y-m-d H:i:s');
+
                 // dd($hasil);
                 $headGet = GetaranHeader::where('no_sampel', $no_sample)->where('is_active', 1)->first();
                 $ws = WsValueUdara::where('no_sampel', $no_sample)->where('is_active', 1)->first();
 
                 if (empty($headGet)) {
                     $headGet = new GetaranHeader;
+                }
+                if (empty($ws)) {
                     $ws = new WsValueUdara;
                 }
 
@@ -428,12 +441,12 @@ class FdlGetaranController extends Controller
                 $headGet->is_approve = 1;
                 // $headGet->lhps = 1;
                 $headGet->approved_by = $this->karyawan;
-                $headGet->approved_at = Carbon::now()->format('Y-m-d H:i:s');
+                $headGet->approved_at = $approvedAt;
                 $headGet->created_by = $this->karyawan;
-                $headGet->created_at = Carbon::now()->format('Y-m-d H:i:s');
+                $headGet->created_at = $approvedAt;
                 $headGet->save();
 
-                
+
                 $ws->id_getaran_header = $headGet->id;
                 $ws->no_sampel = $no_sample;
                 $ws->id_po = $po->id;
@@ -442,9 +455,36 @@ class FdlGetaranController extends Controller
 
                 $data->is_approve = 1;
                 $data->approved_by = $this->karyawan;
-                $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
+                $data->approved_at = $approvedAt;
+                $data->rejected_at = null;
+                $data->rejected_by = null;
                 // dd($data, $headGet, $ws);
                 $data->save();
+
+                if ($writer->enabled('GETARAN')) {
+                    $nilaiPengukuranDecoded = json_decode($data->nilai_pengukuran, true);
+                    $inputFdl = [
+                        'id_fdl' => [(int) $data->id],
+                        'nilai_pengukuran' => is_array($nilaiPengukuranDecoded) ? $nilaiPengukuranDecoded : $data->nilai_pengukuran,
+                        'kategori_3' => $kategori_3,
+                        'satuan_kecepatan' => $data->satuan_kecepatan,
+                        'satuan_percepatan' => $data->satuan_percepatan,
+                        'frekuensi' => $data->frekuensi,
+                    ];
+
+                    $hasilAnalisa = [
+                        'hasil1' => $hasilData,
+                        'satuan_kecepatan' => $data->satuan_kecepatan,
+                        'satuan_percepatan' => $data->satuan_percepatan,
+                    ];
+
+                    $writer->write('GETARAN', $po, $param, $inputFdl, $hasilAnalisa, $this->karyawan, [
+                        'approved_at' => $approvedAt,
+                        'legacy_header_type' => $headGet->getTable(),
+                        'legacy_header_id' => $headGet->getKey(),
+                        'legacy_ws_value_udara_id' => $ws->getKey(),
+                    ]);
+                }
 
                 app(NotificationFdlService::class)->sendApproveNotification('Getaran', $data->no_sampel, $this->karyawan, $data->created_by);
 
@@ -453,13 +493,13 @@ class FdlGetaranController extends Controller
                     'message' => 'Data has ben Approved',
                     'cat' => 1
                 ], 200);
-
             } else {
+                DB::rollBack();
                 return response()->json([
                     'message' => 'Gagal Approve'
                 ], 401);
             }
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             DB::rollback();
             return response()->json([
                 'message' => $e->getMessage(),
@@ -468,22 +508,65 @@ class FdlGetaranController extends Controller
         }
     }
 
-    public function reject(Request $request){
+    public function reject(Request $request)
+    {
         if (isset($request->id) && $request->id != null) {
-            $data = DataLapanganGetaran::where('id', $request->id)->first();
-            $no_sample = $data->no_sampel;
+            DB::beginTransaction();
+            try {
+                $data = DataLapanganGetaran::where('id', $request->id)->first();
+                if (!$data) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Data lapangan tidak ditemukan'], 404);
+                }
 
-            $data->is_approve = false;
-            $data->rejected_at = Carbon::now();
-            $data->rejected_by = $this->karyawan;
-            $data->approved_by = null;
-            $data->approved_at = null;
-            $data->save();
+                $po = OrderDetail::where('no_sampel', $data->no_sampel)
+                    ->where('is_active', true)
+                    ->first();
 
-            return response()->json([
-                'message' => 'Data has ben Reject',
-                'master_kategori' => 1
-            ], 201);
+                $data->is_approve = false;
+                $data->rejected_at = Carbon::now();
+                $data->rejected_by = $this->karyawan;
+                $data->approved_by = null;
+                $data->approved_at = null;
+                $data->save();
+
+                if ($po) {
+                    $decoded = json_decode($po->parameter, true);
+                    if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                        $parts = explode(';', $decoded[0] ?? '');
+                        $parameterId = $parts[0] ?? null;
+                        $parameterValue = $parts[1] ?? null;
+
+                        $param = ($parameterId ? Parameter::where('id', (int) $parameterId)->where('is_active', true)->first() : null)
+                            ?? ($parameterValue ? Parameter::where('nama_lab', $parameterValue)->where('id_kategori', 4)->where('is_active', true)->first() : null)
+                            ?? ($parameterValue ? Parameter::where('nama_lab', $parameterValue)->first() : null);
+
+                        if ($param) {
+                            app(HasilDirectUdaraWriter::class)->reject(
+                                'GETARAN',
+                                $po,
+                                $param,
+                                (int) $data->id,
+                                $this->karyawan,
+                                $request->reason ?? null
+                            );
+                        }
+                    }
+                }
+
+                DB::commit();
+
+                return response()->json([
+                    'message' => 'Data has ben Reject',
+                    'master_kategori' => 1
+                ], 201);
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Gagal Reject',
+                    'error' => $e->getMessage()
+                ], 401);
+            }
         } else {
             return response()->json([
                 'message' => 'Gagal Approve'
@@ -502,8 +585,8 @@ class FdlGetaranController extends Controller
             $data->save();
 
             app(NotificationFdlService::class)->sendRejectNotification('Getaran', $request->no_sampel, $request->reason, $this->karyawan, $data->created_by);
-            
-            
+
+
             try {
                 app(\App\Services\RejectFdlService::class)->recordReject(
                     $data,
@@ -525,13 +608,14 @@ class FdlGetaranController extends Controller
         }
     }
 
-    public function delete(Request $request){
+    public function delete(Request $request)
+    {
         if (isset($request->id) && $request->id != null) {
             $data = DataLapanganGetaran::where('id', $request->id)->first();
             $no_sample = $data->no_sampel;
-            $foto_lokasi = public_path() .'/dokumentasi/sampling/'. $data->foto_lokasi_sampel;
-            $foto_kondisi = public_path() .'/dokumentasi/sampling/'. $data->foto_kondisi_sampel;
-            $foto_lain = public_path() .'/dokumentasi/sampling/'.$data->foto_lain;
+            $foto_lokasi = public_path() . '/dokumentasi/sampling/' . $data->foto_lokasi_sampel;
+            $foto_kondisi = public_path() . '/dokumentasi/sampling/' . $data->foto_kondisi_sampel;
+            $foto_lain = public_path() . '/dokumentasi/sampling/' . $data->foto_lain;
             if (is_file($foto_lokasi)) {
                 unlink($foto_lokasi);
             }
@@ -562,7 +646,8 @@ class FdlGetaranController extends Controller
         }
     }
 
-    public function block(Request $request){
+    public function block(Request $request)
+    {
         if (isset($request->id) && $request->id != null) {
             if ($request->is_blocked == true) {
                 $data = DataLapanganGetaran::where('id', $request->id)->first();
@@ -592,7 +677,8 @@ class FdlGetaranController extends Controller
         }
     }
 
-    public function detail(Request $request){
+    public function detail(Request $request)
+    {
         $data = DataLapanganGetaran::with('detail')
             ->where('id', $request->id)
             ->first();
@@ -614,7 +700,7 @@ class FdlGetaranController extends Controller
             'longitude'           => $data->longitude,
             'massage'             => $this->resultx,
             'sumber_getaran'      => $data->sumber_getaran,
-            'jarak_sumber_getaran'=> $data->jarak_sumber_getaran,
+            'jarak_sumber_getaran' => $data->jarak_sumber_getaran,
             'kondisi'             => $data->kondisi,
             'intensitas'          => $data->intensitas,
             'frek'                => $data->frek,

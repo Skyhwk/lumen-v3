@@ -177,6 +177,7 @@ class WsFinalUdaraIklimKerjaController extends Controller
 				->where('status', 0)
 				->where('is_active', 1)
 				->get();
+			$data = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($data);
 			foreach ($data as $item) {
 				if (isset($item->iklim_dingin)) {
 					$pengukuranJson = $item->iklim_dingin->pengukuran;

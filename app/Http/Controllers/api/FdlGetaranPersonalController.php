@@ -13,6 +13,8 @@ use App\Models\Parameter;
 
 use App\Models\GetaranHeader;
 
+// use App\Services\HasilAnalisaUdaraService;
+use App\Services\HasilDirectUdaraWriter;
 use App\Services\NotificationFdlService;
 
 use App\Http\Controllers\Controller;
@@ -160,29 +162,49 @@ class FdlGetaranPersonalController extends Controller
     public function approve(Request $request)
     {
         if (isset($request->id) && $request->id != null) {
-            DB::BeginTransaction();
+            DB::beginTransaction();
             try {
                 $data = DataLapanganGetaranPersonal::where('id', $request->id)->first();
-                $no_sample = $data->no_sampel;
-                $po = OrderDetail::where('no_sampel', $data->no_sampel)->first();
-                if ($po) {
-                    $decoded = json_decode($po->parameter, true);
-
-                    if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
-                        $parts = explode(';', $decoded[0] ?? '');
-
-                        $parameterValue = $parts[1] ?? 'Data tidak valid';
-
-                    } else {
-                        dd("Parameter tidak valid atau bukan JSON");
-                    }
-
-                } else {
-                    dd("OrderDetail tidak ditemukan");
+                if (!$data) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Data lapangan tidak ditemukan'], 404);
                 }
 
-                $param = Parameter::where('nama_lab', $parameterValue)->first();
-                $function = Formula::where('id_parameter', $param->id)->where('is_active', true)->first()->function;
+                $no_sample = $data->no_sampel;
+                $po = OrderDetail::where('no_sampel', $data->no_sampel)->where('is_active', true)->first();
+                if (!$po) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'OrderDetail tidak ditemukan'], 404);
+                }
+
+                $writer = app(HasilDirectUdaraWriter::class);
+                $writer->lockOrder('GETARAN_PERSONAL', $po);
+
+                $decoded = json_decode($po->parameter, true);
+                if (json_last_error() !== JSON_ERROR_NONE || !is_array($decoded)) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Parameter tidak valid atau bukan JSON'], 400);
+                }
+
+                $parts = explode(';', $decoded[0] ?? '');
+                $parameterId = $parts[0] ?? null;
+                $parameterValue = $parts[1] ?? null;
+
+                $param = ($parameterId ? Parameter::where('id', (int) $parameterId)->where('is_active', true)->first() : null)
+                    ?? ($parameterValue ? Parameter::where('nama_lab', $parameterValue)->where('id_kategori', 4)->where('is_active', true)->first() : null)
+                    ?? ($parameterValue ? Parameter::where('nama_lab', $parameterValue)->first() : null);
+
+                if (!$param) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Parameter tidak ditemukan'], 404);
+                }
+
+                $formula = Formula::where('id_parameter', $param->id)->where('is_active', true)->first();
+                if (!$formula) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Formula tidak ditemukan untuk parameter : ' . $param->nama_lab], 404);
+                }
+                $function = $formula->function;
                 $data_parsing = $data;
 
                 $data_kalkulasi = AnalystFormula::where('function', $function)
@@ -192,11 +214,13 @@ class FdlGetaranPersonalController extends Controller
 
 
                 if (!is_array($data_kalkulasi) && $data_kalkulasi == 'Coming Soon') {
-                    return (object) [
-                        'message' => 'Formula is Coming Soon parameter : ' . $request->parameter . '',
-                        'status' => 404
-                    ];
+                    DB::rollback();
+                    return response()->json([
+                        'message' => 'Formula is Coming Soon parameter : ' . $param->nama_lab,
+                    ], 404);
                 }
+
+                $approvedAt = Carbon::now()->format('Y-m-d H:i:s');
 
                 // $hasil = json_encode(["X" => $xx, "Y" => $yy, "Z" => $zz]);
                 $headGet = GetaranHeader::where('no_sampel', $no_sample)->where('is_active', 1)->first();
@@ -204,6 +228,8 @@ class FdlGetaranPersonalController extends Controller
 
                 if (empty($headGet)) {
                     $headGet = new GetaranHeader;
+                }
+                if (empty($ws)) {
                     $ws = new WsValueUdara;
                 }
                 $headGet->no_sampel = $no_sample;
@@ -213,9 +239,9 @@ class FdlGetaranPersonalController extends Controller
                 $headGet->is_approve = 1;
                 // $headGet->lhps = 1;
                 $headGet->approved_by = $this->karyawan;
-                $headGet->approved_at = Carbon::now()->format('Y-m-d H:i:s');
+                $headGet->approved_at = $approvedAt;
                 $headGet->created_by = $this->karyawan;
-                $headGet->created_at = Carbon::now()->format('Y-m-d H:i:s');
+                $headGet->created_at = $approvedAt;
                 $headGet->save();
 
                 $ws->id_getaran_header = $headGet->id;
@@ -226,9 +252,54 @@ class FdlGetaranPersonalController extends Controller
 
                 $data->is_approve = 1;
                 $data->approved_by = $this->karyawan;
-                $data->approved_at = Carbon::now()->format('Y-m-d H:i:s');
+                $data->approved_at = $approvedAt;
+                $data->rejected_at = null;
+                $data->rejected_by = null;
                 // dd($data, $headGet, $ws);
                 $data->save();
+
+                if ($writer->enabled('GETARAN_PERSONAL')) {
+                    // Sebagian formula mengembalikan hasil X/Y/Z dalam bentuk string JSON
+                    $hasilDecoded = is_string($data_kalkulasi['hasil']) ? json_decode($data_kalkulasi['hasil'], true) : null;
+                    $hasilValue = (is_array($hasilDecoded) && json_last_error() === JSON_ERROR_NONE)
+                        ? $hasilDecoded
+                        : $data_kalkulasi['hasil'];
+
+                    $pengukuranDecoded = is_string($data->pengukuran) ? json_decode($data->pengukuran, true) : $data->pengukuran;
+                    $bobotDecoded = is_string($data->bobot_frekuensi) ? json_decode($data->bobot_frekuensi, true) : $data->bobot_frekuensi;
+                    $durasiPaparanDecoded = is_string($data->durasi_paparan) ? json_decode($data->durasi_paparan, true) : $data->durasi_paparan;
+
+                    $inputFdl = [
+                        'id_fdl' => [(int) $data->id],
+                        'pengukuran' => is_array($pengukuranDecoded) ? $pengukuranDecoded : $data->pengukuran,
+                        'bobot_frekuensi' => is_array($bobotDecoded) ? $bobotDecoded : $data->bobot_frekuensi,
+                        'durasi_pengukuran' => $data->durasi_pengukuran,
+                        'durasi_paparan' => is_array($durasiPaparanDecoded) ? $durasiPaparanDecoded : $data->durasi_paparan,
+                        'durasi_kerja' => $data->durasi_kerja,
+                        'satuan_kecepatan_x' => $data->satuan_kecepatan_x,
+                        'satuan_kecepatan_y' => $data->satuan_kecepatan_y,
+                        'satuan_kecepatan_z' => $data->satuan_kecepatan_z,
+                        'satuan_kecepatan_aeq' => $data->satuan_kecepatan_aeq,
+                    ];
+
+                    $hasilAnalisa = [
+                        'hasil1' => $hasilValue,
+                        'is_personal' => true,
+                        'satuan_kecepatan_x' => $data->satuan_kecepatan_x,
+                        'satuan_kecepatan_y' => $data->satuan_kecepatan_y,
+                        'satuan_kecepatan_z' => $data->satuan_kecepatan_z,
+                        'satuan_kecepatan_aeq' => $data->satuan_kecepatan_aeq,
+                        'satuan_percepatan' => $data->satuan_percepatan,
+                        'satuan_kecepatan' => $data->satuan_kecepatan,
+                    ];
+
+                    $writer->write('GETARAN_PERSONAL', $po, $param, $inputFdl, $hasilAnalisa, $this->karyawan, [
+                        'approved_at' => $approvedAt,
+                        'legacy_header_type' => $headGet->getTable(),
+                        'legacy_header_id' => $headGet->getKey(),
+                        'legacy_ws_value_udara_id' => $ws->getKey(),
+                    ]);
+                }
 
                 app(NotificationFdlService::class)->sendApproveNotification('Getaran Personal', $data->no_sampel, $this->karyawan, $data->created_by);
 
@@ -238,7 +309,9 @@ class FdlGetaranPersonalController extends Controller
                     'cat' => 1
                 ], 200);
             } catch (\Throwable $th) {
+                DB::rollback();
                 return response()->json([
+                    'message' => $th->getMessage(),
                     'error' => $th->getMessage(),
                     'line' => $th->getLine(),
                     'file' => $th->getFile()
@@ -397,20 +470,62 @@ class FdlGetaranPersonalController extends Controller
     public function reject(Request $request)
     {
         if (isset($request->id) && $request->id != null) {
-            $data = DataLapanganGetaranPersonal::where('id', $request->id)->first();
-            $no_sample = $data->no_sampel;
+            DB::beginTransaction();
+            try {
+                $data = DataLapanganGetaranPersonal::where('id', $request->id)->first();
+                if (!$data) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Data lapangan tidak ditemukan'], 404);
+                }
 
-            $data->is_approve = false;
-            $data->rejected_at = Carbon::now();
-            $data->rejected_by = $this->karyawan;
-            $data->approved_by = null;
-            $data->approved_at = null;
-            $data->save();
+                $po = OrderDetail::where('no_sampel', $data->no_sampel)
+                    ->where('is_active', true)
+                    ->first();
 
-            return response()->json([
-                'message' => 'Data has ben Reject',
-                'master_kategori' => 1
-            ], 201);
+                $data->is_approve = false;
+                $data->rejected_at = Carbon::now();
+                $data->rejected_by = $this->karyawan;
+                $data->approved_by = null;
+                $data->approved_at = null;
+                $data->save();
+
+                if ($po) {
+                    $decoded = json_decode($po->parameter, true);
+                    if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                        $parts = explode(';', $decoded[0] ?? '');
+                        $parameterId = $parts[0] ?? null;
+                        $parameterValue = $parts[1] ?? null;
+
+                        $param = ($parameterId ? Parameter::where('id', (int) $parameterId)->where('is_active', true)->first() : null)
+                            ?? ($parameterValue ? Parameter::where('nama_lab', $parameterValue)->where('id_kategori', 4)->where('is_active', true)->first() : null)
+                            ?? ($parameterValue ? Parameter::where('nama_lab', $parameterValue)->first() : null);
+
+                        if ($param) {
+                            app(HasilDirectUdaraWriter::class)->reject(
+                                'GETARAN_PERSONAL',
+                                $po,
+                                $param,
+                                (int) $data->id,
+                                $this->karyawan,
+                                $request->reason ?? null
+                            );
+                        }
+                    }
+                }
+
+                DB::commit();
+
+                return response()->json([
+                    'message' => 'Data has ben Reject',
+                    'master_kategori' => 1
+                ], 201);
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'Gagal Reject',
+                    'error' => $e->getMessage()
+                ], 401);
+            }
         } else {
             return response()->json([
                 'message' => 'Gagal Approve'

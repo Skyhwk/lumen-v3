@@ -870,9 +870,11 @@ class WsFinalUdaraMikrobiologiUdaraController extends Controller
                 //AIR
                 case '11':
                     $udara = LingkunganHeader::with('ws_value_linkungan')->where('no_sampel', $request->no_sampel)->where('is_active', 1)->first();
+                    $udara = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($udara);
                     return $this->handleLingkungan($request, $no_sampel, $parameter, $hasil_c, $hasil_c1, $hasil_c2, $udara, $faktor_koreksi);
                 case '27':
                     $udara = LingkunganHeader::with('ws_value_linkungan')->where('no_sampel', $request->no_sampel)->where('is_active', 1)->first();
+                    $udara = app(\App\Services\HasilDirectUdaraReader::class)->hydrate($udara);
                     return $this->handleLingkungan($request, $no_sampel, $parameter, $hasil_c, $hasil_c1, $hasil_c2, $udara, $faktor_koreksi);
                 default:
                     return response()->json(['message' => 'Type koreksi tidak valid.'], 400);

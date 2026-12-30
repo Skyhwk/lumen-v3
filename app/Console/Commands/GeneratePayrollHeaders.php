@@ -12,6 +12,7 @@ class GeneratePayrollHeaders extends Command
 {
     protected $signature = 'payroll:generate-headers
         {--period= : Bulan awal periode YYYY-MM, default bulan sebelumnya}
+        {--grade= : Batasi STAFF atau SUPERVISOR (SPV)}
         {--dry-run : Tampilkan rencana tanpa menyimpan header}';
 
     protected $description = 'Buat header payroll untuk kelompok yang memiliki kandidat';
@@ -21,9 +22,10 @@ class GeneratePayrollHeaders extends Command
         $period = $this->option('period') ?? AbsensiPeriodeService::resolveTargetBulanYmStaff();
         $dryRun = (bool) $this->option('dry-run');
         $service = new PayrollHeaderGeneratorService(DB::connection());
-        $result = $service->generate($period, $dryRun);
+        $grade = $this->option('grade');
+        $result = $service->generate($period, $dryRun, $grade);
         if (!$dryRun) {
-            Log::info("payroll:generate-headers $period", $result);
+            Log::info("payroll:generate-headers $period", ['grade' => $grade] + $result);
         }
         $this->info(($dryRun ? 'Simulasi' : 'Generate') . " payroll $period");
         foreach ($result['groups'] as $group) {
