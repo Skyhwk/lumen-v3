@@ -218,7 +218,7 @@ class WsFinalUdaraGetaranController extends Controller
 			$namaParam = $parameterArray[1] ?? null;
 
 			$hasilDirectUdara = HasilDirectUdara::where('no_sampel', $request->no_sampel)
-				->where('kode_menu', 'GETARAN')
+				->where('kelompok_hasil', 'GETARAN')
 				->where('is_active', 1)
 				->when($idParameter, function ($q) use ($idParameter) {
 					$q->where('id_parameter', $idParameter);
@@ -289,7 +289,7 @@ class WsFinalUdaraGetaranController extends Controller
 					'lhps'              => (int) $hasilDirectUdara->lhps,
 					'is_approved'       => (int) $hasilDirectUdara->is_approved,
 					'ws_udara'          => [
-						'id'       => $legacyWs->id ?? $hasilDirectUdara->legacy_ws_value_udara_id,
+						'id'       => $hasilDirectUdara->id,
 						'hasil1'   => $hasil1Str,
 						'hasil2'   => $hasil2Str,
 						'hasil3'   => $hasil3Str,
@@ -480,52 +480,174 @@ class WsFinalUdaraGetaranController extends Controller
 
 	public function rejectAnalys(Request $request)
 	{
-		try {
-			$data = GetaranHeader::where('id', $request->id)->update([
-				'is_approve' => 0,
-				'notes_reject' => $request->note,
-				'rejected_by' => $this->karyawan,
-				'rejected_at' => Carbon::now(),
-				'approved_by' => null,
-				'approved_at' => null
-			]);
+		if (!$request->filled('id')) {
+			return response()->json([
+				'message' => 'ID tidak ditemukan.',
+				'success' => false,
+				'status' => 422,
+			], 422);
+		}
 
-			if ($data) {
-				return response()->json(['message' => 'Berhasil, Silahkan Cek di Analys!', 'success' => true, 'status' => 200]);
-			} else {
-				return response()->json(['message' => 'Gagal']);
+		DB::beginTransaction();
+		try {
+			$direct = HasilDirectUdara::where('id', $request->id)
+				->where('kelompok_hasil', 'GETARAN')
+				->where('is_active', 1)
+				->first();
+
+			if (!$direct) {
+				DB::rollBack();
+				return response()->json([
+					'message' => 'Data hasil direct tidak ditemukan.',
+					'success' => false,
+					'status' => 404,
+				], 404);
 			}
-		} catch (\Exception $ex) {
-			dd($ex);
+
+			$now = Carbon::now()->format('Y-m-d H:i:s');
+
+			$direct->is_approved    = 0;
+			$direct->lhps           = 0;
+			$direct->approved_tc_by = null;
+			$direct->approved_tc_at = null;
+			$direct->notes_reject   = $request->note;
+			$direct->rejected_by    = $this->karyawan;
+			$direct->rejected_at    = $now;
+			$direct->updated_by     = $this->karyawan;
+			$direct->updated_at     = $now;
+			$direct->save();
+
+			if ($direct->legacy_header_id) {
+				GetaranHeader::where('id', $direct->legacy_header_id)->update([
+					'is_approve'   => 0,
+					'lhps'         => 0,
+					'notes_reject' => $request->note,
+					'rejected_by'  => $this->karyawan,
+					'rejected_at'  => $now,
+					'approved_by'  => null,
+					'approved_at'  => null,
+				]);
+			}
+
+			\App\Services\WsFinalApprovalService::rejectDirectUdara($direct);
+
+			DB::commit();
+			return response()->json([
+				'message' => 'Berhasil, Silahkan Cek di Analys!',
+				'success' => true,
+				'status' => 200,
+			], 200);
+		} catch (\Throwable $ex) {
+			DB::rollBack();
+			return response()->json([
+				'message' => 'Gagal mereject data: ' . $ex->getMessage(),
+				'success' => false,
+				'status' => 500,
+			], 500);
 		}
 	}
 
 	public function approveWSApi(Request $request)
 	{
-		if ($request->id) {
-			$data = GetaranHeader::where('parameter', $request->parameter)->where('lhps', 1)->where('no_sampel', $request->no_sampel)->first();
-			// dd($data);
-			if ($data) {
-				$cek = GetaranHeader::where('id', $data->id)->first();
-				$cek->lhps = 0;
-				$cek->save();
+		if (!$request->filled('id')) {
+			return response()->json([
+				'message' => 'Gagal Approve — ID tidak ditemukan.',
+				'success' => false,
+				'status' => 401,
+			], 401);
+		}
+
+		DB::beginTransaction();
+		try {
+			$direct = HasilDirectUdara::where('id', $request->id)
+				->where('kelompok_hasil', 'GETARAN')
+				->where('is_active', 1)
+				->first();
+
+			if (!$direct) {
+				DB::rollBack();
+				return response()->json([
+					'message' => 'Data hasil direct tidak ditemukan.',
+					'success' => false,
+					'status' => 404,
+				], 404);
+			}
+
+			if ($request->filled('no_sampel') && $direct->no_sampel !== $request->no_sampel) {
+				DB::rollBack();
+				return response()->json([
+					'message' => 'Nomor sampel tidak sesuai dengan baris hasil direct.',
+					'success' => false,
+					'status' => 422,
+				], 422);
+			}
+
+			if ($request->filled('parameter') && $direct->nama_parameter && $direct->nama_parameter !== $request->parameter) {
+				DB::rollBack();
+				return response()->json([
+					'message' => 'Parameter tidak sesuai dengan baris hasil direct.',
+					'success' => false,
+					'status' => 422,
+				], 422);
+			}
+
+			$now = Carbon::now()->format('Y-m-d H:i:s');
+			$cancelling = (int) $direct->lhps === 1;
+
+			if ($cancelling) {
+				$direct->lhps           = 0;
+				$direct->approved_tc_at = null;
+				$direct->approved_tc_by = null;
+			} else {
+				$direct->lhps           = 1;
+				$direct->approved_tc_at = $now;
+				$direct->approved_tc_by = $this->karyawan;
+
+				if ($request->filled('nab')) {
+					$evaluasiTc = is_array($direct->evaluasi_tc) ? $direct->evaluasi_tc : [];
+					$evaluasiTc['nab'] = $request->nab;
+					$direct->evaluasi_tc = $evaluasiTc;
+				}
+			}
+
+			$direct->updated_at = $now;
+			$direct->updated_by = $this->karyawan;
+			$direct->save();
+
+			if ($direct->legacy_header_id) {
+				GetaranHeader::where('id', $direct->legacy_header_id)
+					->update(['lhps' => $cancelling ? 0 : 1]);
+			}
+
+			if (!$cancelling && $request->filled('nab') && $direct->legacy_ws_value_udara_id) {
+				WsValueUdara::where('id', $direct->legacy_ws_value_udara_id)
+					->update(['nab' => $request->nab]);
+			}
+
+			\App\Services\WsFinalApprovalService::approveDirectUdara($direct, $this->karyawan);
+
+			DB::commit();
+
+			if ($cancelling) {
 				return response()->json([
 					'message' => 'Data has ben Rejected',
 					'success' => true,
 					'status' => 201,
 				], 201);
-			} else {
-				$dat = GetaranHeader::where('id', $request->id)->first();
-				$dat->lhps = 1;
-				$dat->save();
-				return response()->json([
-					'message' => 'Data has ben Approved',
-					'success' => true,
-					'status' => 200,
-				], 200);
 			}
-		} else {
-			$data = [];
+
+			return response()->json([
+				'message' => 'Data has ben Approved',
+				'success' => true,
+				'status' => 200,
+			], 200);
+		} catch (\Throwable $th) {
+			DB::rollBack();
+			return response()->json([
+				'message' => 'Gagal Approve: ' . $th->getMessage(),
+				'success' => false,
+				'status' => 500,
+			], 500);
 		}
 	}
 
@@ -578,38 +700,87 @@ class WsFinalUdaraGetaranController extends Controller
 	{
 		DB::beginTransaction();
 		try {
-			if ($request->id) {
-				$data = OrderDetail::where('id', $request->id)->first();
-				$data->status = 1;
-				$data->keterangan_1 = $request->keterangan_1;
-				$data->save();
-
-				HistoryAppReject::insert([
-					'no_lhp' => $data->cfr,
-					'no_sampel' => $data->no_sampel,
-					'kategori_2' => $data->kategori_2,
-					'kategori_3' => $data->kategori_3,
-					'menu' => 'WS Final Udara',
-					'status' => 'approve',
-					'approved_at' => Carbon::now(),
-					'approved_by' => $this->karyawan
-				]);
-
-				DB::commit();
-				$this->resultx = 'Data hasbeen Approved.!';
-				return response()->json([
-					'message' => $this->resultx,
-					'status' => 200,
-					'success' => true,
-				], 200);
-			} else {
+			if (!$request->filled('id')) {
+				DB::rollBack();
 				return response()->json([
 					'message' => 'Data Not Found.!',
 					'status' => 401,
 					'success' => false,
 				], 401);
 			}
-		} catch (Exception $e) {
+
+			$data = OrderDetail::where('id', $request->id)
+				->where('is_active', 1)
+				->first();
+
+			if (!$data) {
+				DB::rollBack();
+				return response()->json([
+					'message' => 'Data Not Found.!',
+					'status' => 404,
+					'success' => false,
+				], 404);
+			}
+
+			$now = Carbon::now()->format('Y-m-d H:i:s');
+
+			$data->status = 1;
+			$data->keterangan_1 = $request->keterangan_1;
+			$data->save();
+
+			HistoryAppReject::insert([
+				'no_lhp' => $data->cfr,
+				'no_sampel' => $data->no_sampel,
+				'kategori_2' => $data->kategori_2,
+				'kategori_3' => $data->kategori_3,
+				'menu' => 'WS Final Udara',
+				'status' => 'approve',
+				'approved_at' => $now,
+				'approved_by' => $this->karyawan
+			]);
+
+			$directs = HasilDirectUdara::where('is_active', 1)
+				->where('kelompok_hasil', 'GETARAN')
+				->where('is_approved', 1)
+				->where('id_order_detail', $data->id)
+				->get();
+
+			foreach ($directs as $direct) {
+				$direct->lhps           = 1;
+				$direct->approved_tc_at = $now;
+				$direct->approved_tc_by = $this->karyawan;
+				$direct->updated_at     = $now;
+				$direct->updated_by     = $this->karyawan;
+				$direct->save();
+			}
+
+			if ($directs->isNotEmpty()) {
+				$legacyHeaderIds = $directs->pluck('legacy_header_id')->filter()->unique()->values()->all();
+				if (!empty($legacyHeaderIds)) {
+					GetaranHeader::whereIn('id', $legacyHeaderIds)->update(['lhps' => 1]);
+				}
+
+				\App\Services\WsFinalApprovalService::approveDirectUdaraBatch(
+					$directs,
+					$this->karyawan,
+					collect([$data])
+				);
+			} else {
+				GetaranHeader::where('no_sampel', $data->no_sampel)
+					->where('is_active', 1)
+					->update(['lhps' => 1]);
+
+				\App\Services\WsFinalApprovalService::finalizeSample($data, true, $this->karyawan);
+			}
+
+			DB::commit();
+			$this->resultx = 'Data hasbeen Approved.!';
+			return response()->json([
+				'message' => $this->resultx,
+				'status' => 200,
+				'success' => true,
+			], 200);
+		} catch (\Throwable $e) {
 			DB::rollback();
 			return response()->json([
 				'message' => $e->getMessage()
@@ -627,17 +798,40 @@ class WsFinalUdaraGetaranController extends Controller
 	public function updateTindakan(Request $request)
 	{
 		try {
-			// dd($request->all());
-			$data = WsValueUdara::where('id', $request->id)->first();
-			$data->tindakan = $request->tindakan;
-			$data->save();
+			if (!$request->filled('id')) {
+				return response()->json([
+					'message' => 'ID tidak ditemukan.',
+					'status'  => 422,
+				], 422);
+			}
+
+			$direct = HasilDirectUdara::where('kelompok_hasil', 'GETARAN')
+				->where('is_active', 1)
+				->where('id', $request->id)
+				->first();
+
+			if (!$direct) {
+				return response()->json([
+					'message' => 'Data hasil direct tidak ditemukan.',
+					'status'  => 404,
+				], 404);
+			}
+
+			$evaluasiTc = is_array($direct->evaluasi_tc) ? $direct->evaluasi_tc : [];
+			$evaluasiTc['tindakan'] = $request->tindakan;
+			$direct->evaluasi_tc = $evaluasiTc;
+			$direct->save();
+
+			if ($direct->legacy_ws_value_udara_id) {
+				WsValueUdara::where('id', $direct->legacy_ws_value_udara_id)
+					->update(['tindakan' => $request->tindakan]);
+			}
 
 			return response()->json([
 				'message' => 'Data berhasil diupdate.',
 				'status' => 200
 			]);
-		} catch (Exception $e) {
-			DB::rollBack();
+		} catch (\Throwable $e) {
 			return response()->json([
 				'message' => $e->getMessage(),
 				'status' => 401
@@ -648,16 +842,40 @@ class WsFinalUdaraGetaranController extends Controller
 	public function updateNab(Request $request)
 	{
 		try {
-			$data = WsValueUdara::where('id', $request->id)->first();
-			$data->nab = $request->nab;
-			$data->save();
+			if (!$request->filled('id')) {
+				return response()->json([
+					'message' => 'ID tidak ditemukan.',
+					'status'  => 422,
+				], 422);
+			}
+
+			$direct = HasilDirectUdara::where('kelompok_hasil', 'GETARAN')
+				->where('is_active', 1)
+				->where('id', $request->id)
+				->first();
+
+			if (!$direct) {
+				return response()->json([
+					'message' => 'Data hasil direct tidak ditemukan.',
+					'status'  => 404,
+				], 404);
+			}
+
+			$evaluasiTc = is_array($direct->evaluasi_tc) ? $direct->evaluasi_tc : [];
+			$evaluasiTc['nab'] = $request->nab;
+			$direct->evaluasi_tc = $evaluasiTc;
+			$direct->save();
+
+			if ($direct->legacy_ws_value_udara_id) {
+				WsValueUdara::where('id', $direct->legacy_ws_value_udara_id)
+					->update(['nab' => $request->nab]);
+			}
 
 			return response()->json([
 				'message' => 'Data berhasil diupdate.',
 				'status' => 200
 			]);
-		} catch (Exception $e) {
-			DB::rollBack();
+		} catch (\Throwable $e) {
 			return response()->json([
 				'message' => $e->getMessage(),
 				'status' => 401
@@ -669,20 +887,90 @@ class WsFinalUdaraGetaranController extends Controller
 	{
 		DB::beginTransaction();
 		try {
-			$dataLapangan = DataLapanganGetaranPersonal::where('no_sampel', $request->no_sampel)->update([
-				'is_approve' => 0,
-			]);
+			$now = Carbon::now()->format('Y-m-d H:i:s');
+			$orderDetail = OrderDetail::where('no_sampel', $request->no_sampel)
+				->where('is_active', 1)
+				->first();
 
-			if (!$dataLapangan) {
+			$directs = HasilDirectUdara::where('is_active', 1)
+				->where('kelompok_hasil', 'GETARAN')
+				->when($orderDetail, function ($q) use ($orderDetail) {
+					$q->where('id_order_detail', $orderDetail->id);
+				}, function ($q) use ($request) {
+					$q->where('no_sampel', $request->no_sampel);
+				})
+				->get();
+
+			$updatedFdl = false;
+			$legacyHeaderIds = [];
+
+			foreach ($directs as $direct) {
+				$direct->is_approved    = 0;
+				$direct->lhps           = 0;
+				$direct->approved_tc_by = null;
+				$direct->approved_tc_at = null;
+				$direct->rejected_by    = $this->karyawan;
+				$direct->rejected_at    = $now;
+				if ($request->filled('note')) {
+					$direct->notes_reject = $request->note;
+				}
+				$direct->updated_by = $this->karyawan;
+				$direct->updated_at = $now;
+				$direct->save();
+
+				if ($direct->legacy_header_id) {
+					$legacyHeaderIds[] = $direct->legacy_header_id;
+				}
+
+				$fdlIds = is_array($direct->input_fdl['id_fdl'] ?? null)
+					? array_filter($direct->input_fdl['id_fdl'])
+					: [];
+
+				if ($direct->kode_menu === 'GETARAN') {
+					$q = DataLapanganGetaran::where('no_sampel', $request->no_sampel);
+					if (!empty($fdlIds)) {
+						$q->whereIn('id', $fdlIds);
+					}
+					$updatedFdl = $q->update(['is_approve' => 0]) > 0 || $updatedFdl;
+				} elseif ($direct->kode_menu === 'GETARAN_PERSONAL') {
+					$q = DataLapanganGetaranPersonal::where('no_sampel', $request->no_sampel);
+					if (!empty($fdlIds)) {
+						$q->whereIn('id', $fdlIds);
+					}
+					$updatedFdl = $q->update(['is_approve' => 0]) > 0 || $updatedFdl;
+				}
+
+				\App\Services\WsFinalApprovalService::rejectDirectUdara($direct, $orderDetail);
+			}
+
+			if (!$updatedFdl) {
 				$dataLapangan = DataLapanganGetaran::where('no_sampel', $request->no_sampel)->update([
 					'is_approve' => 0,
 				]);
+
+				if (!$dataLapangan) {
+					DataLapanganGetaranPersonal::where('no_sampel', $request->no_sampel)->update([
+						'is_approve' => 0,
+					]);
+				}
 			}
 
-			GetaranHeader::where('no_sampel', $request->no_sampel)
-				->update([
-					'is_approve' => 0
+			$legacyHeaderIds = array_values(array_unique($legacyHeaderIds));
+			if (!empty($legacyHeaderIds)) {
+				GetaranHeader::whereIn('id', $legacyHeaderIds)->update([
+					'is_approve'  => 0,
+					'lhps'        => 0,
+					'rejected_by' => $this->karyawan,
+					'rejected_at' => $now,
 				]);
+			} else {
+				GetaranHeader::where('no_sampel', $request->no_sampel)
+					->where('is_active', 1)
+					->update([
+						'is_approve' => 0,
+						'lhps'       => 0,
+					]);
+			}
 
 			DB::commit();
 			return response()->json([
@@ -704,9 +992,16 @@ class WsFinalUdaraGetaranController extends Controller
 	{
 		DB::beginTransaction();
 		try {
-			$orderDetails = OrderDetail::whereIn('no_sampel', $request->no_sampel_list)->get();
+			$now = Carbon::now()->format('Y-m-d H:i:s');
+			$noSampelList = is_array($request->no_sampel_list) ? $request->no_sampel_list : [];
 
-			OrderDetail::whereIn('no_sampel', $request->no_sampel_list)
+			$orderDetails = OrderDetail::whereIn('no_sampel', $noSampelList)
+				->where('is_active', 1)
+				->get();
+
+			$orderDetailIds = $orderDetails->pluck('id')->all();
+
+			OrderDetail::whereIn('id', $orderDetailIds)
 				->update([
 					'status' => 1,
 				]);
@@ -719,22 +1014,54 @@ class WsFinalUdaraGetaranController extends Controller
 					'kategori_3' => $detail->kategori_3,
 					'menu' => 'WS Final Udara',
 					'status' => 'approve',
-					'approved_at' => Carbon::now(),
+					'approved_at' => $now,
 					'approved_by' => $this->karyawan
 				]);
 			}
 
-			GetaranHeader::whereIn('no_sampel', $request->no_sampel_list)
+			$directs = HasilDirectUdara::where('is_active', 1)
+				->where('kelompok_hasil', 'GETARAN')
+				->where('is_approved', 1)
+				->whereIn('id_order_detail', $orderDetailIds)
+				->get();
+
+			foreach ($directs as $direct) {
+				$direct->lhps           = 1;
+				$direct->approved_tc_at = $now;
+				$direct->approved_tc_by = $this->karyawan;
+				$direct->updated_at     = $now;
+				$direct->updated_by     = $this->karyawan;
+				$direct->save();
+			}
+
+			$legacyHeaderIds = $directs->pluck('legacy_header_id')->filter()->unique()->values()->all();
+			if (!empty($legacyHeaderIds)) {
+				GetaranHeader::whereIn('id', $legacyHeaderIds)->update(['lhps' => 1]);
+			}
+
+			Subkontrak::whereIn('no_sampel', $noSampelList)
+				->where('is_active', 1)
 				->update([
 					'lhps' => 1,
 				]);
 
-			SubKontrak::whereIn('no_sampel', $request->no_sampel_list)
-				->update([
-					'lhps' => 1,
-				]);
+			if ($directs->isNotEmpty()) {
+				\App\Services\WsFinalApprovalService::approveDirectUdaraBatch(
+					$directs,
+					$this->karyawan,
+					$orderDetails
+				);
+			}
 
-			\App\Services\WsFinalApprovalService::finalizeSamples($orderDetails, true, $this->karyawan);
+			$directOrderIds = $directs->pluck('id_order_detail')->unique()->all();
+			$legacyOnlyDetails = $orderDetails->whereNotIn('id', $directOrderIds)->values();
+			if ($legacyOnlyDetails->isNotEmpty()) {
+				GetaranHeader::whereIn('no_sampel', $legacyOnlyDetails->pluck('no_sampel')->all())
+					->where('is_active', 1)
+					->update(['lhps' => 1]);
+
+				\App\Services\WsFinalApprovalService::finalizeSamples($legacyOnlyDetails, true, $this->karyawan);
+			}
 
 			DB::commit();
 			return response()->json([
