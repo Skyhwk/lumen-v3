@@ -111,10 +111,10 @@ class MedanMagnetPowerDensity
         // Pastikan hasil akhir tidak dibulatkan
         $hasilmWat = $HasilWatt / 10;
 
-        $formattedHasilmWat = $this->formatOrMdl($hasilmWat, 0.0008);
-        $formattedHasilWat = $this->formatOrMdl($HasilWatt, ''); // null
-        $formattedHasilmagnet = $this->formatOrMdl($medanMagnitAm, 0.0079);
-        $rata_rata_nillistrik = $this->formatOrMdl($rata_rata_nillistrik_raw, 1, 2);
+        $formattedHasilmWat = number_format($hasilmWat, 4, '.', '');
+        $formattedHasilWat = number_format($HasilWatt, 4, '.', '');
+        $formattedHasilmagnet = number_format($medanMagnitAm, 4, '.', '');
+        $rata_rata_nillistrik = number_format($rata_rata_nillistrik_raw, 2, '.', '');
 
         $Hasilnab = [];
         if($waktu_pemaparan <= 6){
@@ -145,17 +145,6 @@ class MedanMagnetPowerDensity
                 "nab_medan_listrik" => $Hasilnab["nab_medan_listrik"] ?? null,
             ]
         ];
-    }
-
-    private function formatOrMdl($value, $mdl, int $decimals = 4)
-    {
-        if ($mdl !== null && $mdl !== '' && is_numeric($value) && is_numeric($mdl)) {
-            if ((float) $value < (float) $mdl) {
-                return '<' . $mdl;
-            }
-        }
-
-        return number_format($value, $decimals, '.', '');
     }
 
     private function hitungNAB($hz)

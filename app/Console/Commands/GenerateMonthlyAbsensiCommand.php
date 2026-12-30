@@ -16,7 +16,7 @@ class GenerateMonthlyAbsensiCommand extends Command
                             {--force : Generate ulang meski rekap aktif sudah ada}
                             {--dry-run : Simulasi — hitung rekap tanpa menulis database}';
 
-    protected $description = 'Generate rekap absensi bulanan STAFF (bulan kalender) & SUPERVISOR (16–15); cron staff tgl 1, SPV tgl 16';
+    protected $description = 'Generate rekap absensi bulanan STAFF (bulan kalender) dan SUPERVISOR (16–15), cron STAFF tgl 1 dan SPV tgl 15';
 
     public function handle(MonthlyAbsensiGenerateOrchestrator $orchestrator): int
     {
@@ -49,7 +49,8 @@ class GenerateMonthlyAbsensiCommand extends Command
         $dryRun = (bool) $this->option('dry-run');
 
         if ($bulanOverride !== null) {
-            $this->info('Generate absensi bulanan — periode override: ' . $bulanOverride . ' (semua grade, WIB)');
+            $scope = $gradeOption !== '' ? strtoupper($gradeOption) : 'semua grade';
+            $this->info("Generate absensi bulanan — periode override: $bulanOverride ($scope, WIB)");
         } else {
             $this->info(sprintf(
                 'Generate absensi bulanan — STAFF: %s | SUPERVISOR: %s (as-of %s WIB)',

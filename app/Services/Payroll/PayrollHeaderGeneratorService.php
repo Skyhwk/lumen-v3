@@ -20,10 +20,17 @@ class PayrollHeaderGeneratorService
         $this->db = $db;
     }
 
-    public function generate(string $period, bool $dryRun = false): array
+    public function generate(string $period, bool $dryRun = false, ?string $gradeFilter = null): array
     {
         if (!preg_match('/^[1-9]\d{3}-(0[1-9]|1[0-2])$/D', $period)) {
             throw new InvalidArgumentException('Periode payroll harus YYYY-MM.');
+        }
+
+        if ($gradeFilter !== null) {
+            $gradeFilter = AbsensiPeriodeService::normalizeGrade($gradeFilter);
+            if (!in_array($gradeFilter, ['STAFF', 'SUPERVISOR'], true)) {
+                throw new InvalidArgumentException('Grade payroll harus STAFF atau SUPERVISOR.');
+            }
         }
 
         $schema = $this->db->getSchemaBuilder();
@@ -36,7 +43,7 @@ class PayrollHeaderGeneratorService
         if (!$migrated) {
             $warnings['Migration belum dijalankan, semua header existing dianggap manual'] = 1;
         }
-        $groups = $this->candidateGroups($period, $warnings);
+        $groups = $this->candidateGroups($period, $warnings, $gradeFilter);
         $run = function () use ($period, $groups, $dryRun, $warnings, $migrated) {
             $headers = $this->db->table('payroll_header')->where('periode_payroll', $period)
                 ->where('is_active', 1)->get($migrated
@@ -85,7 +92,7 @@ class PayrollHeaderGeneratorService
         return $dryRun ? $run() : $this->withDocumentLock($run);
     }
 
-    private function candidateGroups(string $period, array &$warnings): array
+    private function candidateGroups(string $period, array &$warnings, ?string $gradeFilter): array
     {
         $staff = AbsensiPeriodeService::resolveRange($period, 'STAFF');
         $spv = AbsensiPeriodeService::resolveRange($period, 'SUPERVISOR');
@@ -95,11 +102,14 @@ class PayrollHeaderGeneratorService
             })
             ->get(['id', 'grade', 'status_karyawan', 'is_active', 'tgl_mulai_kerja', 'effective_date']);
 
-        $salaries = $this->effectiveSalaries($period);
+        $salaries = $gradeFilter === 'SUPERVISOR' ? [] : $this->effectiveSalaries($period);
 
         $groups = [];
         foreach ($employees as $employee) {
             $grade = AbsensiPeriodeService::normalizeGrade($employee->grade);
+            if ($gradeFilter !== null && $grade !== $gradeFilter) {
+                continue;
+            }
             $supervisor = $grade === 'SUPERVISOR';
             $range = $supervisor ? $spv : $staff;
             $left = !$employee->is_active ? $employee->effective_date : null;

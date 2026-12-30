@@ -472,6 +472,13 @@ class LemburController extends Controller
     public function tabCountsHrd(Request $request)
     {
         $periode = $request->periode ?? date('Y');
+        if (HrTableMode::portalReadsHrTables()) {
+            return response()->json([
+                'success' => true,
+                'data' => app(PortalOvertimeDatatableQuery::class)->hrdTabCounts((int) $periode),
+            ]);
+        }
+
         $base = OvertimeRequest::on('intilab_apps')
             ->whereNotNull('approved_atasan_by')
             ->whereNull('rejected_atasan_by')
