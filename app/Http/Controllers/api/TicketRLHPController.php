@@ -98,6 +98,15 @@ class TicketRLHPController extends Controller
         return in_array($this->grade, ['MANAGER', 'SENIOR MANAGER'], true);
     }
 
+    private function canShowManagerApproveFlag(TicketRLHP $row, array $getBawahan): bool
+    {
+        if ($this->karyawan === $row->created_by) {
+            return false;
+        }
+
+        return in_array($row->created_by, $getBawahan, true);
+    }
+
     private function isSalesTeam(Request $request): bool
     {
         $karyawan = $request->attributes->get('user')->karyawan;
@@ -152,6 +161,7 @@ class TicketRLHPController extends Controller
                 'count' => $count,
                 'limit' => self::PENDING_SOLVE_LIMIT,
                 'is_blocked' => $count > self::PENDING_SOLVE_LIMIT,
+                'can_create' => $this->canCreateTicketRlhp($request),
                 'message' => $count > self::PENDING_SOLVE_LIMIT
                     ? $this->pendingSolveBlockedMessage()
                     : null,
@@ -262,7 +272,7 @@ class TicketRLHPController extends Controller
 
         if ($includeCanApprove) {
             $datatable->addColumn('can_approve', function ($row) use ($getBawahan) {
-                return in_array($row->created_by, $getBawahan) && $this->karyawan != $row->created_by;
+                return $this->canShowManagerApproveFlag($row, $getBawahan);
             });
         }
 
@@ -855,11 +865,38 @@ class TicketRLHPController extends Controller
         // dd($request->all());
         DB::beginTransaction();
         try {
-            $data                 = TicketRLHP::find($request->id);
+            $data = TicketRLHP::where('is_active', true)->lockForUpdate()->find($request->id);
+            if (! $data) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket R-LHP tidak ditemukan',
+                ], 404);
+            }
+
+            if ($data->kategori === 'DATA'
+                && $data->status === 'WAITING PROCESS'
+                && empty($data->approved_by)) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ticket DATA belum diapprove atasan. Penolakan pada tahap ini hanya dapat dilakukan oleh atasan pembuat ticket.',
+                ], 422);
+            }
+
+            $notes = trim((string) ($request->notes ?? ''));
+            if ($notes === '') {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Alasan penolakan wajib diisi.',
+                ], 422);
+            }
+
             $data->status         = 'REJECT';
             $data->rejected_by    = $this->karyawan;
             $data->rejected_time  = Carbon::now();
-            $data->rejected_notes = $request->notes;
+            $data->rejected_notes = $notes;
 
             // Ticket DATA yang di-reject wajib approval ulang saat diajukan kembali.
             if ($data->kategori === 'DATA') {
@@ -885,6 +922,7 @@ class TicketRLHPController extends Controller
                 'message' => $message,
             ], 200);
         } catch (\Throwable $th) {
+            DB::rollBack();
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal Proses reject Ticket R-LHP: ' . $th->getMessage(),
@@ -1212,50 +1250,62 @@ class TicketRLHPController extends Controller
         return in_array($ticket->created_by, $bawahanNames, true);
     }
 
+    private function managerDataTicketApprovalPhaseError(?TicketRLHP $data)
+    {
+        if (! $data) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Ticket R-LHP tidak ditemukan',
+            ], 404);
+        }
+
+        if (! $data->is_active) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Ticket R-LHP tidak aktif.',
+            ], 422);
+        }
+
+        if ($data->kategori !== 'DATA') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Hanya ticket kategori DATA yang memerlukan approve atasan.',
+            ], 422);
+        }
+
+        if ($data->status !== 'WAITING PROCESS') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Ticket hanya dapat diproses saat berstatus WAITING PROCESS.',
+            ], 422);
+        }
+
+        if (! empty($data->approved_by)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Ticket ini sudah diapprove oleh ' . $data->approved_by . '.',
+            ], 422);
+        }
+
+        if (! $this->canApproveTicketRlhp($data)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Anda tidak berwenang memproses ticket ini. Hanya MANAGER/SENIOR MANAGER atasan dari pembuat ticket yang berwenang.',
+            ], 403);
+        }
+
+        return null;
+    }
+
     public function approveTicket(Request $request)
     {
         // dd($request->all());
         DB::beginTransaction();
         try {
-            $data = TicketRLHP::find($request->id);
-            if (! $data) {
+            $data = TicketRLHP::where('is_active', true)->lockForUpdate()->find($request->id);
+            if ($error = $this->managerDataTicketApprovalPhaseError($data)) {
                 DB::rollBack();
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Ticket R-LHP tidak ditemukan',
-                ], 404);
-            }
-
-            if ($data->kategori !== 'DATA') {
-                DB::rollBack();
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Hanya ticket kategori DATA yang memerlukan approve atasan.',
-                ], 422);
-            }
-
-            if ($data->status !== 'WAITING PROCESS') {
-                DB::rollBack();
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Ticket hanya dapat diapprove saat status WAITING PROCESS.',
-                ], 422);
-            }
-
-            if (! empty($data->approved_by)) {
-                DB::rollBack();
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Ticket ini sudah diapprove oleh ' . $data->approved_by . '.',
-                ], 422);
-            }
-
-            if (! $this->canApproveTicketRlhp($data)) {
-                DB::rollBack();
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Anda tidak berwenang meng-approve ticket ini. Approve hanya boleh dilakukan oleh MANAGER/SENIOR MANAGER atasan dari pembuat ticket.',
-                ], 403);
+                return $error;
             }
 
             $data->approved_by = $this->karyawan;
@@ -1290,6 +1340,58 @@ class TicketRLHPController extends Controller
             ], 200);
         } catch (\Exception $e) {
             DB::rollback();
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal Proses Ticket R-LHP: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    public function rejectTicket(Request $request)
+    {
+        DB::beginTransaction();
+        try {
+            $data = TicketRLHP::where('is_active', true)->lockForUpdate()->find($request->id);
+            if ($error = $this->managerDataTicketApprovalPhaseError($data)) {
+                DB::rollBack();
+                return $error;
+            }
+
+            $notes = trim((string) ($request->notes ?? ''));
+            if ($notes === '') {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Alasan penolakan wajib diisi.',
+                ], 422);
+            }
+
+            $data->status         = 'REJECT';
+            $data->rejected_by    = $this->karyawan;
+            $data->rejected_time  = Carbon::now();
+            $data->rejected_notes = $notes;
+            $data->approved_by    = null;
+            $data->approved_at    = null;
+
+            $data->save();
+
+            $message = 'Ticket R-LHP telah ditolak oleh ' . $this->karyawan;
+
+            Notification::where('nama_lengkap', $data->created_by)
+                ->title('Ticket R-LHP Update')
+                ->message($message)
+                ->url('/request/ticket-rlhp')
+                ->send();
+
+            TicketRLHPConversationService::notifyConversationClosed($data, $this->karyawan);
+
+            DB::commit();
+            return response()->json([
+                'success' => true,
+                'message' => $message,
+            ], 200);
+        } catch (\Exception $e) {
+            DB::rollBack();
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal Proses Ticket R-LHP: ' . $e->getMessage(),

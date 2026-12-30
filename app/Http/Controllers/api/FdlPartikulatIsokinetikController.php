@@ -1537,10 +1537,21 @@ class FdlPartikulatIsokinetikController extends Controller
 
     public function update_no_sampel(Request $request)
     {
+        $request->merge([
+            'no_sampel_lama' => trim((string) $request->input('no_sampel_lama', '')),
+            'no_sampel_baru' => trim((string) $request->input('no_sampel_baru', '')),
+        ]);
+
         // Validasi input wajib
         if (!$request->filled(['no_sampel_lama', 'no_sampel_baru'])) {
             return response()->json([
                 'message' => 'Data input (lama atau baru) tidak boleh kosong'
+            ], 400);
+        }
+
+        if ($request->no_sampel_lama === $request->no_sampel_baru) {
+            return response()->json([
+                'message' => 'No sampel baru harus berbeda dari no sampel lama'
             ], 400);
         }
 
@@ -1599,11 +1610,13 @@ class FdlPartikulatIsokinetikController extends Controller
                     WsValueEmisiCerobong::whereIn('id_subkontrak', $subKontrakIds)->update($updateData);
                 }
 
+                // order_detail: tanggal_terima dari no lama → no baru (lama di-null)
                 FdlOrderDetailNoSampelSync::afterRename($request->no_sampel_lama, $request->no_sampel_baru);
             });
 
             return response()->json([
-                'message' => 'Berhasil ubah no sampel ' . $request->no_sampel_lama . ' menjadi ' . $request->no_sampel_baru . ' di semua model.'
+                'message' => 'Berhasil ubah no sampel ' . $request->no_sampel_lama . ' menjadi ' . $request->no_sampel_baru
+                    . ' (termasuk data lapangan, header/WS, dan penyesuaian order_detail / tanggal terima).'
             ], 200);
 
         } catch (\Exception $e) {
