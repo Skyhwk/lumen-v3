@@ -7,18 +7,24 @@ use App\Models\OrderDetail;
 class FdlOrderDetailNoSampelSync
 {
     /**
-     * Setelah FDL rename no_sampel: pertahankan tanggal_terima & selaraskan order_detail.no_sampel.
+     * Setelah FDL rename no_sampel: pindahkan tanggal_terima dari order_detail lama ke yang baru.
+     * Jika tidak ada baris terpisah untuk no_sampel_baru, no_sampel pada order_detail lama diubah.
      */
     public static function afterRename(string $noSampelLama, string $noSampelBaru): void
     {
         $noSampelLama = trim($noSampelLama);
         $noSampelBaru = trim($noSampelBaru);
 
-        if ($noSampelLama === '' || $noSampelBaru === '') {
+        if ($noSampelLama === '' || $noSampelBaru === '' || $noSampelLama === $noSampelBaru) {
             return;
         }
 
-        $orderDetailLama = OrderDetail::where('no_sampel', $noSampelLama)->first();
+        $orderDetailLama = OrderDetail::where('no_sampel', $noSampelLama)
+            ->orderByDesc('is_active')
+            ->orderByDesc('id')
+            ->lockForUpdate()
+            ->first();
+
         if (!$orderDetailLama) {
             return;
         }
@@ -26,20 +32,25 @@ class FdlOrderDetailNoSampelSync
         $tanggalTerima = $orderDetailLama->tanggal_terima;
 
         $orderDetailBaru = OrderDetail::where('no_sampel', $noSampelBaru)
-            ->where('is_active', 1)
+            ->where('id', '!=', $orderDetailLama->id)
+            ->orderByDesc('is_active')
+            ->orderByDesc('id')
+            ->lockForUpdate()
             ->first();
 
-        if ($orderDetailBaru && (int) $orderDetailBaru->id !== (int) $orderDetailLama->id) {
+        if ($orderDetailBaru) {
             OrderDetail::where('id', $orderDetailBaru->id)->update([
                 'tanggal_terima' => $tanggalTerima,
             ]);
-            $orderDetailLama->tanggal_terima = null;
-            $orderDetailLama->save();
+            OrderDetail::where('id', $orderDetailLama->id)->update([
+                'tanggal_terima' => null,
+            ]);
 
             return;
         }
 
-        $orderDetailLama->no_sampel = $noSampelBaru;
-        $orderDetailLama->save();
+        OrderDetail::where('id', $orderDetailLama->id)->update([
+            'no_sampel' => $noSampelBaru,
+        ]);
     }
 }
