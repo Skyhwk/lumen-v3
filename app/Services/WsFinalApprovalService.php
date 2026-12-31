@@ -241,17 +241,28 @@ class WsFinalApprovalService
         }
 
         if (!$approved) {
+            // Header disimpan per LHP, jadi reject satu sampel hanya boleh menghapus detail sampel itu.
             DB::table('ws_final_approval_detail')
                 ->where('ws_final_approval_header_id', $headerId)
+                ->where('no_sampel', $orderDetail->no_sampel)
                 ->delete();
 
-            DB::table('ws_final_approval_header')
-                ->where('id', $headerId)
-                ->update([
-                    'is_approved' => 0,
-                    'approved_by' => null,
-                    'approved_at' => null,
-                ]);
+            // TQC membaca snapshot lewat header is_approved = 1. Sampel lain yang masih di TQC
+            // harus tetap bisa dibaca selama detailnya masih ada.
+            $remaining = OrderDetail::where('cfr', $orderDetail->cfr)
+                ->where('is_active', true)
+                ->whereIn('status', [1, 2])
+                ->exists();
+
+            if (!$remaining) {
+                DB::table('ws_final_approval_header')
+                    ->where('id', $headerId)
+                    ->update([
+                        'is_approved' => 0,
+                        'approved_by' => null,
+                        'approved_at' => null,
+                    ]);
+            }
 
             return;
         }
