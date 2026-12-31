@@ -13,7 +13,6 @@ use App\Services\Hr\HrApprovalChainService;
 use App\Services\Hr\GreatdayIndexScope;
 use App\Services\Hr\HrFormAttachmentStorage;
 use App\Services\Hr\HrRequestResolver;
-use App\Services\Hr\LegacyHrMirror;
 use App\Services\Hr\Presenters\AttendanceCorrectionPresenter;
 use App\Services\Hr\WorkflowStatus;
 use App\Support\Greatday\GreatdayAssetPaths;
@@ -86,8 +85,6 @@ class AttendanceCorrectionHrService
 
         $header = $this->bootstrapAtasanChain($header, $employee);
 
-        app(LegacyHrMirror::class)->mirrorCreateFromHrRequest($header->fresh(['attendanceCorrectionDetail']));
-
         return response()->json(['message' => 'Your attendance correction has been submitted successfully'], 201);
     }
 
@@ -103,7 +100,6 @@ class AttendanceCorrectionHrService
         }
 
         app(ApprovalService::class)->approveAtasan($row, $approver, ApprovalService::CHANNEL_GREATDAY);
-        app(LegacyHrMirror::class)->syncAtasanApproval($row->fresh());
 
         $row = $row->fresh();
         if ($row->status === WorkflowStatus::APPROVED_ATASAN) {
@@ -129,7 +125,6 @@ class AttendanceCorrectionHrService
         }
 
         app(ApprovalService::class)->rejectAtasan($row, $approver, $reason, ApprovalService::CHANNEL_GREATDAY);
-        app(LegacyHrMirror::class)->syncAtasanApproval($row->fresh());
 
         $service = new FirebaseService();
         $service->sendNotifications(

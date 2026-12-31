@@ -74,33 +74,10 @@ class FormsPendingApprovalsService
             'ConsultationRequestsController',
         ];
 
-        if (!HrTableMode::usesLegacyHrTables()) {
-            if (!in_array($employee->grade, ['MANAGER', 'SUPERVISOR', 'SENIOR MANAGER'], true)) {
-                $legacyItems = $this->collectLegacyPendingApprovals($employee);
+        $legacyItems = $this->collectLegacyPendingApprovals($employee, $legacyOnlyControllers);
+        $hrItems = app(HrPendingApprovalsService::class)->listForAtasan($employee);
 
-                return $this->finalizeItems($legacyItems);
-            }
-
-            $legacyControllerNames = $lightweightForStats
-                ? $legacyOnlyControllers
-                : $this->legacyControllerNamesExceptHrFormQueues();
-
-            $legacyItems = $this->collectLegacyPendingApprovals($employee, $legacyControllerNames);
-
-            $hrItems = app(HrPendingApprovalsService::class)->listForAtasan($employee);
-            $hrItems = array_merge(
-                $hrItems,
-                app(AttendanceCorrectionAtasanQueueService::class)->pendingItemsForAtasan($employee),
-                app(PermissionRequestAtasanQueueService::class)->pendingItemsForAtasan($employee),
-                app(LeaveRequestAtasanQueueService::class)->pendingItemsForAtasan($employee)
-            );
-
-            return $this->finalizeItems($this->mergeHrAndLegacyExtras($hrItems, $legacyItems));
-        }
-
-        $legacyItems = $this->collectLegacyPendingApprovals($employee);
-
-        return $this->finalizeItems($legacyItems);
+        return $this->finalizeItems($this->mergeHrAndLegacyExtras($hrItems, $legacyItems));
     }
 
     /** @deprecated Use pendingItems() */

@@ -3,7 +3,6 @@
 namespace App\Services\Greatday;
 
 use App\Models\Gd\GdUserToken;
-use App\Models\Greatday\UserToken;
 use App\Models\MasterKaryawan;
 use App\Support\Greatday\GreatdayImpersonation;
 
@@ -159,11 +158,7 @@ class GreatdayImpersonationService
 
     private function findTokenByString(string $token)
     {
-        if ($this->authStore->usesProduksiAuth()) {
-            return GdUserToken::where('token', $token)->first();
-        }
-
-        return UserToken::where('token', $token)->first();
+        return GdUserToken::where('token', $token)->first();
     }
 
     private function updateTokenRow(string $token, array $payload): void
@@ -172,21 +167,11 @@ class GreatdayImpersonationService
         $impersonate = (bool) $payload['is_impersonate'];
         $impersonatorId = $payload['impersonator_karyawan_id'];
 
-        if ($this->authStore->usesProduksiAuth() || $this->authStore->dualWriteAuth()) {
-            GdUserToken::where('token', $token)->update([
-                'karyawan_id' => $sessionId,
-                'is_impersonate' => $impersonate,
-                'impersonator_karyawan_id' => $impersonatorId,
-            ]);
-        }
-
-        if (!$this->authStore->usesProduksiAuth()) {
-            UserToken::where('token', $token)->update([
-                'user_id' => $sessionId,
-                'is_impersonate' => $impersonate,
-                'impersonator_karyawan_id' => $impersonatorId,
-            ]);
-        }
+        GdUserToken::where('token', $token)->update([
+            'karyawan_id' => $sessionId,
+            'is_impersonate' => $impersonate,
+            'impersonator_karyawan_id' => $impersonatorId,
+        ]);
     }
 
     private function sessionKaryawanIdFromToken($tokenRow): ?int

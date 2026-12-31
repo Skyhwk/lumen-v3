@@ -2,14 +2,14 @@
 
 namespace App\Models\Greatday;
 
-use App\Models\Greatday\Concerns\UsesGreatdayAppsConnection;
+use App\Models\Greatday\Concerns\UsesGreatdayAuthSupportConnection;
 use Illuminate\Database\Eloquent\Model;
 
 class TemporaryRegister extends Model
 {
-    use UsesGreatdayAppsConnection;
+    use UsesGreatdayAuthSupportConnection;
 
-    protected $table = 'temporary_register';
+    protected $table = 'gd_temporary_register';
 
     protected $guarded = [];
 

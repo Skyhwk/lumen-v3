@@ -15,7 +15,6 @@ use App\Services\Hr\ApprovalService;
 use App\Services\Hr\HrApprovalChainService;
 use App\Services\Hr\GreatdayIndexScope;
 use App\Services\Hr\HrRequestResolver;
-use App\Services\Hr\LegacyHrMirror;
 use App\Services\Hr\Presenters\OvertimeRequestPresenter;
 use App\Services\Hr\WorkflowStatus;
 use App\Support\Greatday\FormSubmissionDates;
@@ -135,10 +134,6 @@ class OvertimeRequestHrService
                 NotificationCopy::overtimeParticipantNotified($header, $header->created_by_name, NotificationCopy::pathForms('submission'))
             );
 
-            app(LegacyHrMirror::class)->mirrorCreateFromHrRequest(
-                $header->fresh(['overtimeDetail', 'overtimeParticipants'])
-            );
-
             return response()->json(['message' => 'Your permission request has been submitted successfully'], 201);
         } catch (\Throwable $th) {
             DB::rollBack();
@@ -160,7 +155,6 @@ class OvertimeRequestHrService
         }
 
         app(ApprovalService::class)->approveAtasan($row, $approver, ApprovalService::CHANNEL_GREATDAY);
-        app(LegacyHrMirror::class)->syncAtasanApproval($row->fresh());
 
         $row = $row->fresh();
         if ($row->status === WorkflowStatus::APPROVED_ATASAN) {
@@ -188,7 +182,6 @@ class OvertimeRequestHrService
         }
 
         app(ApprovalService::class)->rejectAtasan($row, $approver, $reason, ApprovalService::CHANNEL_GREATDAY);
-        app(LegacyHrMirror::class)->syncAtasanApproval($row->fresh());
 
         $ids = $row->overtimeParticipants->where('is_active', true)->pluck('karyawan_id')->toArray();
         (new FirebaseService())->sendNotifications(

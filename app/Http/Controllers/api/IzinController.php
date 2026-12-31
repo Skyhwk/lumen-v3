@@ -10,7 +10,6 @@ use App\Http\Controllers\Controller;
 use App\Services\Hr\ApprovalService;
 use App\Services\Hr\HrRequestResolver;
 use App\Services\Hr\HrTableMode;
-use App\Services\Hr\LegacyHrMirror;
 use App\Services\Hr\PermissionRequestAtasanQueueService;
 use App\Services\Hr\Portal\HrdPermissionVoidService;
 use App\Services\Hr\Portal\PortalHrdIzinDatatableQuery;
@@ -278,17 +277,6 @@ class IzinController extends Controller
         }
 
         app(ApprovalService::class)->approveHrd($hrRequest, $approver, $this->karyawan);
-        $hrRequest = $hrRequest->fresh();
-        app(LegacyHrMirror::class)->syncPortalHrdDecision($hrRequest);
-
-        $legacyId = HrRequestResolver::legacyIdForHrRequest($hrRequest);
-        if ($legacyId) {
-            if ($requestType === HrRequest::TYPE_PERMISSION) {
-                app(PortalHrSync::class)->syncPermissionFromLegacy($legacyId);
-            } else {
-                app(PortalHrSync::class)->syncLeaveFromLegacy($legacyId);
-            }
-        }
 
         return response()->json([
             'success' => true,
@@ -320,6 +308,13 @@ class IzinController extends Controller
                 : null;
         }
 
+        if ($hrRequest->status !== WorkflowStatus::APPROVED_ATASAN) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Menunggu persetujuan atasan (rantai manager) terlebih dahulu',
+            ], 422);
+        }
+
         $approver = MasterKaryawan::find($this->user_id);
         if (!$approver) {
             return response()->json([
@@ -329,17 +324,6 @@ class IzinController extends Controller
         }
 
         app(ApprovalService::class)->rejectHrd($hrRequest, $approver, $reason, $this->karyawan);
-        $hrRequest = $hrRequest->fresh();
-        app(LegacyHrMirror::class)->syncPortalHrdDecision($hrRequest);
-
-        $legacyId = HrRequestResolver::legacyIdForHrRequest($hrRequest);
-        if ($legacyId) {
-            if ($requestType === HrRequest::TYPE_PERMISSION) {
-                app(PortalHrSync::class)->syncPermissionFromLegacy($legacyId);
-            } else {
-                app(PortalHrSync::class)->syncLeaveFromLegacy($legacyId);
-            }
-        }
 
         return response()->json([
             'success' => true,

@@ -3,7 +3,6 @@
 namespace App\Cache;
 
 use App\Models\Gd\GdUserToken;
-use App\Models\Greatday\UserToken;
 
 class GreatdayTokenCacheService
 {
@@ -12,13 +11,7 @@ class GreatdayTokenCacheService
      */
     public function getUserTokenWithCache(string $token)
     {
-        if (config('greatday.use_produksi_gd_auth', false)) {
-            return GdUserToken::with('karyawan')
-                ->where('token', $token)
-                ->first();
-        }
-
-        return UserToken::with('karyawan')
+        return GdUserToken::with('karyawan')
             ->where('token', $token)
             ->first();
     }

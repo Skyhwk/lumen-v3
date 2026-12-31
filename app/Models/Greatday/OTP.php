@@ -2,14 +2,15 @@
 
 namespace App\Models\Greatday;
 
-use App\Models\Greatday\Concerns\UsesGreatdayAppsConnection;
+use App\Models\Greatday\Concerns\UsesGreatdayAuthSupportConnection;
+use App\Models\Gd\GdUser;
 use Illuminate\Database\Eloquent\Model;
 
 class OTP extends Model
 {
-    use UsesGreatdayAppsConnection;
+    use UsesGreatdayAuthSupportConnection;
 
-    protected $table = 'one_time_password';
+    protected $table = 'gd_one_time_password';
 
     protected $guarded = [];
 
@@ -17,6 +18,6 @@ class OTP extends Model
 
     public function user()
     {
-        return $this->belongsTo(User::class, 'user_id', 'user_id');
+        return $this->belongsTo(GdUser::class, 'user_id', 'karyawan_id');
     }
 }

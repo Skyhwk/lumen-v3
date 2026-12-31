@@ -55,11 +55,13 @@ class PortalPermissionDatatableQuery
     {
         $query = DB::table('hr_request as pr')
             ->join('hr_permission_detail as pd', 'pd.request_id', '=', 'pr.id')
-            ->leftJoin('hr_migration_map as legacy_map', function ($join) {
-                $join->on('legacy_map.new_id', '=', 'pr.id')
-                    ->where('legacy_map.old_table', '=', 'permission_requests')
-                    ->where('legacy_map.new_table', '=', 'hr_request')
-                    ->where('legacy_map.old_connection', '=', 'intilab_apps');
+            ->when(!\App\Services\Hr\HrTableMode::usesNativeRequestIds(), function ($query) {
+                $query->leftJoin('hr_migration_map as legacy_map', function ($join) {
+                    $join->on('legacy_map.new_id', '=', 'pr.id')
+                        ->where('legacy_map.old_table', '=', 'permission_requests')
+                        ->where('legacy_map.new_table', '=', 'hr_request')
+                        ->where('legacy_map.old_connection', '=', 'intilab_apps');
+                });
             })
             ->leftJoin('master_karyawan as u', 'pr.karyawan_id', '=', 'u.id')
             ->leftJoin('master_divisi as d', 'u.id_department', '=', 'd.id')
@@ -68,7 +70,7 @@ class PortalPermissionDatatableQuery
             ->whereYear('pr.created_at', $periode ?: date('Y'))
             ->whereIn('pr.created_by_name', $ownerNames)
             ->select(
-                DB::raw('COALESCE(legacy_map.old_id, pr.id) as id'),
+                DB::raw(\App\Services\Hr\HrTableMode::usesNativeRequestIds() ? 'pr.id as id' : 'COALESCE(legacy_map.old_id, pr.id) as id'),
                 'pr.no_document',
                 DB::raw("CASE pd.permission_kind
                     WHEN 'sick' THEN 'Sick Leave'

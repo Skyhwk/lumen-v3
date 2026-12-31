@@ -104,11 +104,13 @@ class PortalLeaveDatatableQuery
     {
         return DB::table('hr_request as leave_requests')
             ->join('hr_leave_detail as lrd', 'lrd.request_id', '=', 'leave_requests.id')
-            ->leftJoin('hr_migration_map as legacy_map', function ($join) {
-                $join->on('legacy_map.new_id', '=', 'leave_requests.id')
-                    ->where('legacy_map.old_table', '=', 'leave_requests')
-                    ->where('legacy_map.new_table', '=', 'hr_request')
-                    ->where('legacy_map.old_connection', '=', 'intilab_apps');
+            ->when(!\App\Services\Hr\HrTableMode::usesNativeRequestIds(), function ($query) {
+                $query->leftJoin('hr_migration_map as legacy_map', function ($join) {
+                    $join->on('legacy_map.new_id', '=', 'leave_requests.id')
+                        ->where('legacy_map.old_table', '=', 'leave_requests')
+                        ->where('legacy_map.new_table', '=', 'hr_request')
+                        ->where('legacy_map.old_connection', '=', 'intilab_apps');
+                });
             })
             ->leftJoin('master_karyawan as karyawan', 'leave_requests.karyawan_id', '=', 'karyawan.id')
             ->leftJoin('master_divisi as d', 'karyawan.id_department', '=', 'd.id')
@@ -117,7 +119,7 @@ class PortalLeaveDatatableQuery
             ->where('leave_requests.is_active', true)
             ->whereYear('lrd.start_date', $year)
             ->select(
-                DB::raw('COALESCE(legacy_map.old_id, leave_requests.id) as id'),
+                DB::raw(\App\Services\Hr\HrTableMode::usesNativeRequestIds() ? 'leave_requests.id as id' : 'COALESCE(legacy_map.old_id, leave_requests.id) as id'),
                 'leave_requests.id as hr_request_id',
                 'leave_requests.no_document',
                 DB::raw("CASE lrd.leave_kind
@@ -167,11 +169,13 @@ class PortalLeaveDatatableQuery
     {
         $query = DB::table('hr_request as leave_requests')
             ->join('hr_leave_detail as lrd', 'lrd.request_id', '=', 'leave_requests.id')
-            ->leftJoin('hr_migration_map as legacy_map', function ($join) {
-                $join->on('legacy_map.new_id', '=', 'leave_requests.id')
-                    ->where('legacy_map.old_table', '=', 'leave_requests')
-                    ->where('legacy_map.new_table', '=', 'hr_request')
-                    ->where('legacy_map.old_connection', '=', 'intilab_apps');
+            ->when(!\App\Services\Hr\HrTableMode::usesNativeRequestIds(), function ($query) {
+                $query->leftJoin('hr_migration_map as legacy_map', function ($join) {
+                    $join->on('legacy_map.new_id', '=', 'leave_requests.id')
+                        ->where('legacy_map.old_table', '=', 'leave_requests')
+                        ->where('legacy_map.new_table', '=', 'hr_request')
+                        ->where('legacy_map.old_connection', '=', 'intilab_apps');
+                });
             })
             ->leftJoin('master_karyawan as karyawan', 'leave_requests.karyawan_id', '=', 'karyawan.id')
             ->leftJoin('master_divisi as d', 'karyawan.id_department', '=', 'd.id')
@@ -180,7 +184,7 @@ class PortalLeaveDatatableQuery
             ->where('leave_requests.is_active', true)
             ->whereYear('lrd.start_date', $year)
             ->select(
-                DB::raw('COALESCE(legacy_map.old_id, leave_requests.id) as id'),
+                DB::raw(\App\Services\Hr\HrTableMode::usesNativeRequestIds() ? 'leave_requests.id as id' : 'COALESCE(legacy_map.old_id, leave_requests.id) as id'),
                 'leave_requests.no_document',
                 DB::raw("CASE lrd.leave_kind
                     WHEN 'special' THEN 'Special Leave'

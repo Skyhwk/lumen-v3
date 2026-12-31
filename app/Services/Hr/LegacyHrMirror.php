@@ -45,6 +45,9 @@ class LegacyHrMirror
 
     public function syncAtasanApproval(HrRequest $request): void
     {
+        if (!HrTableMode::dualWriteLegacy()) {
+            return;
+        }
         $legacyId = HrRequestResolver::legacyIdForHrRequest($request);
         $table = HrRequestResolver::legacyTableForType($request->request_type);
 
@@ -77,6 +80,9 @@ class LegacyHrMirror
 
     public function syncVoid(HrRequest $request): void
     {
+        if (!HrTableMode::dualWriteLegacy()) {
+            return;
+        }
         $legacyId = HrRequestResolver::legacyIdForHrRequest($request);
         $table = HrRequestResolver::legacyTableForType($request->request_type);
 
@@ -96,6 +102,9 @@ class LegacyHrMirror
 
     public function syncPortalHrdDecision(HrRequest $request): void
     {
+        if (!HrTableMode::dualWriteLegacy()) {
+            return;
+        }
         $legacyId = HrRequestResolver::legacyIdForHrRequest($request);
         $table = HrRequestResolver::legacyTableForType($request->request_type);
 

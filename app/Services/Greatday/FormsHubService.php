@@ -23,6 +23,8 @@ use App\Services\Hr\Presenters\PermissionRequestPresenter;
 use App\Services\Hr\WorkflowStatus;
 use Carbon\Carbon;
 use Carbon\CarbonPeriod;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Log;
 
 class FormsHubService
 {
@@ -44,11 +46,7 @@ class FormsHubService
 
     public function stats(MasterKaryawan $employee): array
     {
-        if (!HrTableMode::usesLegacyHrTables()) {
-            return $this->statsFromHr($employee);
-        }
-
-        return $this->statsFromLegacy($employee);
+        return $this->statsFromHr($employee);
     }
 
     public function listTab(MasterKaryawan $employee, string $tab, int $page, int $perPage): array
@@ -61,11 +59,7 @@ class FormsHubService
             return $this->listApprovalHistoryTab($employee, $page, $perPage);
         }
 
-        if (!HrTableMode::usesLegacyHrTables()) {
-            return $this->listTabFromHr($employee, $tab, $page, $perPage);
-        }
-
-        return $this->listTabFromLegacy($employee, $tab, $page, $perPage);
+        return $this->listTabFromHr($employee, $tab, $page, $perPage);
     }
 
     private function listApprovalTab(MasterKaryawan $employee, int $page, int $perPage): array
@@ -81,7 +75,17 @@ class FormsHubService
     private function statsFromHr(MasterKaryawan $employee): array
     {
         $ownBase = $this->ownHrRequestsQuery($employee, true);
-        $leaveBalance = app(LeaveBalanceService::class)->summary($employee);
+        try {
+            $leaveBalance = app(LeaveBalanceService::class)->summary($employee);
+        } catch (QueryException $e) {
+            if (!LeaveBalanceService::isDuplicatePeriodException($e)) {
+                throw $e;
+            }
+
+            // Statistik lain tetap tersedia bila periode belum dapat dibaca ulang.
+            Log::warning('Leave balance period duplicate during forms stats', ['karyawan_id' => $employee->id]);
+            $leaveBalance = ['sisa_cuti' => null, 'jumlah_cuti' => null];
+        }
 
         return [
             'sisa_cuti' => $leaveBalance['sisa_cuti'],
@@ -274,16 +278,7 @@ class FormsHubService
 
     private function listApprovalHistoryTab(MasterKaryawan $employee, int $page, int $perPage): array
     {
-        if (!HrTableMode::usesLegacyHrTables()) {
-            return $this->listApprovalHistoryFromHr($employee, $page, $perPage);
-        }
-
-        $all = $this->legacyTeamApprovalHistoryItems($employee);
-        $offset = ($page - 1) * $perPage;
-        $slice = array_slice($all, $offset, $perPage);
-        $hasMore = count($all) > $offset + $perPage;
-
-        return ['items' => $slice, 'has_more' => $hasMore];
+        return $this->listApprovalHistoryFromHr($employee, $page, $perPage);
     }
 
     private function listApprovalHistoryFromHr(MasterKaryawan $employee, int $page, int $perPage): array

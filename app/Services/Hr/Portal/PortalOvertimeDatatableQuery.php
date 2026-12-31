@@ -38,7 +38,10 @@ class PortalOvertimeDatatableQuery
 
     private function processedHrd(Builder $query): Builder
     {
-        return $query->whereIn('overtime_requests.status', WorkflowStatus::formsStatApprovedOvertimeStatuses());
+        return $query->whereIn('overtime_requests.status', [
+            WorkflowStatus::APPROVED_HRD, WorkflowStatus::APPROVED_FINANCE,
+            WorkflowStatus::REJECTED_HRD, WorkflowStatus::REJECTED_FINANCE,
+        ]);
     }
 
     public function financeUnprocessed(int $periode): Collection
@@ -51,7 +54,7 @@ class PortalOvertimeDatatableQuery
     public function financeProcessed(int $periode): Collection
     {
         return $this->fetchGrouped($periode, function ($q) {
-            $q->where('overtime_requests.status', WorkflowStatus::APPROVED_FINANCE);
+            $q->whereIn('overtime_requests.status', [WorkflowStatus::APPROVED_FINANCE, WorkflowStatus::REJECTED_FINANCE]);
         });
     }
 
@@ -97,12 +100,6 @@ class PortalOvertimeDatatableQuery
         DB::statement('SET SESSION group_concat_max_len = 65535');
 
         $query = $this->baseQuery($periode)
-            ->leftJoin('hr_migration_map as legacy_map', function ($join) {
-                $join->on('legacy_map.new_id', '=', 'overtime_requests.id')
-                    ->where('legacy_map.old_table', '=', 'overtime_requests')
-                    ->where('legacy_map.new_table', '=', 'hr_request')
-                    ->where('legacy_map.old_connection', '=', 'intilab_apps');
-            })
             ->leftJoin('master_divisi as d', 'd.id', '=', 'overtime_requests.id_department')
             ->leftJoin('hr_overtime_participant as fd', function ($join) {
                 $join->on('fd.request_id', '=', 'overtime_requests.id')
@@ -114,7 +111,7 @@ class PortalOvertimeDatatableQuery
 
         $rows = $query
             ->select(
-                DB::raw('COALESCE(legacy_map.old_id, overtime_requests.id) as id'),
+                'overtime_requests.id as id',
                 'overtime_requests.no_document',
                 'd.nama_divisi',
                 DB::raw('CASE 
@@ -136,6 +133,11 @@ class PortalOvertimeDatatableQuery
                 DB::raw(PortalHrApprovalStepSql::scalar('overtime_requests', 'hrd', 'approved', 'acted_at') . ' as approved_hrd_at'),
                 DB::raw(PortalHrApprovalStepSql::scalar('overtime_requests', 'finance', 'approved', 'actor_name') . ' as approved_finance_by'),
                 DB::raw(PortalHrApprovalStepSql::scalar('overtime_requests', 'finance', 'approved', 'acted_at') . ' as approved_finance_at'),
+                DB::raw(PortalHrApprovalStepSql::scalar('overtime_requests', 'finance', 'rejected', 'actor_name') . ' as rejected_finance_by'),
+                DB::raw(PortalHrApprovalStepSql::scalar('overtime_requests', 'finance', 'rejected', 'acted_at') . ' as rejected_finance_at'),
+                DB::raw(PortalHrApprovalStepSql::scalar('overtime_requests', 'finance', 'rejected', 'reason') . ' as reject_finance_reason'),
+                DB::raw(PortalHrApprovalStepSql::scalar('overtime_requests', 'hrd', 'rejected', 'actor_name') . ' as rejected_hrd_by'),
+                DB::raw(PortalHrApprovalStepSql::scalar('overtime_requests', 'hrd', 'rejected', 'reason') . ' as reject_hrd_reason'),
                 DB::raw(PortalHrApprovalStepSql::scalar('overtime_requests', 'atasan', 'approved', 'actor_name') . ' as approved_atasan_by'),
                 DB::raw(PortalHrApprovalStepSql::scalar('overtime_requests', 'atasan', 'approved', 'acted_at') . ' as approved_atasan_at'),
                 DB::raw(PortalHrApprovalStepSql::scalar('overtime_requests', 'atasan', 'rejected', 'actor_name') . ' as rejected_atasan_by'),
@@ -152,7 +154,6 @@ class PortalOvertimeDatatableQuery
                 'overtime_requests.no_document',
                 'd.nama_divisi',
                 'overtime_requests.status',
-                'legacy_map.old_id',
                 'od.start_date',
                 'od.start_time',
                 'od.end_time',

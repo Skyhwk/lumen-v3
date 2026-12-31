@@ -2,14 +2,14 @@
 
 namespace App\Models\Greatday;
 
-use App\Models\Greatday\Concerns\UsesGreatdayAppsConnection;
+use App\Models\Greatday\Concerns\UsesGreatdayAuthSupportConnection;
 use Illuminate\Database\Eloquent\Model;
 
 class TemporaryForgot extends Model
 {
-    use UsesGreatdayAppsConnection;
+    use UsesGreatdayAuthSupportConnection;
 
-    protected $table = 'temporary_forgot';
+    protected $table = 'gd_temporary_forgot';
 
     protected $guarded = [];
 
