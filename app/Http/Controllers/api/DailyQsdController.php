@@ -42,15 +42,30 @@ class DailyQsdController extends Controller
         // Ambil invoice yang perlu di-exclude
         $excludeInv = $this->getExcludedInvoices();
 
+        // Hanya untuk tampilan: grouping dan sum tetap memakai no_invoice
+        $proformaMap = $this->getActiveProformaMap();
+
         // Tentukan halaman (untuk pagination logic)
         $page = $request->start > 29 ? "lanjut" : "awal";
 
         return Datatables::of($data)
-            ->filterColumn('no_invoice', function ($query, $keyword) {
+            ->addColumn('proforma_invoices', function ($row) use ($proformaMap) {
+                return $this->getRowProformaInvoices($row->no_invoice, $proformaMap);
+            })
+            ->filterColumn('no_invoice', function ($query, $keyword) use ($proformaMap) {
                 if ($keyword == '-') {
                     $query->whereNull('no_invoice');
                 } else {
-                    $query->where('no_invoice', 'like', "%$keyword%");
+                    $matched = $proformaMap->filter(function ($noProforma) use ($keyword) {
+                        return stripos($noProforma, $keyword) !== false;
+                    })->keys();
+
+                    $query->where(function ($q) use ($keyword, $matched) {
+                        $q->where('no_invoice', 'like', "%$keyword%");
+                        foreach ($matched as $noInvoice) {
+                            $q->orWhere('no_invoice', 'like', "%$noInvoice%");
+                        }
+                    });
                 }
             })
             ->filterColumn('tipe_quotation', function ($query, $keyword) {
@@ -115,6 +130,39 @@ class DailyQsdController extends Controller
                 $this->applyOrdering($query);
             })
             ->make(true);
+    }
+
+    /**
+     * Nomor proforma yang sedang aktif (is_proforma_invoice = 1), dengan key no_invoice
+     */
+    private function getActiveProformaMap()
+    {
+        return Invoice::where('is_active', 1)
+            ->where('is_proforma_invoice', 1)
+            ->whereNotNull('no_proforma_invoice')
+            ->where('no_proforma_invoice', '!=', '')
+            ->pluck('no_proforma_invoice', 'no_invoice');
+    }
+
+    /**
+     * Data proforma per invoice, karena satu baris QSD bisa berisi beberapa invoice
+     * Contoh no_invoice: "ISL/INV/2506505 (Lunas), ISL/INV/2507205"
+     */
+    private function getRowProformaInvoices($noInvoice, $proformaMap)
+    {
+        $result = [];
+        foreach (explode(',', (string) $noInvoice) as $item) {
+            $number = trim(str_replace('(Lunas)', '', $item));
+            if ($number !== '' && isset($proformaMap[$number])) {
+                $result[] = [
+                    'no_invoice' => $number,
+                    'is_proforma_invoice' => 1,
+                    'no_proforma_invoice' => $proformaMap[$number],
+                ];
+            }
+        }
+
+        return $result;
     }
 
     /**
@@ -375,6 +423,8 @@ class DailyQsdController extends Controller
             ->orderBy('no_order', 'asc')
             ->get();
 
+        $proformaMap = $this->getActiveProformaMap();
+
         // 5. Setup Spreadsheet
         $spreadsheet = new Spreadsheet();
         $sheet = $spreadsheet->getActiveSheet();
@@ -533,6 +583,9 @@ class DailyQsdController extends Controller
 
             // Invoice List
             $invList = $item->no_invoice ? str_replace(',', "\n", $item->no_invoice) : '';
+            foreach ($this->getRowProformaInvoices($item->no_invoice, $proformaMap) as $proforma) {
+                $invList = str_replace($proforma['no_invoice'], $proforma['no_proforma_invoice'], $invList);
+            }
             $sheet->setCellValue('I' . $row, $invList);
 
             // Angka Invoice
