@@ -33,6 +33,7 @@ use App\Models\TqcApproval;
 use App\Models\WsValueUdara;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
+use App\Services\WsFinalSnapshotReader;
 
 class TqcGetaranPersonalController extends Controller
 {
@@ -95,7 +96,7 @@ class TqcGetaranPersonalController extends Controller
                     ->addSelect(DB::raw("'subkontrak' as data_type"))
                     ->get();
 
-          
+
 
                 $combinedData = $lingkunganData->merge($directData)->merge($subkontrak);
 
@@ -139,7 +140,7 @@ class TqcGetaranPersonalController extends Controller
         }
     }
 
-   
+
 
     public function detailLapangan(Request $request)
     {
@@ -240,6 +241,8 @@ class TqcGetaranPersonalController extends Controller
             ->where('is_active', 1)
             ->get();
 
+        $reader = app(WsFinalSnapshotReader::class)->forLhp($request->cfr);
+
         $data = [];
         foreach ($orderDetails as $orderDetail) {
             $header = GetaranHeader::where('no_sampel', $orderDetail->no_sampel)->first();
@@ -248,34 +251,45 @@ class TqcGetaranPersonalController extends Controller
                 ->pluck('hasil')
                 ->toArray();
 
-            $hasil = WsValueUdara::where('no_sampel', $orderDetail->no_sampel)
-                ->orderByDesc('id')
-                ->first()
-                ->hasil1 ?? null;
+            $parameters = json_decode(html_entity_decode($orderDetail->parameter), true);
+            $parameterArray = is_array($parameters) && isset($parameters[0]) ? array_map('trim', explode(';', $parameters[0])) : [];
+            $idParameter = isset($parameterArray[0]) ? (int) $parameterArray[0] : 0;
+            $namaLab = $parameterArray[1] ?? '';
 
-            $hasilDecoded = json_decode($hasil, true);
+            $result = $reader->read(
+                $orderDetail,
+                $idParameter,
+                $namaLab,
+                ['GETARAN_PERSONAL']
+            );
 
+            $hasil = null;
 
-            if (is_array($hasilDecoded)) {
-                $data[] = [
-                    'no_sampel' => $orderDetail->no_sampel,
-                    'titik' => $orderDetail->keterangan_1,
-                    'history' => $lhpsGetaranDetail,
-                    'hasil' => json_decode($hasil),
-                    'analyst' => optional($header)->created_by,
-                    'approved_by' => optional($header)->approved_by
-                ];
-
+            if ($result['status'] === 'snapshot') {
+                $hasilEfektif = $result['hasil_efektif'];
+                $hasil = $hasilEfektif['hasil1'] ?? $result['hasil'];
+                if (is_string($hasil)) {
+                    $decoded = json_decode($hasil, true);
+                    $hasil = is_array($decoded) ? $decoded : $hasil;
+                }
+            } elseif ($result['status'] === 'legacy') {
+                $hasil = $this->hasilGetaranLegacy($orderDetail, $idParameter, $namaLab);
+                if (is_string($hasil)) {
+                    $decoded = json_decode($hasil, true);
+                    $hasil = is_array($decoded) ? $decoded : $hasil;
+                }
             } else {
-                $data[] = [
-                    'no_sampel' => $orderDetail->no_sampel,
-                    'titik' => $orderDetail->keterangan_1,
-                    'history' => $lhpsGetaranDetail,
-                    'hasil' => $hasil,
-                    'analyst' => optional($header)->created_by,
-                    'approved_by' => optional($header)->approved_by
-                ];
+                $hasil = null;
             }
+
+            $data[] = [
+                'no_sampel' => $orderDetail->no_sampel,
+                'titik' => $orderDetail->keterangan_1,
+                'history' => $lhpsGetaranDetail,
+                'hasil' => $hasil,
+                'analyst' => optional($header)->created_by,
+                'approved_by' => optional($header)->approved_by
+            ];
         }
 
         return response()->json([
@@ -284,5 +298,62 @@ class TqcGetaranPersonalController extends Controller
         ], 200);
     }
 
+    private function hasilGetaranLegacy(OrderDetail $order, int $idParameter, string $namaLab)
+    {
+        // Ambil semua hasil Getaran aktif untuk nomor sampel ini
+        $candidates = WsValueUdara::where('no_sampel', $order->no_sampel)
+            ->where('is_active', 1)
+            ->whereNotNull('id_getaran_header')
+            ->with('getaran')
+            ->get();
 
+        $matches = [];
+        foreach ($candidates as $ws) {
+            // Header Getaran yang terhubung ke baris hasil ini.
+            $header = $ws->getaran;
+
+            if (
+                // Header tidak ada, atau nomor sampelnya beda dari order yang sedang dibuka.
+                !$header || $header->no_sampel !== $order->no_sampel
+                // Header sudah tidak aktif.
+                || (int) ($header->is_active ?? 1) !== 1
+                // Header terikat ke order detail lain.
+                || (int) ($header->id_order_detail ?? $order->id) !== (int) $order->id
+                // Nomor order header beda.
+                || ($header->no_order ?? $order->no_order) !== $order->no_order
+                // Header punya ID parameter, tetapi ID-nya bukan parameter yang sedang dicari.
+                || ($header->id_parameter && (int) $header->id_parameter !== $idParameter)
+                // Header punya nama parameter, tetapi namanya bukan parameter yang sedang dicari.
+                || ($header->parameter && trim($header->parameter) !== $namaLab)
+                // Header tidak punya ID parameter dan tidak punya nama parameter, jadi tidak bisa dipastikan miliknya siapa.
+                || (!$header->id_parameter && !$header->parameter)
+            ) {
+                continue;
+            }
+
+            if (
+                // Data lama tidak menyimpan id_order_detail dan no_order.
+                !$header->id_order_detail && !$header->no_order
+                && OrderDetail::where('no_sampel', $order->no_sampel)->where('id', '<>', $order->id)->exists()
+            ) {
+                continue;
+            }
+
+            // Jika baris ini cocok dengan order dan parameter yang sedang dibuka.
+            $matches[] = $ws;
+        }
+
+        // Harus tepat satu pasangan.
+        if (count($matches) !== 1) {
+            throw new \Exception("Pasangan historis WS Final {$order->no_sampel} / {$namaLab} tidak unik atau tidak ditemukan.");
+        }
+
+        $hasil = $matches[0]->hasil1;
+        // Nilai 0 tetap dipakai. Hanya hasil yang benar-benar kosong yang ditolak.
+        if ($hasil === null || $hasil === '') {
+            throw new \Exception("Hasil WS Final {$order->no_sampel} / {$namaLab} kosong.");
+        }
+
+        return $hasil;
+    }
 }
