@@ -7,6 +7,7 @@ use App\Models\Colorimetri;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 class AutomaticApproveService
 {
@@ -53,20 +54,41 @@ class AutomaticApproveService
         $modelClass    = $config['model'];
         $approvedField = $config['approved_field'];
         $extraWhere    = $config['extra_where'] ?? [];
+        $table         = (new $modelClass())->getTable();
 
         try {
             $query = $modelClass::query()
                 ->where('created_at', '<=', $threshold)
-                ->where('is_active', true)
-                ->whereNull('rejected_at')
-                ->where($approvedField, false);
+                ->where('is_active', true);
+
+            if ($config['require_rejected_null'] ?? true) {
+                if (Schema::hasColumn($table, 'rejected_at')) {
+                    $query->whereNull('rejected_at');
+                }
+            }
+
+            if (!empty($config['pending_null_column'])) {
+                $pendingColumn = $config['pending_null_column'];
+                if (Schema::hasColumn($table, $pendingColumn)) {
+                    $query->where(function ($q) use ($pendingColumn) {
+                        $q->whereNull($pendingColumn)->orWhere($pendingColumn, '');
+                    });
+                }
+            } else {
+                $query->where($approvedField, false);
+            }
 
             foreach ($extraWhere as $column => $value) {
-                $query->where($column, $value);
+                if (Schema::hasColumn($table, $column)) {
+                    $query->where($column, $value);
+                }
             }
 
             if (! is_null($rule->id_template)) {
-                $query->where('template_stp', $rule->id_template);
+                $templateColumn = $config['template_column'] ?? 'template_stp';
+                if (Schema::hasColumn($table, $templateColumn)) {
+                    $query->where($templateColumn, $rule->id_template);
+                }
             }
 
             $ids = $query->pluck('id')->toArray();
@@ -76,11 +98,9 @@ class AutomaticApproveService
                 return;
             }
 
-            $modelClass::whereIn('id', $ids)->update([
-                $approvedField => true,
-                'approved_at'  => Carbon::now(),
-                'approved_by'  => self::APPROVED_BY,
-            ]);
+            $update = $this->buildApproveUpdatePayload($config, $table, $approvedField);
+
+            $modelClass::whereIn('id', $ids)->update($update);
 
             Log::channel('analyst_approve')->info(
                 "[AutomaticApprove] Template#{$rule->nama_template} | {$type}: approved IDs [" . implode(',', $ids) . "]"
@@ -91,8 +111,37 @@ class AutomaticApproveService
                 "[AutomaticApprove] Rule#{$rule->id} | {$type} Error: {$th->getMessage()} " .
                 "Line:{$th->getLine()} File:{$th->getFile()}"
             );
-            throw $th;
+            // Jangan stop rule/jalur lain (mis. hasil_analisa_air tetap jalan jika legacy error).
         }
+    }
+
+    private function buildApproveUpdatePayload(array $config, string $table, string $approvedField): array
+    {
+        if (!empty($config['pending_null_column'])
+            && Schema::hasColumn($table, $config['pending_null_column'])) {
+            $now = Carbon::now()->format('Y-m-d H:i:s');
+            $update = [
+                'approved_atasan_at' => $now,
+                'approved_atasan_by' => self::APPROVED_BY,
+            ];
+            if (Schema::hasColumn($table, 'is_approved')) {
+                $update['is_approved'] = true;
+            }
+            if (Schema::hasColumn($table, 'updated_by')) {
+                $update['updated_by'] = self::APPROVED_BY;
+            }
+            if (Schema::hasColumn($table, 'updated_at')) {
+                $update['updated_at'] = $now;
+            }
+
+            return $update;
+        }
+
+        return [
+            $approvedField => true,
+            'approved_at'  => Carbon::now(),
+            'approved_by'  => self::APPROVED_BY,
+        ];
     }
 
     // ─────────────────────────────────────────────
