@@ -45,6 +45,21 @@ class TicketTechnicalControlController extends Controller
         return in_array($kategori, self::REGULASI_CATEGORIES, true);
     }
 
+    private function requireKategoriRegulasi($value): MasterKategori
+    {
+        if ($value === null || (is_string($value) && trim($value) === '')) {
+            throw new \DomainException('Kategori regulasi wajib dipilih', 422);
+        }
+
+        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $kategori = $id ? MasterKategori::where('is_active', true)->find($id) : null;
+        if (!$kategori) {
+            throw new \DomainException('Pilih kategori regulasi yang aktif', 422);
+        }
+
+        return $kategori;
+    }
+
     private function isDirectProcessCategory($kategori): bool
     {
         return in_array($kategori, self::DIRECT_PROCESS_CATEGORIES, true);
@@ -902,6 +917,10 @@ class TicketTechnicalControlController extends Controller
                     throw new \DomainException('Regulasi wajib diisi', 422);
                 }
 
+                if ($isCreate) {
+                    $this->requireKategoriRegulasi($request->input('kategori_regulasi'));
+                }
+
                 $dokumentasi = [
                     'regulasi'          => $request->regulasi,
                     'kategori_regulasi' => $request->kategori_regulasi,
@@ -1115,25 +1134,36 @@ class TicketTechnicalControlController extends Controller
     
                     // Parse dokumentasi/deskripsi ticket untuk ambil id regulasi & parameter
                     $ticketDetails    = $ticket->dokumentasi;
-                    $inputRegulasi    = $ticketDetails['regulasi'] ?? null;
-                    $parameterIds     = $ticketDetails['parameter'] ?? [];
-                    $kategoriRegulasi = $ticketDetails['kategori_regulasi'] ?? null;
                     $deskripsiRegulasi = $ticketDetails['deskripsi'] ?? null;
-    
-                    // Isian Regulasi di form Forward diutamakan, data ticket dipakai bila form kosong
-                    $formRegulasi = trim((string) $request->regulasi);
-                    if ($formRegulasi !== '' && $formRegulasi !== trim((string) $inputRegulasi)) {
-                        $inputRegulasi = $formRegulasi;
-                    }
-
-                    if (trim((string) $inputRegulasi) === '') {
+                    $inputRegulasi = $request->input('regulasi', $ticketDetails['regulasi'] ?? '');
+                    if (!is_string($inputRegulasi) || trim($inputRegulasi) === '') {
                         throw new \DomainException('Regulasi wajib diisi', 422);
+                    }
+                    $inputRegulasi = trim($inputRegulasi);
+                    $kategori = $this->requireKategoriRegulasi(
+                        $request->input('kategori_regulasi', $request->id_kategori_regulasi)
+                    );
+                    $kategoriId = (int) $kategori->id;
+
+                    // Setiap kartu parameter mengirim forward_satuan, termasuk saat satuan kosong.
+                    $parameterIds = array_keys((array) $request->input('forward_satuan', []));
+                    $kategoriLama = $ticketDetails['kategori_regulasi'] ?? $ticketDetails['id_kategori'] ?? null;
+                    if ((int) $kategoriLama !== $kategoriId) {
+                        if (!empty($ticketDetails['parameter']) && !$parameterIds) {
+                            throw new \DomainException('Pilih ulang parameter sesuai kategori regulasi', 422);
+                        }
+                        $ticketDetails['parameter'] = array_map('strval', $parameterIds);
+                    }
+                    if ($parameterIds && Parameter::where('id_kategori', $kategoriId)
+                        ->where('is_active', true)->whereHas('hargaParameter')
+                        ->whereIn('id', $parameterIds)->count() !== count($parameterIds)) {
+                        throw new \DomainException('Parameter tidak sesuai dengan kategori regulasi', 422);
                     }
     
                     $finalIdRegulasi = null;
                     // 1. Cari regulasi di database yang namanya sama persis dan is_active = 1
                     $existingRegulasi = MasterRegulasi::where('peraturan', $inputRegulasi)
-                                                    ->where('id_kategori',$request->id_kategori_regulasi)
+                                                    ->where('id_kategori', $kategoriId)
                                                     ->where('is_active', 1)
                                                     ->first();
                     // CEK LOGIKA: Apakah value berupa angka (termasuk string angka "001") atau bukan?
@@ -1149,8 +1179,8 @@ class TicketTechnicalControlController extends Controller
                         // Note: Sesuaikan 'MasterRegulasi' dan nama kolomnya dengan model di project Anda
                         $newRegulasi = MasterRegulasi::create([
                             'peraturan'     => $inputRegulasi, // Value teks tadi dijadikan nama regulasi
-                            'nama_kategori' => $request->nama_kategori_regulasi,
-                            'id_kategori' => $request->id_kategori_regulasi,
+                            'nama_kategori' => $kategori->nama_kategori,
+                            'id_kategori' => $kategoriId,
                             'deskripsi' => $request->deskripsi,
                             'created_by'        => $this->karyawan,
                             'created_at'        => $timestamp,
@@ -1206,6 +1236,8 @@ class TicketTechnicalControlController extends Controller
     
                     // Update status ticket menjadi PROCESS/DONE setelah forward berhasil
                     $ticketDetails['regulasi'] = $inputRegulasi;
+                    $ticketDetails['kategori_regulasi'] = (string) $kategoriId;
+                    $ticketDetails['nama_kategori_regulasi'] = $kategori->nama_kategori;
                     $ticketDetails['id_regulasi'] = $finalIdRegulasi;
                     $ticket->dokumentasi = $ticketDetails;
                     $ticket->status     = 'SOLVE';
