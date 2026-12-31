@@ -24,6 +24,7 @@ use App\Helpers\HelperSatuan;
 use App\Models\MdlUdara;
 use Carbon\Carbon;
 use Yajra\Datatables\Datatables;
+use App\Services\WsFinalSnapshotReader;
 
 class TqcSinarUvController extends Controller
 {
@@ -234,25 +235,23 @@ class TqcSinarUvController extends Controller
             ->where('is_active', 1)
             ->get();
 
+        $reader = app(WsFinalSnapshotReader::class)->forLhp($request->cfr);
 
-        // Ambil semua parameter_id dari order details yang ada
         $parameterIds = $orderDetails->map(function ($orderDetail) {
-            $parameters = json_decode(html_entity_decode($orderDetail->parameter), true);
-            $parameterArray = is_array($parameters) ? array_map('trim', explode(';', $parameters[0])) : [];
-            return isset($parameterArray[0]) ? $parameterArray[0] : null;
+            [$idParameter] = $this->parameterSinarUv($orderDetail);
+            return $idParameter ?: null;
         })->filter()->unique();
 
-        // Load mdlUdara seperti di detail()
         $mdlUdara = MdlUdara::whereIn('parameter_id', $parameterIds)->get();
 
         $getHasilUji = function ($index, $parameterId, $hasilUji) use ($mdlUdara) {
-            if ($hasilUji && $hasilUji !== "-" && !str_contains($hasilUji, '<')) {
-                $colToSearch = "hasil" . ($index ?: 1);
+            if ($hasilUji !== null && $hasilUji !== '' && $hasilUji !== '-' && !str_contains((string) $hasilUji, '<')) {
+                $colToSearch = 'hasil' . ($index ?: 1);
                 $found = $mdlUdara->where('parameter_id', $parameterId)
                     ->whereNotNull($colToSearch)
                     ->first();
                 if ($found && (float) $found->$colToSearch > (float) $hasilUji) {
-                    $hasilUji = "<" . $found->$colToSearch;
+                    $hasilUji = '<' . $found->$colToSearch;
                 }
             }
             return $hasilUji;
@@ -260,30 +259,58 @@ class TqcSinarUvController extends Controller
 
         $data = [];
         foreach ($orderDetails as $orderDetail) {
+            [$idParameter, $namaLab] = $this->parameterSinarUv($orderDetail);
+            if ($idParameter < 1 || $namaLab === '') {
+                continue;
+            }
+
             $lhpsSinarUvHeader = LhpsSinarUVHeader::where('nama_pelanggan', $orderDetail->nama_perusahaan)->first();
             $lhpsSinarUvDetail = LhpsSinarUVDetail::where('keterangan', $orderDetail->keterangan_1)
                 ->select('mata', 'siku', 'betis')->get()
                 ->toArray();
 
+            $result = $reader->read(
+                $orderDetail,
+                $idParameter,
+                $namaLab,
+                ['SINAR_UV']
+            );
+
             $header = SinarUVHeader::where('no_sampel', $orderDetail->no_sampel)->first();
             $lapangan = DataLapanganSinarUV::where('no_sampel', $orderDetail->no_sampel)->first();
-            $hasil = WsValueUdara::where('no_sampel', $orderDetail->no_sampel)
-                ->orderByDesc('id')
-                ->first();
 
-            $parameterId = $header->id_parameter;
+            $bagian = ['mata' => null, 'siku' => null, 'betis' => null];
+            $nab = null;
+            $waktuPemaparan = $lapangan->waktu_pemaparan ?? null;
+
+            if ($result['status'] === 'snapshot') {
+                $hasilEfektif = $result['hasil_efektif'] ?? [];
+                $bagian = $this->bagianSinarUv($hasilEfektif, $result['hasil'] ?? null);
+                $nab = $result['nab'] ?? null;
+                $waktuPemaparan = $waktuPemaparan ?? ($hasilEfektif['waktu_pemaparan'] ?? null);
+            } elseif ($result['status'] === 'legacy') {
+                $ws = $this->hasilSinarUvLegacy($orderDetail, $idParameter, $namaLab);
+                $bagian = $this->bagianSinarUv([
+                    'hasil1' => $ws->hasil1,
+                    'hasil2' => $ws->hasil2,
+                    'hasil3' => $ws->hasil3,
+                ]);
+                $nab = $ws->nab ?? null;
+            }
+
+            $parameterId = optional($header)->id_parameter ?: $idParameter;
 
             $data[] = [
                 'no_sampel'        => $orderDetail->no_sampel,
-                'waktu_pemaparan'  => $lapangan->waktu_pemaparan ?? null,
-                'nab'              => $hasil->nab ?? null,
+                'waktu_pemaparan'  => $waktuPemaparan,
+                'nab'              => $nab,
                 'titik'            => $orderDetail->keterangan_1,
                 'history'          => $lhpsSinarUvDetail,
-                'mata'             => $getHasilUji(1, $parameterId, $hasil->hasil1 ?? null),
-                'siku'             => $getHasilUji(2, $parameterId, $hasil->hasil2 ?? null),
-                'betis'            => $getHasilUji(3, $parameterId, $hasil->hasil3 ?? null),
-                'analyst'          => optional($lhpsSinarUvHeader)->created_by ?? $header->created_by,
-                'approved_by'      => optional($lhpsSinarUvHeader)->approved_by ?? $header->approved_by,
+                'mata'             => $getHasilUji(1, $parameterId, $bagian['mata']),
+                'siku'             => $getHasilUji(2, $parameterId, $bagian['siku']),
+                'betis'            => $getHasilUji(3, $parameterId, $bagian['betis']),
+                'analyst'          => optional($lhpsSinarUvHeader)->created_by ?? optional($header)->created_by,
+                'approved_by'      => optional($lhpsSinarUvHeader)->approved_by ?? optional($header)->approved_by,
             ];
         }
 
@@ -293,5 +320,106 @@ class TqcSinarUvController extends Controller
         ], 200);
     }
 
+    private function parameterSinarUv(OrderDetail $orderDetail): array
+    {
+        $parameters = json_decode(html_entity_decode($orderDetail->parameter), true);
+        foreach ((array) $parameters as $entry) {
+            if (!is_string($entry) || !str_contains($entry, ';')) {
+                continue;
+            }
+            [$id, $name] = array_map('trim', explode(';', $entry, 2));
+            if ((int) $id === 324 || stripos($name, 'Sinar UV') !== false) {
+                return [(int) $id, $name];
+            }
+        }
 
+        return [0, ''];
+    }
+
+    private function bagianSinarUv(array $hasilEfektif, $hasilRingkas = null): array
+    {
+        $hasil1 = $this->decodeHasilSinarUv($hasilEfektif['hasil1'] ?? null);
+        $hasil2 = $this->decodeHasilSinarUv($hasilEfektif['hasil2'] ?? null);
+        $hasil3 = $this->decodeHasilSinarUv($hasilEfektif['hasil3'] ?? null);
+        $ringkas = $this->decodeHasilSinarUv($hasilRingkas);
+
+        foreach ([$hasil1, $ringkas] as $candidate) {
+            if (is_array($candidate) && (array_key_exists('Mata', $candidate) || array_key_exists('Siku', $candidate) || array_key_exists('Betis', $candidate))) {
+                return [
+                    'mata'  => $candidate['Mata'] ?? null,
+                    'siku'  => $candidate['Siku'] ?? null,
+                    'betis' => $candidate['Betis'] ?? null,
+                ];
+            }
+        }
+
+        return [
+            'mata'  => is_array($hasil1) ? null : $hasil1,
+            'siku'  => is_array($hasil2) ? null : $hasil2,
+            'betis' => is_array($hasil3) ? null : $hasil3,
+        ];
+    }
+
+    private function decodeHasilSinarUv($value)
+    {
+        if (!is_string($value)) {
+            return $value;
+        }
+
+        $decoded = json_decode($value, true);
+        return is_array($decoded) ? $decoded : $value;
+    }
+
+    private function hasilSinarUvLegacy(OrderDetail $order, int $idParameter, string $namaLab)
+    {
+        $candidates = WsValueUdara::where('no_sampel', $order->no_sampel)
+            ->where('is_active', 1)
+            ->whereNotNull('id_sinaruv_header')
+            ->with('sinaruv')
+            ->get();
+
+        $matches = [];
+        foreach ($candidates as $ws) {
+            $header = $ws->sinaruv;
+
+            if (
+                !$header || $header->no_sampel !== $order->no_sampel
+                || (int) ($header->is_active ?? 1) !== 1
+                || (int) ($header->id_order_detail ?? $order->id) !== (int) $order->id
+                || ($header->no_order ?? $order->no_order) !== $order->no_order
+                || ($header->id_parameter && (int) $header->id_parameter !== $idParameter)
+                || ($header->parameter && trim($header->parameter) !== $namaLab)
+                || (!$header->id_parameter && !$header->parameter)
+            ) {
+                continue;
+            }
+
+            if (
+                !$header->id_order_detail && !$header->no_order
+                && OrderDetail::where('no_sampel', $order->no_sampel)->where('id', '<>', $order->id)->exists()
+            ) {
+                continue;
+            }
+
+            $matches[] = $ws;
+        }
+
+        if (count($matches) !== 1) {
+            throw new \Exception("Pasangan historis WS Final {$order->no_sampel} / {$namaLab} tidak unik atau tidak ditemukan.");
+        }
+
+        $ws = $matches[0];
+        $bagian = $this->bagianSinarUv([
+            'hasil1' => $ws->hasil1,
+            'hasil2' => $ws->hasil2,
+            'hasil3' => $ws->hasil3,
+        ]);
+        if (($bagian['mata'] === null || $bagian['mata'] === '')
+            && ($bagian['siku'] === null || $bagian['siku'] === '')
+            && ($bagian['betis'] === null || $bagian['betis'] === '')) {
+            throw new \Exception("Hasil WS Final {$order->no_sampel} / {$namaLab} kosong.");
+        }
+
+        return $ws;
+    }
 }
