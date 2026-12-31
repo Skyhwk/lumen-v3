@@ -55,11 +55,9 @@ return [
     /** Intilab-Internal Super Apps lama — untuk greatday:import-assets-from-internal */
     'intilab_internal_public' => env('GREATDAY_INTILAB_INTERNAL_PUBLIC', ''),
 
-    /** Phase 2B: false = baca/tulis hr_* di produksi (setelah backfill + cutover) */
-    'use_legacy_hr_tables' => filter_var(env('HR_USE_LEGACY_TABLES', true), FILTER_VALIDATE_BOOLEAN),
-
-    /** Setelah backfill: sync approve/reject ke intilab_apps agar Super Apps (V3) tetap update */
-    'dual_write_legacy_hr' => filter_var(env('HR_DUAL_WRITE_LEGACY', true), FILTER_VALIDATE_BOOLEAN),
+    // Runtime HR menggunakan tabel produksi tanpa dual write.
+    'use_legacy_hr_tables' => false,
+    'dual_write_legacy_hr' => false,
 
     'legacy_apps_connection' => env('GREATDAY_APPS_CONNECTION', 'intilab_apps'),
 
@@ -69,14 +67,8 @@ return [
     /** M7 migrasi: login tulis gd_user_token selain user_token (sebelum GD_USE_PRODUKSI_AUTH=true) */
     'dual_write_gd_auth' => filter_var(env('GD_DUAL_WRITE_AUTH', true), FILTER_VALIDATE_BOOLEAN),
 
-    /** M8: notification, fcm, menu, permission dari gd_* produksi */
-    'use_produksi_gd_app_data' => filter_var(env('GD_USE_PRODUKSI_APP_DATA', false), FILTER_VALIDATE_BOOLEAN),
-
-    /** M6: stop sync hr_* → legacy apps (setara HR_DUAL_WRITE_LEGACY=false, eksplisit) */
-    'freeze_legacy_hr_writes' => filter_var(env('HR_FREEZE_LEGACY_WRITES', false), FILTER_VALIDATE_BOOLEAN),
-
-    /** Super Apps: true = list cuti/izin/lembur + antrian HRD izin (permission saja) baca hr_* */
-    'portal_read_hr_tables' => filter_var(env('HR_PORTAL_READ_HR_TABLES', false), FILTER_VALIDATE_BOOLEAN),
+    'freeze_legacy_hr_writes' => true,
+    'portal_read_hr_tables' => true,
 
     /**
      * Sampler cabang: pengajuan baru cuti/izin/koreksi absen — chain tanpa SPV operasional cabang.

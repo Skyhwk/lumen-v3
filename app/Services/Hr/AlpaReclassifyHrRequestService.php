@@ -94,10 +94,6 @@ class AlpaReclassifyHrRequestService
 
         $this->seedApprovedHrdSteps($header->id, $actor, $name, $now);
 
-        $mirror = app(LegacyHrMirror::class);
-        $mirror->mirrorCreateFromHrRequest($header);
-        $mirror->syncPortalHrdDecision($header->fresh());
-
         return $header->fresh(['leaveDetail', 'permissionDetail']);
     }
 

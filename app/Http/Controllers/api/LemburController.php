@@ -2,29 +2,26 @@
 
 namespace App\Http\Controllers\api;
 
-use App\Models\Lemburan;
-use App\Models\{FormHeader, OvertimeRequestMembers, OvertimeRequest};
-use App\Models\Rfid;
-use App\Models\MasterDivisi;
-use App\Models\MasterJabatan;
 use App\Models\MasterKaryawan;
 use App\Http\Controllers\Controller;
 use App\Services\GetAtasan;
 use App\Services\GetBawahan;
-use App\Services\Hr\HrTableMode;
+use App\Models\Hr\HrRequest;
+use App\Models\Hr\HrOvertimeDetail;
+use App\Models\Hr\HrOvertimeParticipant;
+use App\Models\Hr\HrApprovalStep;
+use App\Services\Hr\ApprovalService;
+use App\Services\Hr\HrApprovalChainService;
+use App\Services\Hr\AtasanStepService;
+use App\Services\Hr\WorkflowStatus;
+use Illuminate\Support\Str;
 use App\Services\Hr\Portal\PortalOvertimeDatatableQuery;
-use App\Services\Hr\PortalHrSync;
-use App\Services\Notification;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
 use App\Services\Greatday\FirebaseService;
 use App\Services\Greatday\GreatdayOvertimeAccess;
 use Illuminate\Support\Facades\Log;
-use PhpOffice\PhpSpreadsheet\Spreadsheet;
-use PhpOffice\PhpSpreadsheet\Style\Border;
-use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Yajra\DataTables\DataTables as Datatables;
 
 
@@ -33,258 +30,28 @@ class LemburController extends Controller
 {
     public function indexUnprocessed(Request $request)
     {
-        if (HrTableMode::portalReadsHrTables()) {
-            $data = app(PortalOvertimeDatatableQuery::class)->hrdUnprocessed((int) $request->periode);
+        $data = app(PortalOvertimeDatatableQuery::class)->hrdUnprocessed((int) $request->periode);
 
-            return Datatables::of($data)->make(true);
-        }
-
-        $this->ensureOvertimeGroupConcatLimit();
-
-        $data = OvertimeRequest::on('intilab_apps')
-            ->leftJoin('intilab_apps.overtime_request_members as fd', 'fd.no_document', '=', 'overtime_requests.no_document')
-            ->leftJoin('intilab_produksi.master_divisi as d', 'd.id', '=', 'overtime_requests.department_id')
-            ->leftJoin('intilab_produksi.master_karyawan as u', 'fd.employee_id', '=', 'u.id')
-            ->select(
-                'overtime_requests.id',
-                'overtime_requests.no_document',
-                'd.nama_divisi',
-                DB::raw('CASE 
-                        WHEN overtime_requests.status = "Approved Atasan" THEN "Approve Atasan" 
-                        WHEN overtime_requests.status = "Approved HRD" THEN "Approved HRD" 
-                        WHEN overtime_requests.status = "Approved Finance" THEN "Approved Finance" 
-                        WHEN overtime_requests.status = "Rejected Atasan" THEN "Rejected Atasan" 
-                        WHEN overtime_requests.status = "Rejected HRD" THEN "Rejected HRD" 
-                        WHEN overtime_requests.status = "Rejected Finance" THEN "Rejected Finance" 
-                        ELSE "Pending" 
-                    END as status'),
-
-                DB::raw($this->overtimeKaryawanGroupConcatSql()),
-                DB::raw("COUNT(DISTINCT fd.employee_id) as total_karyawan"),
-
-                'overtime_requests.approved_hrd_by',
-                'overtime_requests.approved_hrd_at',
-                'overtime_requests.approved_finance_by',
-                'overtime_requests.approved_finance_at',
-                'overtime_requests.approved_atasan_by',
-                'overtime_requests.approved_atasan_at',
-
-                'overtime_requests.start_date as tanggal',
-                'overtime_requests.start_time as jam_mulai',
-                'overtime_requests.end_time as jam_selesai',
-
-                'overtime_requests.created_by as nama_pengaju',
-                'overtime_requests.created_at as diajukan_pada',
-                'overtime_requests.description as keterangan'
-            )
-            ->groupBy(
-                'overtime_requests.id',
-                'overtime_requests.no_document',
-                'd.nama_divisi',
-                'overtime_requests.status'
-            )
-            ->whereNotNull('overtime_requests.approved_atasan_by')
-            ->whereNull('overtime_requests.approved_hrd_by')
-            ->whereNull('overtime_requests.approved_finance_by')
-            ->whereNull('overtime_requests.rejected_atasan_by')
-            ->whereNull('overtime_requests.rejected_hrd_by')
-            ->whereYear('overtime_requests.start_date', $request->periode)
-            ->get()
-            ->transform(fn ($item) => $this->mapOvertimeRowKaryawan($item));
         return Datatables::of($data)->make(true);
     }
 
     public function indexProcessed(Request $request)
     {
-        if (HrTableMode::portalReadsHrTables()) {
-            $data = app(PortalOvertimeDatatableQuery::class)->hrdProcessed((int) $request->periode);
-
-            return Datatables::of($data)->make(true);
-        }
-
-        $this->ensureOvertimeGroupConcatLimit();
-
-        $data = OvertimeRequest::on('intilab_apps')
-            ->leftJoin('intilab_apps.overtime_request_members as fd', 'fd.no_document', '=', 'overtime_requests.no_document')
-            ->leftJoin('intilab_produksi.master_divisi as d', 'd.id', '=', 'overtime_requests.department_id')
-            ->leftJoin('intilab_produksi.master_karyawan as u', 'fd.employee_id', '=', 'u.id')
-            ->select(
-                'overtime_requests.id',
-                'overtime_requests.no_document',
-                'd.nama_divisi',
-                DB::raw('CASE 
-                                WHEN overtime_requests.status = "Approved Atasan" THEN "Approve Atasan" 
-                                WHEN overtime_requests.status = "Approved HRD" THEN "Approved HRD" 
-                                WHEN overtime_requests.status = "Approved Finance" THEN "Approved Finance" 
-                                WHEN overtime_requests.status = "Rejected Atasan" THEN "Rejected" 
-                                WHEN overtime_requests.status = "Rejected HRD" THEN "Rejected HRD" 
-                                WHEN overtime_requests.status = "Rejected Finance" THEN "Rejected Finance" 
-                                ELSE "Pending" 
-                            END as status'),
-
-                DB::raw($this->overtimeKaryawanGroupConcatSql()),
-                DB::raw("COUNT(DISTINCT fd.employee_id) as total_karyawan"),
-
-                'overtime_requests.approved_hrd_by',
-                'overtime_requests.approved_hrd_at',
-                'overtime_requests.approved_finance_by',
-                'overtime_requests.approved_finance_at',
-                'overtime_requests.approved_atasan_by',
-                'overtime_requests.approved_atasan_at',
-
-                'overtime_requests.start_date as tanggal',
-                'overtime_requests.start_time as jam_mulai',
-                'overtime_requests.end_time as jam_selesai',
-
-                'overtime_requests.created_by as nama_pengaju',
-                'overtime_requests.created_at as diajukan_pada',
-                'overtime_requests.description as keterangan'
-
-            )
-            ->groupBy(
-                'overtime_requests.id',
-                'overtime_requests.no_document',
-                'd.nama_divisi',
-                'overtime_requests.status'
-            )
-            ->whereNotNull('overtime_requests.approved_atasan_by')
-            ->whereNotNull('overtime_requests.approved_hrd_by')
-            ->whereNull('overtime_requests.rejected_atasan_by')
-            ->whereNull('overtime_requests.rejected_hrd_by')
-            ->whereNull('overtime_requests.rejected_finance_by')
-            ->whereYear('overtime_requests.start_date', $request->periode)
-            ->get()
-            ->transform(fn ($item) => $this->mapOvertimeRowKaryawan($item));
+        $data = app(PortalOvertimeDatatableQuery::class)->hrdProcessed((int) $request->periode);
 
         return Datatables::of($data)->make(true);
     }
 
     public function indexUnprocessedFinance(Request $request)
     {
-        if (HrTableMode::portalReadsHrTables()) {
-            $data = app(PortalOvertimeDatatableQuery::class)->financeUnprocessed((int) $request->periode);
-
-            return Datatables::of($data)->make(true);
-        }
-
-        $this->ensureOvertimeGroupConcatLimit();
-
-        $data = OvertimeRequest::on('intilab_apps')
-            ->leftJoin('intilab_apps.overtime_request_members as fd', 'fd.no_document', '=', 'overtime_requests.no_document')
-            ->leftJoin('intilab_produksi.master_divisi as d', 'd.id', '=', 'overtime_requests.department_id')
-            ->leftJoin('intilab_produksi.master_karyawan as u', 'fd.employee_id', '=', 'u.id')
-            ->select(
-                'overtime_requests.id',
-                'overtime_requests.no_document',
-                'd.nama_divisi',
-                DB::raw('CASE 
-                                WHEN overtime_requests.status = "Approved Atasan" THEN "Approve Atasan" 
-                                WHEN overtime_requests.status = "Approved HRD" THEN "Approved HRD" 
-                                WHEN overtime_requests.status = "Approved Finance" THEN "Approved Finance" 
-                                WHEN overtime_requests.status = "Rejected Atasan" THEN "Rejected" 
-                                WHEN overtime_requests.status = "Rejected HRD" THEN "Rejected HRD" 
-                                WHEN overtime_requests.status = "Rejected Finance" THEN "Rejected Finance" 
-                                ELSE "Pending" 
-                            END as status'),
-
-                DB::raw($this->overtimeKaryawanGroupConcatSql()),
-                DB::raw("COUNT(DISTINCT fd.employee_id) as total_karyawan"),
-
-                'overtime_requests.approved_hrd_by',
-                'overtime_requests.approved_hrd_at',
-                'overtime_requests.approved_finance_by',
-                'overtime_requests.approved_finance_at',
-
-                'overtime_requests.start_date as tanggal',
-                'overtime_requests.start_time as jam_mulai',
-                'overtime_requests.end_time as jam_selesai',
-
-                'overtime_requests.created_by as nama_pengaju',
-                'overtime_requests.created_at as diajukan_pada',
-                'overtime_requests.description as keterangan'
-
-            )
-            ->groupBy(
-                'overtime_requests.id',
-                'overtime_requests.no_document',
-                'd.nama_divisi',
-                'overtime_requests.status'
-            )
-            ->whereNotNull('overtime_requests.approved_atasan_by')
-            ->whereNotNull('overtime_requests.approved_hrd_by')
-            ->whereNull('overtime_requests.approved_finance_by')
-            ->whereNull('overtime_requests.rejected_atasan_by')
-            ->whereNull('overtime_requests.rejected_hrd_by')
-            ->whereNull('overtime_requests.rejected_finance_by')
-            ->whereYear('overtime_requests.start_date', $request->periode)
-            ->get()
-            ->transform(fn ($item) => $this->mapOvertimeRowKaryawan($item));
-
+        $data = app(PortalOvertimeDatatableQuery::class)->financeUnprocessed((int) $request->periode);
 
         return Datatables::of($data)->make(true);
     }
 
-
     public function indexProcessedFinance(Request $request)
     {
-        if (HrTableMode::portalReadsHrTables()) {
-            $data = app(PortalOvertimeDatatableQuery::class)->financeProcessed((int) $request->periode);
-
-            return Datatables::of($data)->make(true);
-        }
-
-        $this->ensureOvertimeGroupConcatLimit();
-
-        $data = OvertimeRequest::on('intilab_apps')
-            ->leftJoin('intilab_apps.overtime_request_members as fd', 'fd.no_document', '=', 'overtime_requests.no_document')
-            ->leftJoin('intilab_produksi.master_divisi as d', 'd.id', '=', 'overtime_requests.department_id')
-            ->leftJoin('intilab_produksi.master_karyawan as u', 'fd.employee_id', '=', 'u.id')
-            ->select(
-                'overtime_requests.id',
-                'overtime_requests.no_document',
-                'd.nama_divisi',
-                DB::raw('CASE 
-                                WHEN overtime_requests.status = "Approved Atasan" THEN "Approve Atasan" 
-                                WHEN overtime_requests.status = "Approved HRD" THEN "Approved HRD" 
-                                WHEN overtime_requests.status = "Approved Finance" THEN "Approved Finance" 
-                                WHEN overtime_requests.status = "Rejected Atasan" THEN "Rejected" 
-                                WHEN overtime_requests.status = "Rejected HRD" THEN "Rejected HRD" 
-                                WHEN overtime_requests.status = "Rejected Finance" THEN "Rejected Finance" 
-                                ELSE "Pending" 
-                            END as status'),
-
-                DB::raw($this->overtimeKaryawanGroupConcatSql()),
-                DB::raw("COUNT(DISTINCT fd.employee_id) as total_karyawan"),
-
-                'overtime_requests.approved_hrd_by',
-                'overtime_requests.approved_hrd_at',
-                'overtime_requests.approved_finance_by',
-                'overtime_requests.approved_finance_at',
-
-                'overtime_requests.start_date as tanggal',
-                'overtime_requests.start_time as jam_mulai',
-                'overtime_requests.end_time as jam_selesai',
-
-                'overtime_requests.created_by as nama_pengaju',
-                'overtime_requests.created_at as diajukan_pada',
-                'overtime_requests.description as keterangan'
-
-            )
-            ->groupBy(
-                'overtime_requests.id',
-                'overtime_requests.no_document',
-                'd.nama_divisi',
-                'overtime_requests.status'
-            )
-            ->whereNotNull('overtime_requests.approved_atasan_by')
-            ->whereNotNull('overtime_requests.approved_hrd_by')
-            ->whereNotNull('overtime_requests.approved_finance_by')
-            ->whereNull('overtime_requests.rejected_atasan_by')
-            ->whereNull('overtime_requests.rejected_hrd_by')
-            ->whereNull('overtime_requests.rejected_finance_by')
-            ->whereYear('overtime_requests.start_date', $request->periode)
-            ->get()
-            ->transform(fn ($item) => $this->mapOvertimeRowKaryawan($item));
+        $data = app(PortalOvertimeDatatableQuery::class)->financeProcessed((int) $request->periode);
 
         return Datatables::of($data)->make(true);
     }
@@ -293,73 +60,11 @@ class LemburController extends Controller
     {
         $bawahan = GetBawahan::where('id', $this->user_id)->get()->pluck('nama_lengkap')->toArray();
 
-        if (HrTableMode::portalReadsHrTables()) {
-            $data = app(PortalOvertimeDatatableQuery::class)->ownerUnprocessed((int) $request->periode, $bawahan);
-
-            return Datatables::of($data)
-                ->addColumn('can_approve', function ($row) {
-                    return $this->grade == 'MANAGER' || $this->grade == 'SENIOR MANAGER';
-                })
-                ->make(true);
-        }
-
-        $this->ensureOvertimeGroupConcatLimit();
-
-        $data = OvertimeRequest::on('intilab_apps')
-            ->leftJoin('intilab_apps.overtime_request_members as fd', 'fd.no_document', '=', 'overtime_requests.no_document')
-            ->leftJoin('intilab_produksi.master_divisi as d', 'd.id', '=', 'overtime_requests.department_id')
-            ->leftJoin('intilab_produksi.master_karyawan as u', 'fd.employee_id', '=', 'u.id')
-            ->select(
-                'overtime_requests.id',
-                'overtime_requests.no_document',
-                'd.nama_divisi',
-                DB::raw('CASE 
-                                WHEN overtime_requests.status = "Approved Atasan" THEN "Approve Atasan" 
-                                WHEN overtime_requests.status = "Approved HRD" THEN "Approved HRD" 
-                                WHEN overtime_requests.status = "Approved Finance" THEN "Approved Finance" 
-                                WHEN overtime_requests.status = "Rejected Atasan" THEN "Rejected" 
-                                WHEN overtime_requests.status = "Rejected HRD" THEN "Rejected HRD" 
-                                WHEN overtime_requests.status = "Rejected Finance" THEN "Rejected Finance" 
-                                ELSE "Pending" 
-                            END as status'),
-
-                DB::raw($this->overtimeKaryawanGroupConcatSql()),
-                DB::raw("COUNT(DISTINCT fd.employee_id) as total_karyawan"),
-
-                'overtime_requests.approved_hrd_by',
-                'overtime_requests.approved_hrd_at',
-                'overtime_requests.approved_atasan_by',
-                'overtime_requests.approved_atasan_at',
-                'overtime_requests.rejected_atasan_by',
-                'overtime_requests.rejected_atasan_at',
-                'overtime_requests.approved_finance_by',
-                'overtime_requests.approved_finance_at',
-
-                'overtime_requests.start_date as tanggal',
-                'overtime_requests.start_time as jam_mulai',
-                'overtime_requests.end_time as jam_selesai',
-
-                'overtime_requests.created_by as nama_pengaju',
-                'overtime_requests.created_at as diajukan_pada',
-                'overtime_requests.description as keterangan'
-
-            )
-            ->groupBy(
-                'overtime_requests.id',
-                'overtime_requests.no_document',
-                'd.nama_divisi',
-                'overtime_requests.status'
-            )
-            ->whereNull('overtime_requests.approved_finance_by')
-            ->whereNull('overtime_requests.approved_hrd_by')
-            ->whereIn('overtime_requests.created_by', $bawahan)
-            ->whereYear('overtime_requests.start_date', $request->periode)
-            ->get()
-            ->transform(fn ($item) => $this->mapOvertimeRowKaryawan($item));
+        $data = app(PortalOvertimeDatatableQuery::class)->ownerUnprocessed((int) $request->periode, $bawahan);
 
         return Datatables::of($data)
             ->addColumn('can_approve', function ($row) {
-                return $this->grade == 'MANAGER' || $this->grade == 'SENIOR MANAGER' ? true : false;
+                return $this->grade == 'MANAGER' || $this->grade == 'SENIOR MANAGER';
             })
             ->make(true);
     }
@@ -368,159 +73,47 @@ class LemburController extends Controller
     {
         $bawahan = GetBawahan::where('id', $this->user_id)->get()->pluck('nama_lengkap')->toArray();
 
-        if (HrTableMode::portalReadsHrTables()) {
-            $data = app(PortalOvertimeDatatableQuery::class)->ownerProcessed((int) $request->periode, $bawahan);
-
-            return Datatables::of($data)
-                ->addColumn('can_approve', function ($row) {
-                    return $this->grade == 'MANAGER' || $this->grade == 'SENIOR MANAGER';
-                })
-                ->make(true);
-        }
-
-        $this->ensureOvertimeGroupConcatLimit();
-
-        $data = OvertimeRequest::on('intilab_apps')
-            ->leftJoin('intilab_apps.overtime_request_members as fd', 'fd.no_document', '=', 'overtime_requests.no_document')
-            ->leftJoin('intilab_produksi.master_divisi as d', 'd.id', '=', 'overtime_requests.department_id')
-            ->leftJoin('intilab_produksi.master_karyawan as u', 'fd.employee_id', '=', 'u.id')
-            ->select(
-                'overtime_requests.id',
-                'overtime_requests.no_document',
-                'd.nama_divisi',
-                DB::raw('CASE 
-                                WHEN overtime_requests.status = "Approved Atasan" THEN "Approve Atasan" 
-                                WHEN overtime_requests.status = "Approved HRD" THEN "Approved HRD" 
-                                WHEN overtime_requests.status = "Approved Finance" THEN "Approved Finance" 
-                                WHEN overtime_requests.status = "Rejected Atasan" THEN "Rejected" 
-                                WHEN overtime_requests.status = "Rejected HRD" THEN "Rejected HRD" 
-                                WHEN overtime_requests.status = "Rejected Finance" THEN "Rejected Finance" 
-                                ELSE "Pending" 
-                            END as status'),
-
-                DB::raw($this->overtimeKaryawanGroupConcatSql()),
-                DB::raw("COUNT(DISTINCT fd.employee_id) as total_karyawan"),
-
-                'overtime_requests.approved_hrd_by',
-                'overtime_requests.approved_hrd_at',
-                'overtime_requests.approved_atasan_by',
-                'overtime_requests.approved_atasan_at',
-                'overtime_requests.rejected_atasan_by',
-                'overtime_requests.rejected_atasan_at',
-                'overtime_requests.approved_finance_by',
-                'overtime_requests.approved_finance_at',
-
-                'overtime_requests.start_date as tanggal',
-                'overtime_requests.start_time as jam_mulai',
-                'overtime_requests.end_time as jam_selesai',
-
-                'overtime_requests.created_by as nama_pengaju',
-                'overtime_requests.created_at as diajukan_pada',
-                'overtime_requests.description as keterangan'
-
-            )
-            ->groupBy(
-                'overtime_requests.id',
-                'overtime_requests.no_document',
-                'd.nama_divisi',
-                'overtime_requests.status'
-            )
-            ->where(function ($query) {
-                $query->whereNotNull('overtime_requests.approved_finance_by')
-                    ->orWhereNotNull('overtime_requests.approved_hrd_by');
-            })
-            ->whereIn('overtime_requests.created_by', $bawahan)
-            ->whereYear('overtime_requests.start_date', $request->periode)
-            ->get()
-            ->transform(fn ($item) => $this->mapOvertimeRowKaryawan($item));
+        $data = app(PortalOvertimeDatatableQuery::class)->ownerProcessed((int) $request->periode, $bawahan);
 
         return Datatables::of($data)
             ->addColumn('can_approve', function ($row) {
-                return $this->grade == 'MANAGER' || $this->grade == 'SENIOR MANAGER' ? true : false;
+                return $this->grade == 'MANAGER' || $this->grade == 'SENIOR MANAGER';
             })
             ->make(true);
     }
 
+    private function overtimeBase(int $year)
+    {
+        return HrRequest::query()->where('request_type', HrRequest::TYPE_OVERTIME)
+            ->where('is_active', true)
+            ->whereHas('overtimeDetail', fn ($q) => $q->whereYear('start_date', $year));
+    }
+
     public function tabCountsByOwner(Request $request)
     {
-        $periode = $request->periode ?? date('Y');
-        $bawahan = GetBawahan::where('id', $this->user_id)->get()->pluck('nama_lengkap')->toArray();
-        $base = OvertimeRequest::on('intilab_apps')
-            ->whereIn('created_by', $bawahan ?: [''])
-            ->whereYear('start_date', $periode);
-
-        $onProgress = (clone $base)
-            ->whereNull('approved_finance_by')
-            ->whereNull('approved_hrd_by')
-            ->count();
-        $processed = (clone $base)
-            ->where(function ($query) {
-                $query->whereNotNull('approved_finance_by')
-                    ->orWhereNotNull('approved_hrd_by');
-            })
-            ->count();
-
-        return response()->json([
-            'success' => true,
-            'data' => [
-                'on_progress' => $onProgress,
-                'processed' => $processed,
-            ],
-        ]);
+        $names = GetBawahan::where('id', $this->user_id)->get()->pluck('nama_lengkap')->toArray();
+        $base = $this->overtimeBase((int) ($request->periode ?: date('Y')))->whereIn('created_by_name', $names);
+        $done = [WorkflowStatus::APPROVED_HRD, WorkflowStatus::APPROVED_FINANCE,
+            WorkflowStatus::REJECTED_ATASAN, WorkflowStatus::REJECTED_HRD, WorkflowStatus::REJECTED_FINANCE];
+        return response()->json(['success' => true, 'data' => [
+            'on_progress' => (clone $base)->whereNotIn('status', $done)->count(),
+            'processed' => (clone $base)->whereIn('status', $done)->count(),
+        ]]);
     }
 
     public function tabCountsHrd(Request $request)
     {
-        $periode = $request->periode ?? date('Y');
-        if (HrTableMode::portalReadsHrTables()) {
-            return response()->json([
-                'success' => true,
-                'data' => app(PortalOvertimeDatatableQuery::class)->hrdTabCounts((int) $periode),
-            ]);
-        }
-
-        $base = OvertimeRequest::on('intilab_apps')
-            ->whereNotNull('approved_atasan_by')
-            ->whereNull('rejected_atasan_by')
-            ->whereNull('rejected_hrd_by')
-            ->whereYear('start_date', $periode);
-
-        $onProgress = (clone $base)
-            ->whereNull('approved_hrd_by')
-            ->whereNull('approved_finance_by')
-            ->count();
-        $processed = (clone $base)
-            ->whereNotNull('approved_hrd_by')
-            ->whereNull('rejected_finance_by')
-            ->count();
-
-        return response()->json([
-            'success' => true,
-            'data' => [
-                'on_progress' => $onProgress,
-                'processed' => $processed,
-            ],
-        ]);
+        return response()->json(['success' => true,
+            'data' => app(PortalOvertimeDatatableQuery::class)->hrdTabCounts((int) ($request->periode ?: date('Y')))]);
     }
 
     public function tabCountsFinance(Request $request)
     {
-        $periode = $request->periode ?? date('Y');
-        $base = OvertimeRequest::on('intilab_apps')
-            ->whereNotNull('approved_atasan_by')
-            ->whereNotNull('approved_hrd_by')
-            ->whereNull('rejected_atasan_by')
-            ->whereNull('rejected_hrd_by')
-            ->whereNull('rejected_finance_by')
-            ->whereYear('start_date', $periode);
-
-        return response()->json([
-            'success' => true,
-            'data' => [
-                'on_progress' => (clone $base)->whereNull('approved_finance_by')->count(),
-                'processed' => (clone $base)->whereNotNull('approved_finance_by')->count(),
-            ],
-        ]);
+        $base = $this->overtimeBase((int) ($request->periode ?: date('Y')));
+        return response()->json(['success' => true, 'data' => [
+            'on_progress' => (clone $base)->where('status', WorkflowStatus::APPROVED_HRD)->count(),
+            'processed' => (clone $base)->whereIn('status', [WorkflowStatus::APPROVED_FINANCE, WorkflowStatus::REJECTED_FINANCE])->count(),
+        ]]);
     }
 
     public function overtimeSubmitAccess(Request $request)
@@ -566,545 +159,119 @@ class LemburController extends Controller
 
     public function updateLembur(Request $request)
     {
-        if ($deny = $this->denyUnlessOvertimeCreator()) {
-            return $deny;
+        if ((int) $request->id <= 0) {
+            return response()->json(['success' => false, 'message' => 'Form Lembur tidak ditemukan'], 404);
         }
-
-        DB::beginTransaction();
-        try {
-            $header = OvertimeRequest::on('intilab_apps')->find($request->id);
-
-            if (!$header) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Form Lembur tidak ditemukan'
-                ], 404);
-            }
-
-            $memberIds = collect($request->data ?? [])
-                ->map(fn ($id) => (int) $id)
-                ->filter(fn ($id) => $id > 0)
-                ->unique()
-                ->values()
-                ->all();
-
-            if ($memberIds === []) {
-                DB::rollback();
-
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Pilih minimal satu anggota lembur',
-                ], 422);
-            }
-
-            $exist = OvertimeRequestMembers::on('intilab_apps')
-                ->leftJoin('intilab_apps.overtime_requests as h', 'h.no_document', '=', 'overtime_request_members.no_document')
-                ->where('h.start_date', $request->tanggal_lembur)
-                ->whereIn('overtime_request_members.employee_id', $memberIds)
-                ->whereNull('h.rejected_atasan_by')
-                ->where('h.no_document', '!=', $header->no_document)
-                ->get();
-
-            if ($exist->count() > 0) {
-                DB::rollback();
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Anggota telah memiliki form lembur pada tanggal tersebut, Mohon di cek kembali',
-                ], 400);
-            }
-
-            $header->update([
-                'department_id' => $this->department,
-                'start_date' => $request->tanggal_lembur,
-                'end_date' => !empty($request->tanggal_selesai) ? $request->tanggal_selesai : ($request->tanggal_lembur ?? null),
-                'start_time' => $request->jam_mulai,
-                'end_time' => $request->jam_selesai,
-                'description' => $request->keterangan,
-                'updated_by' => $this->karyawan,
-                'updated_at' => Carbon::now()->format('Y-m-d H:i:s'),
-            ]);
-
-            OvertimeRequestMembers::on('intilab_apps')->where('no_document', $header->no_document)->delete();
-
-            $details = [];
-            foreach ($memberIds as $detail) {
-                $details[] = [
-                    'overtime_request_id' => $header->id,
-                    'no_document' => $header->no_document,
-                    'employee_id' => $detail,
-                    'created_by' => $this->karyawan,
-                    'created_at' => Carbon::now()->format('Y-m-d H:i:s'),
-                    'updated_by' => $this->karyawan,
-                    'updated_at' => Carbon::now()->format('Y-m-d H:i:s'),
-                    'is_active' => 1
-                ];
-            }
-            OvertimeRequestMembers::on('intilab_apps')->insert($details);
-
-            app(PortalHrSync::class)->syncOvertimeFromLegacy((int) $header->id);
-
-            $title = 'Request Lembur Kamu Berhasil Diperbaharui!';
-            $body = $this->grade === 'MANAGER' || $this->grade === 'SENIOR MANAGER'
-                ? 'Cek secara berkala untuk persetujuan HRD'
-                : 'Cek secara berkala untuk persetujuan atasan';
-
-            self::sendNotificationLembur([$this->user_id], $title, $body);
-
-            DB::commit();
-
-            return response()->json([
-                'success' => true,
-                'message' => 'Form Lembur berhasil diupdate',
-                'data' => [
-                    'no_document' => $header->no_document
-                ]
-            ], 200);
-        } catch (\Throwable $th) {
-            DB::rollback();
-            return response()->json([
-                'success' => false,
-                'message' => 'Terjadi kesalahan sistem',
-                'error' => 'Error: ' . $th->getMessage(),
-                'line' => $th->getLine()
-            ], 500);
-        }
+        return $this->saveHrOvertime($request, (int) $request->id);
     }
 
     public function createLembur(Request $request)
     {
-        if ($deny = $this->denyUnlessOvertimeCreator()) {
-            return $deny;
+        return $this->saveHrOvertime($request, null);
+    }
+
+    private function saveHrOvertime(Request $request, ?int $id)
+    {
+        if ($deny = $this->denyUnlessOvertimeCreator()) return $deny;
+        $employee = MasterKaryawan::find($this->user_id);
+        $members = collect($request->data ?? [])->map(fn ($v) => (int) $v)
+            ->filter(fn ($v) => $v > 0)->unique()->values()->all();
+        if (!$members || !$request->tanggal_lembur || !$request->jam_mulai || !$request->jam_selesai) {
+            return response()->json(['success' => false, 'message' => 'Tanggal, jam, dan anggota lembur wajib diisi'], 422);
         }
 
-        $memberIds = collect($request->data ?? [])
-            ->map(fn ($id) => (int) $id)
-            ->filter(fn ($id) => $id > 0)
-            ->unique()
-            ->values()
-            ->all();
-
-        if ($memberIds === []) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Pilih minimal satu anggota lembur',
-            ], 422);
-        }
-
-        DB::beginTransaction();
-        try {
-            $exist = OvertimeRequestMembers::on('intilab_apps')
-                ->leftJoin('intilab_apps.overtime_requests as h', 'h.no_document', '=', 'overtime_request_members.no_document')
-                ->where('h.start_date', $request->tanggal_lembur)
-                ->whereIn('overtime_request_members.employee_id', $memberIds)
-                ->whereNull('h.rejected_atasan_by')
-                ->get();
-
-            if ($exist->count() > 0) {
-                DB::rollback();
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Anggota telah memiliki form lembur pada tanggal tersebut, Mohon di cek kembali',
-                ], 400);
+        $result = DB::transaction(function () use ($request, $id, $employee, $members) {
+            $row = $id ? HrRequest::where('id', $id)->where('request_type', HrRequest::TYPE_OVERTIME)
+                ->where('is_active', true)->lockForUpdate()->first() : null;
+            if ($id && !$row) return response()->json(['success' => false, 'message' => 'Form Lembur tidak ditemukan'], 404);
+            if ($row && ((int) $row->karyawan_id !== (int) $employee->id || $row->status !== WorkflowStatus::PENDING)) {
+                return response()->json(['success' => false, 'message' => 'Pengajuan tidak dapat diubah'], 403);
             }
+            $conflict = HrRequest::where('request_type', HrRequest::TYPE_OVERTIME)->where('is_active', true)
+                ->whereNotIn('status', [WorkflowStatus::REJECTED_ATASAN, WorkflowStatus::REJECTED_HRD, WorkflowStatus::REJECTED_FINANCE])
+                ->whereHas('overtimeDetail', fn ($q) => $q->whereDate('start_date', $request->tanggal_lembur))
+                ->whereHas('overtimeParticipants', fn ($q) => $q->whereIn('karyawan_id', $members))
+                ->when($id, fn ($q) => $q->where('id', '!=', $id))->exists();
+            if ($conflict) return response()->json(['success' => false, 'message' => 'Anggota telah memiliki form lembur pada tanggal tersebut'], 400);
 
-            $no_document = str_replace('.', '/', microtime(true));
-            $status = $this->grade === 'MANAGER' || $this->grade === 'SENIOR MANAGER' ? 'Approved Atasan' : 'Pending';
-            $header = OvertimeRequest::on('intilab_apps')->create([
-                'no_document' => $no_document,
-                'department_id' => $this->department,
-                'start_date' => $request->tanggal_lembur,
-                'end_date' => !empty($request->tanggal_selesai) ? $request->tanggal_selesai : ($request->tanggal_lembur ?? null),
-                'start_time' => $request->jam_mulai,
-                'end_time' => $request->jam_selesai,
-                'description' => $request->keterangan,
-                'status' => $status,
-                'approved_atasan_by' => $this->grade === 'MANAGER' || $this->grade === 'SENIOR MANAGER' ? $this->karyawan : null,
-                'approved_atasan_at' => $this->grade === 'MANAGER' || $this->grade === 'SENIOR MANAGER' ? Carbon::now()->format('Y-m-d H:i:s') : null,
-                'created_by' => $this->karyawan,
-                'created_at' => Carbon::now()->format('Y-m-d H:i:s'),
-                'updated_by' => $this->karyawan,
-                'updated_at' => Carbon::now()->format('Y-m-d H:i:s'),
-                'is_active' => 1
+            $now = Carbon::now();
+            if (!$row) {
+                $row = HrRequest::create([
+                    'uuid' => (string) Str::uuid(), 'request_type' => HrRequest::TYPE_OVERTIME,
+                    'no_document' => str_replace('.', '/', microtime(true)), 'karyawan_id' => $employee->id,
+                    'id_cabang' => $employee->id_cabang, 'id_department' => $employee->id_department,
+                    'status' => WorkflowStatus::PENDING, 'workflow_code' => 'overtime_3_step_finance',
+                    'submitted_at' => $now, 'created_by_karyawan_id' => $employee->id,
+                    'created_by_name' => $this->karyawan, 'created_at' => $now, 'is_active' => true,
+                ]);
+                if (!app(AtasanStepService::class)->seedChainForSubmitter($row->id, $employee, $row->request_type)) {
+                    $row->status = WorkflowStatus::APPROVED_ATASAN;
+                }
+            }
+            $row->description = $request->keterangan;
+            $row->updated_by_name = $this->karyawan;
+            $row->updated_at = $now;
+            $row->save();
+            HrOvertimeDetail::updateOrCreate(['request_id' => $row->id], [
+                'start_date' => $request->tanggal_lembur, 'end_date' => $request->tanggal_selesai ?: $request->tanggal_lembur,
+                'start_time' => $request->jam_mulai, 'end_time' => $request->jam_selesai,
             ]);
-
-            $details = [];
-            foreach ($memberIds as $detail) {
-                $details[] = [
-                    'overtime_request_id' => $header->id,
-                    'no_document' => $no_document,
-                    'employee_id' => $detail,
-                    'created_by' => $this->karyawan,
-                    'created_at' => Carbon::now()->format('Y-m-d H:i:s'),
-                    'updated_by' => $this->karyawan,
-                    'updated_at' => Carbon::now()->format('Y-m-d H:i:s'),
-                    'is_active' => 1
-                ];
+            HrOvertimeParticipant::where('request_id', $row->id)->update(['is_active' => false]);
+            foreach ($members as $member) {
+                HrOvertimeParticipant::updateOrCreate(['request_id' => $row->id, 'karyawan_id' => $member],
+                    ['is_active' => true, 'updated_at' => $now]);
             }
-            OvertimeRequestMembers::on('intilab_apps')->insert($details);
+            return $row;
+        });
+        if ($result instanceof \Illuminate\Http\JsonResponse) return $result;
+        self::sendNotificationLembur([$employee->id], 'Request Lembur', 'Pengajuan lembur berhasil disimpan');
+        return response()->json(['success' => true, 'message' => $id ? 'Form Lembur berhasil diperbarui' : 'Form Lembur berhasil dibuat']);
+    }
 
-            $sendNotifTo = [];
-            if ($this->grade === 'MANAGER' || $this->grade === 'SENIOR MANAGER') {
-                $idBuDella = 5;
-                $atasan = GetAtasan::where('id', $idBuDella)->get();
-                $bawahan = GetBawahan::where('id', $idBuDella)->get();
-                $sendNotifTo = array_merge($atasan->pluck('id')->toArray(), $bawahan->pluck('id')->toArray());
+    public function approveLembur(Request $request) { return $this->decideHrOvertime($request, 'hrd', true); }
+    public function rejectLembur(Request $request) { return $this->decideHrOvertime($request, 'hrd', false); }
+    public function approveAtasanLembur(Request $request) { return $this->decideHrOvertime($request, 'atasan', true); }
+    public function rejectAtasanLembur(Request $request) { return $this->decideHrOvertime($request, 'atasan', false); }
+    public function approveLemburFinance(Request $request) { return $this->decideHrOvertime($request, 'finance', true); }
+    public function rejectLemburFinance(Request $request) { return $this->decideHrOvertime($request, 'finance', false); }
+
+    private function decideHrOvertime(Request $request, string $step, bool $approve)
+    {
+        $actor = MasterKaryawan::find($this->user_id);
+        if (!$actor) return response()->json(['success' => false, 'message' => 'Karyawan tidak ditemukan'], 403);
+        $reason = $approve ? null : (string) ($request->keterangan ?? $request->reason ?? '');
+        $result = DB::transaction(function () use ($request, $step, $approve, $actor, $reason) {
+            $row = HrRequest::where('id', $request->id)->where('request_type', HrRequest::TYPE_OVERTIME)
+                ->where('is_active', true)->lockForUpdate()->first();
+            if (!$row) return response()->json(['success' => false, 'message' => 'Form Lembur tidak ditemukan'], 404);
+            $expected = ['atasan' => WorkflowStatus::PENDING, 'hrd' => WorkflowStatus::APPROVED_ATASAN,
+                'finance' => WorkflowStatus::APPROVED_HRD][$step];
+            if ($row->status !== $expected) return response()->json(['success' => false, 'message' => 'Status lembur sudah berubah'], 422);
+            $service = app(ApprovalService::class);
+            if ($step === 'atasan') {
+                if (!app(HrApprovalChainService::class)->viewerCanApprove($row, $actor))
+                    return response()->json(['success' => false, 'message' => 'Bukan giliran Anda'], 403);
+                if ($approve) $service->approveAtasan($row, $actor, ApprovalService::CHANNEL_PORTAL);
+                else $service->rejectAtasan($row, $actor, $reason, ApprovalService::CHANNEL_PORTAL);
+            } elseif ($step === 'hrd') {
+                if ($approve) $service->approveHrd($row, $actor, $this->karyawan);
+                else $service->rejectHrd($row, $actor, $reason, $this->karyawan);
             } else {
-                $atasan = GetAtasan::where('id', $this->user_id)->get();
-                $sendNotifTo = $atasan->pluck('id')->toArray();
+                $row->status = $approve ? WorkflowStatus::APPROVED_FINANCE : WorkflowStatus::REJECTED_FINANCE;
+                $row->updated_by_name = $this->karyawan;
+                $row->updated_at = Carbon::now();
+                $row->save();
+                HrApprovalStep::where('request_id', $row->id)->where('step', HrApprovalStep::STEP_FINANCE)->delete();
+                HrApprovalStep::create(['request_id' => $row->id, 'step' => HrApprovalStep::STEP_FINANCE,
+                    'state' => $approve ? HrApprovalStep::STATE_APPROVED : HrApprovalStep::STATE_REJECTED, 'actor_karyawan_id' => $actor->id,
+                    'actor_name' => $this->karyawan, 'acted_at' => Carbon::now(), 'reason' => $reason]);
             }
-
-            Notification::whereIn('id', $sendNotifTo)
-                ->title('Lembur Telah Dibuat!')
-                ->message('Lembur telah dibuat' . ' Oleh ' . $this->karyawan)
-                ->url('/request/request-lembur')
-                ->send();
-
-            if ($this->grade !== 'MANAGER' && $this->grade !== 'SENIOR MANAGER') {
-                $atasan = GetAtasan::where('id', $this->user_id)->get()->pluck('id')->toArray();
-                Notification::where('id', $atasan)
-                    ->title('Lembur divisi ' . $this->department . ' Menunggu Persetujuan!')
-                    ->message('Mohon approve sebelum jam 4 sore')
-                    ->url('/request/request-lembur')
-                    ->send();
-            }
-
-            $users = collect($memberIds)
-                ->filter(fn($id) => (int) $id !== (int) $this->user_id)
-                ->values()
-                ->toArray();
-
-            $creator = [$this->user_id];
-
-            $title = 'Request Lembur Kamu Berhasil Dibuat!';
-
-            $body = $this->grade === 'MANAGER' || $this->grade === 'SENIOR MANAGER'
-                ? 'Cek secara berkala untuk persetujuan HRD'
-                : 'Cek secara berkala untuk persetujuan atasan';
-
-            self::sendNotificationLembur($creator, $title, $body);
-
-            self::sendNotificationLembur(
-                $users,
-                'WOOHOOO!, Kamu termasuk dalam tim lembur pada ' . Carbon::parse($request->tanggal_lembur)->formatLocalized('%d %B %Y', 'id_ID') . '!',
-                'Waktu: ' . $request->jam_mulai . ' - ' . $request->jam_selesai . ' WIB (' . $request->keterangan . ')',
-            );
-
-            app(PortalHrSync::class)->syncOvertimeFromLegacy((int) $header->id);
-
-            DB::commit();
-            return response()->json([
-                'success' => true,
-                'message' => 'Form Lembur berhasil dibuat',
-                'data' => [
-                    'no_document' => $no_document
-                ]
-            ], 200);
-        } catch (\Throwable $th) {
-            DB::rollback();
-            return response()->json([
-                'success' => false,
-                'message' => 'Terjadi kesalahan sistem',
-                'error' => 'Error: ' . $th->getMessage(),
-                'line' => $th->getLine()
-            ], 500);
-        }
-    }
-
-    private function getLatestNumber($no_document)
-    {
-        $latestDocument = OvertimeRequest::on('intilab_apps')->where('no_document', 'LIKE', $no_document . '%')->orderBy('no_document', 'DESC')->first();
-
-        if ($latestDocument) {
-            $lastNumber = intval(substr($latestDocument->no_document, -6));
-            return $lastNumber + 1;
-        } else {
-            return 1;
-        }
-    }
-
-    public function approveLembur(Request $request)
-    {
-        DB::beginTransaction();
-        try {
-            $formHeader = OvertimeRequest::on('intilab_apps')->where('id', $request->id)->first();
-
-            if (!$formHeader) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Form Lembur tidak ditemukan'
-                ], 404);
-            }
-
-            $formHeader->status = 'Approved HRD';
-            $formHeader->approved_hrd_by = $this->karyawan;
-            $formHeader->approved_hrd_at = Carbon::now()->format('Y-m-d H:i:s');
-            $formHeader->rejected_finance_by = null;
-            $formHeader->rejected_finance_at = null;
-            $formHeader->save();
-
-            app(PortalHrSync::class)->syncOvertimeFromLegacy((int) $formHeader->id);
-
-            $userId = GetAtasan::where('nama_lengkap', $formHeader->created_by)->get()->pluck('id')->toArray();
-
-            $message = 'Form lembur telah di approve';
-
-            Notification::whereIn('id', $userId)
-                ->title('Form Lembur')
-                ->message($message . ' Oleh ' . $this->karyawan)
-                ->url('/request/request-lembur')
-                ->send();
-
-            $title = 'Request Lembur Kamu Telah disetujui HRD!';
-            $body = 'Cek secara berkala untuk persetujuan Finance';
-
-            self::sendNotificationLembur([$this->user_id], $title, $body);
-
-            DB::commit();
-            return response()->json([
-                'success' => true,
-                'message' => 'Form Lembur berhasil disetujui'
-            ], 200);
-        } catch (\Exception $e) {
-            DB::rollback();
-            return response()->json([
-                'success' => false,
-                'message' => 'Terjadi kesalahan sistem',
-                'error' => 'Error: ' . $e->getMessage()
-            ], 500);
-        }
-    }
-
-    public function rejectLembur(Request $request)
-    {
-        DB::beginTransaction();
-        try {
-            $formHeader = OvertimeRequest::on('intilab_apps')->where('id', $request->id)->first();
-
-            if (!$formHeader) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Form Lembur tidak ditemukan'
-                ], 404);
-            }
-
-            $formHeader->status = 'Rejected HRD';
-            $formHeader->rejected_hrd_by = $this->karyawan;
-            $formHeader->rejected_hrd_at = Carbon::now()->format('Y-m-d H:i:s');
-            $formHeader->approved_atasan_at = null;
-            $formHeader->approved_atasan_by = null;
-            $formHeader->reject_hrd_reason = $request->keterangan;
-            $formHeader->save();
-
-            app(PortalHrSync::class)->syncOvertimeFromLegacy((int) $formHeader->id);
-
-            $message = 'Form lembur telah di reject';
-            $userId = GetAtasan::where('nama_lengkap', $formHeader->created_by)->get()->pluck('id')->toArray();
-
-            Notification::whereIn('id', $userId)
-                ->title('Form Lembur')
-                ->message($message . ' Oleh ' . $this->karyawan)
-                ->url('/request/request-lembur')
-                ->send();
-
-            $title = 'Request Lembur Kamu Tidak disetujui oleh HRD!';
-            $body = 'karena ' . $request->keterangan;
-
-            self::sendNotificationLembur([$this->user_id], $title, $body);
-
-            DB::commit();
-            return response()->json([
-                'success' => true,
-                'message' => 'Form Lembur berhasil ditolak'
-            ], 200);
-        } catch (\Exception $e) {
-            DB::rollback();
-            return response()->json([
-                'success' => false,
-                'message' => 'Terjadi kesalahan sistem',
-                'error' => 'Error: ' . $e->getMessage()
-            ], 500);
-        }
-    }
-
-    public function approveAtasanLembur(Request $request)
-    {
-        DB::beginTransaction();
-        try {
-            $formHeader = OvertimeRequest::on('intilab_apps')->where('id', $request->id)->first();
-
-            if (!$formHeader) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Form Lembur tidak ditemukan'
-                ], 404);
-            }
-
-            $formHeader->status = 'Approved Atasan';
-            $formHeader->approved_atasan_by = $this->karyawan;
-            $formHeader->approved_atasan_at = Carbon::now()->format('Y-m-d H:i:s');
-            $formHeader->save();
-
-            app(PortalHrSync::class)->syncOvertimeFromLegacy((int) $formHeader->id);
-
-            $message = 'Form lembur telah di approve';
-            $userId = GetAtasan::where('nama_lengkap', $formHeader->created_by)->get()->pluck('id')->toArray();
-
-            Notification::whereIn('id', $userId)
-                ->title('Form Lembur')
-                ->message($message . ' Oleh ' . $this->karyawan)
-                ->url('/request/request-lembur')
-                ->send();
-
-            DB::commit();
-            return response()->json([
-                'success' => true,
-                'message' => 'Form Lembur berhasil disetujui'
-            ], 200);
-        } catch (\Exception $e) {
-            DB::rollback();
-            return response()->json([
-                'success' => false,
-                'message' => 'Terjadi kesalahan sistem',
-                'error' => 'Error: ' . $e->getMessage()
-            ], 500);
-        }
-    }
-
-    public function rejectAtasanLembur(Request $request)
-    {
-        DB::beginTransaction();
-        try {
-            $formHeader = OvertimeRequest::on('intilab_apps')->where('id', $request->id)->first();
-
-            if (!$formHeader) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Form Lembur tidak ditemukan'
-                ], 404);
-            }
-
-            $formHeader->status = 'Rejected Atasan';
-            $formHeader->rejected_atasan_by = $this->karyawan;
-            $formHeader->rejected_atasan_at = Carbon::now()->format('Y-m-d H:i:s');
-            $formHeader->reject_atasan_reason = $request->keterangan;
-            $formHeader->save();
-
-            app(PortalHrSync::class)->syncOvertimeFromLegacy((int) $formHeader->id);
-
-            $message = 'Form lembur telah di reject';
-            $userId = GetAtasan::where('nama_lengkap', $formHeader->created_by)->get()->pluck('id')->toArray();
-            Notification::whereIn('id', $userId)
-                ->title('Form Lembur')
-                ->message($message . ' Oleh ' . $this->karyawan)
-                ->url('/request/request-lembur')
-                ->send();
-
-            $title = 'Request Lembur Kamu Tidak disetujui HRD!';
-            $body = 'Karena ' . $request->keterangan;
-
-            self::sendNotificationLembur([$this->user_id], $title, $body);
-            DB::commit();
-            return response()->json([
-                'success' => true,
-                'message' => 'Form Lembur berhasil ditolak'
-            ], 200);
-        } catch (\Exception $e) {
-            DB::rollback();
-            return response()->json([
-                'success' => false,
-                'message' => 'Terjadi kesalahan sistem',
-                'error' => 'Error: ' . $e->getMessage()
-            ], 500);
-        }
-    }
-
-    public function approveLemburFinance(Request $request)
-    {
-        DB::beginTransaction();
-        try {
-            $formHeader = OvertimeRequest::on('intilab_apps')->where('id', $request->id)->first();
-
-            if (!$formHeader) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Form Lembur tidak ditemukan'
-                ], 404);
-            }
-
-            $formHeader->status = 'Approved Finance';
-            $formHeader->approved_finance_by = $this->karyawan;
-            $formHeader->approved_finance_at = Carbon::now()->format('Y-m-d H:i:s');
-            $formHeader->save();
-
-            app(PortalHrSync::class)->syncOvertimeFromLegacy((int) $formHeader->id);
-
-            $message = 'Form lembur telah di approve';
-            $userId = GetAtasan::where('nama_lengkap', $formHeader->created_by)->get()->pluck('id')->toArray();
-            Notification::whereIn('id', $userId)
-                ->title('Form Lembur')
-                ->message($message . ' Oleh ' . $this->karyawan)
-                ->url('/request/request-lembur')
-                ->send();
-
-            DB::commit();
-            return response()->json([
-                'success' => true,
-                'message' => 'Form Lembur berhasil disetujui'
-            ], 200);
-        } catch (\Exception $e) {
-            DB::rollback();
-            return response()->json([
-                'success' => false,
-                'message' => 'Terjadi kesalahan sistem',
-                'error' => 'Error: ' . $e->getMessage()
-            ], 500);
-        }
-    }
-
-    public function rejectLemburFinance(Request $request)
-    {
-        DB::beginTransaction();
-        try {
-            $formHeader = OvertimeRequest::on('intilab_apps')->where('id', $request->id)->first();
-
-            if (!$formHeader) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Form Lembur tidak ditemukan'
-                ], 404);
-            }
-
-            $formHeader->status = 'Rejected Finance';
-            $formHeader->rejected_finance_by = $this->karyawan;
-            $formHeader->rejected_finance_at = Carbon::now()->format('Y-m-d H:i:s');
-            $formHeader->approved_hrd_at = null;
-            $formHeader->approved_hrd_by = null;
-            $formHeader->reject_finance_reason = $request->keterangan;
-            $formHeader->save();
-
-            app(PortalHrSync::class)->syncOvertimeFromLegacy((int) $formHeader->id);
-
-            $message = 'Form lembur telah di reject';
-            $userId = GetAtasan::where('nama_lengkap', $formHeader->created_by)->get()->pluck('id')->toArray();
-            Notification::whereIn('id', $userId)
-                ->title('Form Lembur')
-                ->message($message . ' Oleh ' . $this->karyawan)
-                ->url('/request/request-lembur')
-                ->send();
-
-            DB::commit();
-            return response()->json([
-                'success' => true,
-                'message' => 'Form Lembur berhasil ditolak'
-            ], 200);
-        } catch (\Exception $e) {
-            DB::rollback();
-            return response()->json([
-                'success' => false,
-                'message' => 'Terjadi kesalahan sistem',
-                'error' => 'Error: ' . $e->getMessage()
-            ], 500);
-        }
+            return $row;
+        });
+        if ($result instanceof \Illuminate\Http\JsonResponse) return $result;
+        self::sendNotificationLembur([$result->karyawan_id], 'Form Lembur',
+            $approve ? 'Pengajuan disetujui ' . strtoupper($step) : 'Pengajuan ditolak ' . strtoupper($step) . ': ' . $reason);
+        return response()->json(['success' => true, 'message' => $approve ? 'Form Lembur berhasil disetujui' : 'Form Lembur berhasil ditolak']);
     }
 
     public function testNotif()
@@ -1166,45 +333,4 @@ class LemburController extends Controller
         return null;
     }
 
-    private function ensureOvertimeGroupConcatLimit(): void
-    {
-        DB::connection('intilab_apps')->statement('SET SESSION group_concat_max_len = 65535');
-    }
-
-    private function overtimeKaryawanGroupConcatSql(): string
-    {
-        return "GROUP_CONCAT(DISTINCT JSON_OBJECT(
-            'id', COALESCE(u.id, fd.employee_id),
-            'nama', COALESCE(u.nama_lengkap, '-'),
-            'jabatan', COALESCE(u.grade, '-')
-        ) ORDER BY COALESCE(u.nama_lengkap, '') SEPARATOR '|') as karyawan";
-    }
-
-    private function mapOvertimeRowKaryawan($item)
-    {
-        $item->karyawan = $this->decodeOvertimeKaryawanPipe($item->karyawan ?? null);
-
-        return $item;
-    }
-
-    private function decodeOvertimeKaryawanPipe(?string $raw): array
-    {
-        if ($raw === null || $raw === '') {
-            return [];
-        }
-
-        $karyawan = [];
-        foreach (explode('|', $raw) as $chunk) {
-            if ($chunk === '') {
-                continue;
-            }
-            $decoded = json_decode($chunk);
-            if ($decoded === null && json_last_error() !== JSON_ERROR_NONE) {
-                continue;
-            }
-            $karyawan[] = $decoded;
-        }
-
-        return $karyawan;
-    }
 }

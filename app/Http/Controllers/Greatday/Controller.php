@@ -50,6 +50,6 @@ class Controller extends BaseController
 
     protected function usesHrTables(): bool
     {
-        return !HrTableMode::usesLegacyHrTables();
+        return true;
     }
 }

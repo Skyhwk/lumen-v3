@@ -6,6 +6,7 @@ use App\Models\Hr\HrRequest;
 use App\Models\MasterKaryawan;
 use App\Services\Hr\FormAtasanApprovalChainService;
 use App\Services\Hr\HrRequestResolver;
+use App\Services\Hr\HrTableMode;
 use App\Services\Hr\Presenters\HrApprovalChainPresenter;
 use App\Services\Hr\WorkflowStatus;
 
@@ -35,6 +36,13 @@ trait LegacyFormAtasanQueueLogic
      */
     public function resolveAtasanSteps(object $row, string $hrRequestType, int $legacyRowId): array
     {
+        if (HrTableMode::usesNativeRequestIds()) {
+            $id = (int) ($row->hr_request_id ?? $legacyRowId);
+            $request = $id > 0 ? HrRequestResolver::findByPortalSliceId($hrRequestType, $id) : null;
+
+            return $request ? HrApprovalChainPresenter::atasanStepsForPortal($request) : [];
+        }
+
         $legacySteps = $this->legacyAtasanStepsForGenericRow($row, $hrRequestType);
 
         $hrRequest = HrRequestResolver::findMappedFromLegacyRow($hrRequestType, $legacyRowId);

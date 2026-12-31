@@ -30,7 +30,10 @@ class HrPendingApprovalsService
         $requestIds = \App\Models\Hr\HrApprovalStep::query()
             ->where('step', \App\Models\Hr\HrApprovalStep::STEP_ATASAN)
             ->where('state', \App\Models\Hr\HrApprovalStep::STATE_PENDING)
-            ->where('expected_karyawan_id', (int) $approver->id)
+            ->where(function ($query) use ($approver) {
+                $query->where('expected_karyawan_id', (int) $approver->id);
+                $query->orWhereNull('expected_karyawan_id');
+            })
             ->pluck('request_id')
             ->map(fn ($id) => (int) $id)
             ->unique()
@@ -46,11 +49,6 @@ class HrPendingApprovalsService
             ->whereIn('id', $requestIds)
             ->where('status', WorkflowStatus::PENDING)
             ->where('is_active', true)
-            ->whereNotIn('request_type', [
-                HrRequest::TYPE_ATTENDANCE_CORRECTION,
-                HrRequest::TYPE_PERMISSION,
-                HrRequest::TYPE_LEAVE,
-            ])
             ->orderByDesc('id')
             ->get();
 

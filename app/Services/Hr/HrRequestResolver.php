@@ -10,25 +10,7 @@ class HrRequestResolver
 {
     public static function findByApiId(string $requestType, int $id): ?HrRequest
     {
-        $fromLegacy = self::findHrByLegacyApiId($requestType, $id);
-        if ($fromLegacy) {
-            return $fromLegacy;
-        }
-
-        $direct = HrRequest::where('request_type', $requestType)
-            ->where('id', $id)
-            ->where('is_active', true)
-            ->first();
-
-        if (!$direct) {
-            return null;
-        }
-
-        if (self::legacyRowCollidesWithHrRequest($requestType, $id, $direct)) {
-            return null;
-        }
-
-        return $direct;
+        return self::findNative($requestType, $id);
     }
 
     /**
@@ -36,6 +18,9 @@ class HrRequestResolver
      */
     public static function findByPortalSliceId(string $requestType, int $id): ?HrRequest
     {
+        if (HrTableMode::usesNativeRequestIds()) {
+            return self::findNative($requestType, $id);
+        }
         $fromLegacy = self::findHrByLegacyApiId($requestType, $id);
         if ($fromLegacy) {
             return $fromLegacy;
@@ -45,6 +30,12 @@ class HrRequestResolver
             ->where('id', $id)
             ->where('is_active', true)
             ->first();
+    }
+
+    private static function findNative(string $requestType, int $id): ?HrRequest
+    {
+        return HrRequest::where('id', $id)->where('request_type', $requestType)
+            ->where('is_active', true)->first();
     }
 
     /** HR request hanya lewat migration map — aman untuk baris tabel legacy (hindari bentrok id numerik). */

@@ -16,7 +16,6 @@ use App\Services\Hr\HrApprovalChainService;
 use App\Services\Hr\GreatdayIndexScope;
 use App\Services\Hr\HrRequestResolver;
 use App\Services\Hr\HrFormAttachmentStorage;
-use App\Services\Hr\LegacyHrMirror;
 use App\Services\Hr\Presenters\LeaveRequestPresenter;
 use App\Services\Hr\WorkflowStatus;
 use App\Services\Payroll\MaternityLeavePayrollService;
@@ -152,8 +151,6 @@ class LeaveRequestHrService
 
         $header = $this->bootstrapAtasanChain($header, $employee);
 
-        app(LegacyHrMirror::class)->mirrorCreateFromHrRequest($header->fresh(['leaveDetail']));
-
         return response()->json(['message' => 'Your leave request has been submitted successfully'], 201);
     }
 
@@ -169,7 +166,6 @@ class LeaveRequestHrService
         }
 
         app(ApprovalService::class)->approveAtasan($leave, $approver, ApprovalService::CHANNEL_GREATDAY);
-        app(LegacyHrMirror::class)->syncAtasanApproval($leave->fresh());
 
         $leave = $leave->fresh();
         if ($leave->status === WorkflowStatus::APPROVED_ATASAN) {
@@ -195,7 +191,6 @@ class LeaveRequestHrService
         }
 
         app(ApprovalService::class)->rejectAtasan($leave, $approver, $reason, ApprovalService::CHANNEL_GREATDAY);
-        app(LegacyHrMirror::class)->syncAtasanApproval($leave->fresh());
 
         $service = new FirebaseService();
         $service->sendNotifications(

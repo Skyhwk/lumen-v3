@@ -36,11 +36,13 @@ class PortalHrdIzinDatatableQuery
     {
         $query = DB::table('hr_request as pr')
             ->join('hr_permission_detail as pd', 'pd.request_id', '=', 'pr.id')
-            ->leftJoin('hr_migration_map as legacy_map', function ($join) {
-                $join->on('legacy_map.new_id', '=', 'pr.id')
-                    ->where('legacy_map.old_table', '=', 'permission_requests')
-                    ->where('legacy_map.new_table', '=', 'hr_request')
-                    ->where('legacy_map.old_connection', '=', 'intilab_apps');
+            ->when(!\App\Services\Hr\HrTableMode::usesNativeRequestIds(), function ($query) {
+                $query->leftJoin('hr_migration_map as legacy_map', function ($join) {
+                    $join->on('legacy_map.new_id', '=', 'pr.id')
+                        ->where('legacy_map.old_table', '=', 'permission_requests')
+                        ->where('legacy_map.new_table', '=', 'hr_request')
+                        ->where('legacy_map.old_connection', '=', 'intilab_apps');
+                });
             })
             ->leftJoin('master_karyawan as u', 'pr.karyawan_id', '=', 'u.id')
             ->leftJoin('master_divisi as d', 'u.id_department', '=', 'd.id')
@@ -69,9 +71,9 @@ class PortalHrdIzinDatatableQuery
         $statusCase = $this->hrdStatusCase('pr');
 
         return [
-            DB::raw("CONCAT('PR-', COALESCE(legacy_map.old_id, pr.id)) as id"),
+            DB::raw(\App\Services\Hr\HrTableMode::usesNativeRequestIds() ? "CONCAT('PR-', pr.id) as id" : "CONCAT('PR-', COALESCE(legacy_map.old_id, pr.id)) as id"),
             'pr.id as hr_request_id',
-            'legacy_map.old_id as legacy_id',
+            DB::raw(\App\Services\Hr\HrTableMode::usesNativeRequestIds() ? 'NULL as legacy_id' : 'legacy_map.old_id as legacy_id'),
             'pr.karyawan_id as karyawan_id',
             'pr.status as status_raw',
             'pr.no_document',

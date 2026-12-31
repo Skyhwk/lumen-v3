@@ -2,14 +2,14 @@
 
 namespace App\Models\Greatday;
 
-use App\Models\Greatday\Concerns\UsesGreatdayAppsConnection;
+use App\Models\Gd\Concerns\UsesGdProduksiConnection;
 use Illuminate\Database\Eloquent\Model;
 
 class RequestLog extends Model
 {
-    use UsesGreatdayAppsConnection;
+    use UsesGdProduksiConnection;
 
-    protected $table = 'request_log';
+    protected $table = 'gd_request_log';
 
     protected $guarded = [];
 

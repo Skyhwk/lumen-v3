@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Greatday;
 
 use App\Models\Greatday\OTP;
-use App\Models\Greatday\User;
 use App\Models\Greatday\RequestLog;
 use App\Models\Greatday\TemporaryForgot;
 use App\Models\Greatday\TemporaryRegister;
@@ -172,7 +171,7 @@ class AuthController extends Controller
             ], 422);
         }
 
-        DB::connection(config('greatday.apps_connection', 'intilab_apps'))->beginTransaction();
+        $connection = (new TemporaryForgot())->getConnectionName();
 
         try {
             $isPegawai = MasterKaryawan::where('email', $credential)->where('is_active', true)->first();
@@ -182,13 +181,14 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $checkUser = User::where('email', $credential)->where('is_active', true)->first();
+            $checkUser = app(GreatdayAuthService::class)->findActiveAccountByEmail($credential);
             if (!$checkUser) {
                 return response()->json(['message' => 'This email is not registered. Please Register First.'], 404);
             }
 
             $token = bin2hex(random_bytes(40)) . strtotime(Carbon::now());
 
+            DB::connection($connection)->beginTransaction();
             $temporary = TemporaryForgot::updateOrCreate(
                 ['email' => $checkUser->email],
                 [
@@ -211,11 +211,11 @@ class AuthController extends Controller
                 'expiredAt' => Carbon::parse($temporary->expired_at)->format('d-m-Y H:i:s'),
             ]);
 
-            DB::connection(config('greatday.apps_connection', 'intilab_apps'))->commit();
+            DB::connection($connection)->commit();
 
             return response()->json(['message' => 'Send Forgot Password Success'], 200);
         } catch (Exception $e) {
-            DB::connection(config('greatday.apps_connection', 'intilab_apps'))->rollBack();
+            DB::connection($connection)->rollBack();
 
             return response()->json([
                 'message' => 'Registration failed, please contact IT Programmer',
@@ -248,10 +248,10 @@ class AuthController extends Controller
             }
         }
 
-        DB::connection(config('greatday.apps_connection', 'intilab_apps'))->beginTransaction();
+        $connection = (new TemporaryRegister())->getConnectionName();
 
         try {
-            $checkUser = User::where('email', $request->email)->where('is_active', true)->first();
+            $checkUser = app(GreatdayAuthService::class)->findActiveAccountByEmail($request->email);
             if ($checkUser) {
                 return response()->json([
                     'message' => 'This email is already registered. Please log in using this email.',
@@ -267,6 +267,7 @@ class AuthController extends Controller
 
             $token = bin2hex(random_bytes(40)) . strtotime(Carbon::now());
 
+            DB::connection($connection)->beginTransaction();
             $temporary = new TemporaryRegister();
             $temporary->user_id = $isPegawai->id;
             $temporary->email = $isPegawai->email;
@@ -287,13 +288,13 @@ class AuthController extends Controller
                 'expiredAt' => Carbon::parse($temporary->expired_at)->format('d-m-Y H:i:s'),
             ]);
 
-            DB::connection(config('greatday.apps_connection', 'intilab_apps'))->commit();
+            DB::connection($connection)->commit();
 
             return response()->json([
                 'message' => 'Registration successful',
             ], 201);
         } catch (\Throwable $th) {
-            DB::connection(config('greatday.apps_connection', 'intilab_apps'))->rollBack();
+            DB::connection($connection)->rollBack();
 
             return response()->json([
                 'message' => 'Registration failed, please contact IT Programmer',
@@ -355,9 +356,9 @@ class AuthController extends Controller
             RequestLog::create([
                 'name_req' => $name_req ?? $request->bearerToken(),
                 'date_req' => Carbon::now(),
-                'data_req' => json_encode($request->all()),
+                'data_req' => json_encode($request->only(['credential'])),
                 'user_agent' => $request->header('User-Agent'),
-                'result' => is_string($result) ? $result : json_encode($result),
+                'result' => json_encode(['status' => 'login_success']),
                 'path_info' => $request->path(),
                 'ip' => $request->ip(),
                 'platform' => $this->getPlatformFromUserAgent($request->header('User-Agent', '')),

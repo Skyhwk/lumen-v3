@@ -70,7 +70,7 @@ class MigrateGdAppDataFromAppsCommand extends Command
             $this->info("  baris produksi ({$target}): {$copied}");
         }
 
-        $this->info('Selesai. Set GD_USE_PRODUKSI_APP_DATA=true setelah verifikasi.');
+        $this->info('Selesai. Verifikasi data produksi sebelum digunakan.');
 
         return 0;
     }

@@ -9,7 +9,6 @@ use App\Models\Hr\HrApprovalStep;
 use App\Models\Hr\HrRequest;
 use App\Models\MasterKaryawan;
 use App\Services\Hr\HrRequestResolver;
-use App\Services\Hr\LegacyHrMirror;
 use App\Services\Hr\PortalHrSync;
 use App\Services\Hr\WorkflowStatus;
 use Carbon\Carbon;
@@ -54,7 +53,6 @@ class FormSubmitterVoidService
         $request->updated_at = $now;
         $request->save();
 
-        app(LegacyHrMirror::class)->syncVoid($request->fresh());
     }
 
     public function voidLegacyLeave(int $legacyId, MasterKaryawan $submitter): void

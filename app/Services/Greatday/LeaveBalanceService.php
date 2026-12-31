@@ -16,6 +16,7 @@ use App\Services\Hr\WorkflowStatus;
 use Carbon\Carbon;
 use Carbon\CarbonPeriod;
 use Illuminate\Support\Collection;
+use Illuminate\Database\QueryException;
 
 class LeaveBalanceService
 {
@@ -105,16 +106,46 @@ class LeaveBalanceService
         [$from, $to] = $this->leaveYearBounds($employee, $asOf);
         $periodStart = $from->copy()->startOfDay()->toDateString();
         $periodEnd = $to->copy()->startOfDay()->toDateString();
+        $request = app()->bound('request') ? app('request') : null;
+        $cacheKey = 'leave_balance_period:' . $employee->id . ':' . $periodStart . ':' . ($asOf ? $asOf->toDateString() : 'now');
+        if ($request && $request->attributes->has($cacheKey)) {
+            return $request->attributes->get($cacheKey);
+        }
 
         $existing = HrLeaveBalancePeriod::query()
             ->where('karyawan_id', $employee->id)
             ->where('period_start', $periodStart)
             ->first();
 
+        if (!$existing) {
+            try {
+                $existing = HrLeaveBalancePeriod::create([
+                    'karyawan_id' => $employee->id,
+                    'period_start' => $periodStart,
+                    'period_end' => $periodEnd,
+                    'quota_days' => $this->computeQuotaDays($employee, $from, $to->copy()->startOfDay(), $asOf),
+                    'opening_used_days' => 0,
+                    'is_active' => true,
+                ]);
+            } catch (QueryException $e) {
+                if (!self::isDuplicatePeriodException($e)) {
+                    throw $e;
+                }
+                // Request lain mungkin sudah membuat periode yang sama.
+                $existing = HrLeaveBalancePeriod::query()->useWritePdo()->lockForUpdate()
+                    ->where('karyawan_id', $employee->id)
+                    ->where('period_start', $periodStart)->first();
+                if (!$existing) {
+                    throw $e;
+                }
+            }
+        }
+
         if ($existing) {
             HrLeaveBalancePeriod::query()
                 ->where('karyawan_id', $employee->id)
                 ->where('id', '!=', $existing->id)
+                ->where('is_active', true)
                 ->update(['is_active' => false]);
 
             if (!$existing->is_active) {
@@ -131,21 +162,18 @@ class LeaveBalanceService
                 $existing->save();
             }
 
-            return $existing->fresh();
+            $period = $existing->fresh();
+            if ($request) {
+                $request->attributes->set($cacheKey, $period);
+            }
+            return $period;
         }
+    }
 
-        HrLeaveBalancePeriod::query()
-            ->where('karyawan_id', $employee->id)
-            ->update(['is_active' => false]);
-
-        return HrLeaveBalancePeriod::create([
-            'karyawan_id' => $employee->id,
-            'period_start' => $periodStart,
-            'period_end' => $periodEnd,
-            'quota_days' => $this->computeQuotaDays($employee, $from, $to->copy()->startOfDay(), $asOf),
-            'opening_used_days' => 0,
-            'is_active' => true,
-        ]);
+    public static function isDuplicatePeriodException(QueryException $e): bool
+    {
+        return (int) ($e->errorInfo[1] ?? 0) === 1062
+            && str_contains($e->getMessage(), 'hr_leave_balance_karyawan_period');
     }
 
     public function summary(MasterKaryawan $employee): array

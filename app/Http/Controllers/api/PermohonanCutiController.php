@@ -18,7 +18,6 @@ use App\Services\Hr\HrFormAttachmentStorage;
 use App\Services\Hr\HrRequestResolver;
 use App\Services\Hr\HrTableMode;
 use App\Services\Hr\LeaveRequestAtasanQueueService;
-use App\Services\Hr\LegacyHrMirror;
 use App\Services\Hr\Portal\HrdLeaveVoidService;
 use App\Services\Hr\Portal\PortalLeaveDatatableQuery;
 use App\Services\Hr\PortalHrSync;
@@ -1300,13 +1299,6 @@ class PermohonanCutiController extends Controller
         }
 
         app(ApprovalService::class)->approveHrd($hrRequest, $approver, $this->karyawan);
-        $hrRequest = $hrRequest->fresh();
-        app(LegacyHrMirror::class)->syncPortalHrdDecision($hrRequest);
-
-        $legacyId = HrRequestResolver::legacyIdForHrRequest($hrRequest);
-        if ($legacyId) {
-            app(PortalHrSync::class)->syncLeaveFromLegacy($legacyId);
-        }
 
         return response()->json([
             'success' => true,
@@ -1337,6 +1329,13 @@ class PermohonanCutiController extends Controller
                 : null;
         }
 
+        if ($hrRequest->status !== WorkflowStatus::APPROVED_ATASAN) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Menunggu persetujuan atasan (rantai manager) terlebih dahulu',
+            ], 422);
+        }
+
         $approver = MasterKaryawan::find($this->user_id);
         if (!$approver) {
             return response()->json([
@@ -1346,13 +1345,6 @@ class PermohonanCutiController extends Controller
         }
 
         app(ApprovalService::class)->rejectHrd($hrRequest, $approver, $reason, $this->karyawan);
-        $hrRequest = $hrRequest->fresh();
-        app(LegacyHrMirror::class)->syncPortalHrdDecision($hrRequest);
-
-        $legacyId = HrRequestResolver::legacyIdForHrRequest($hrRequest);
-        if ($legacyId) {
-            app(PortalHrSync::class)->syncLeaveFromLegacy($legacyId);
-        }
 
         return response()->json([
             'success' => true,

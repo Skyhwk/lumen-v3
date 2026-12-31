@@ -6,7 +6,6 @@ use App\Models\Hr\HrRequest;
 use App\Models\LeaveRequest;
 use App\Services\Hr\HrRequestResolver;
 use App\Services\Hr\HrTableMode;
-use App\Services\Hr\LegacyHrMirror;
 use App\Services\Hr\PortalHrSync;
 use Carbon\Carbon;
 use InvalidArgumentException;
@@ -43,7 +42,6 @@ class HrdLeaveVoidService
         $hrRequest->updated_at = $now;
         $hrRequest->save();
 
-        app(LegacyHrMirror::class)->syncVoid($hrRequest->fresh());
     }
 
     private function voidOnLegacy(int $apiId, string $actorDisplayName, string $reason): void
