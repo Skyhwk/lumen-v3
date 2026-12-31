@@ -103,6 +103,7 @@ HEADER_BASE_COLUMNS = [
     "approved_by",
     "approved_at",
     "is_active",
+    "is_total",
     "created_by",
     "created_at",
 ]
@@ -162,7 +163,8 @@ def value_for_json(val: Any) -> bool:
     return True
 
 
-def build_input_analis(source_type: str, header: dict[str, Any], input_fields: list[str]) -> str:
+def build_input_analis(header: dict[str, Any], input_fields: list[str]) -> str:
+    payload = {}
     for field in input_fields:
         if field not in header:
             continue
@@ -181,15 +183,16 @@ def table_exists(conn, name: str) -> bool:
 
 def load_existing_source_ids(conn, source_table: str) -> set[int]:
     sql = """
+        SELECT source_id FROM hasil_analisa_air WHERE source_table = %s
+        UNION ALL
         SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(input_analis, '$.source_id')) AS UNSIGNED) AS source_id
         FROM hasil_analisa_air
-        WHERE input_analis IS NOT NULL
+        WHERE source_table IS NULL AND source_id IS NULL
           AND JSON_UNQUOTE(JSON_EXTRACT(input_analis, '$.source_table')) = %s
-        ORDER BY id
     """
     found: set[int] = set()
     with conn.cursor() as cur:
-        cur.execute(sql, (source_table,))
+        cur.execute(sql, (source_table, source_table))
         while True:
             rows = cur.fetchmany(PLAN_CHUNK)
             if not rows:
@@ -368,7 +371,9 @@ def build_payload(
     is_approved = int(header.get("is_approved") or 0) == 1
     hasil = ws.get("hasil")
     return {
-        "id_data_kode_analisa": None,
+        "source_table": source_type,
+        "source_id": header["id"],
+        "is_total": int(header["is_total"] or 0),
         "no_sampel": header.get("no_sampel"),
         "id_parameter": resolve_parameter_id(
             conn, stp_cache, param_cache, header.get("parameter"), header.get("template_stp")
@@ -377,7 +382,7 @@ def build_payload(
         "id_stp": header.get("template_stp"),
         "jenis_pengujian": header.get("jenis_pengujian"),
         "percobaan_ke": percobaan_ke,
-        "input_analis": build_input_analis(source_type, header, input_fields),
+        "input_analis": build_input_analis(header, input_fields),
         "hasil_analisa": str(hasil) if hasil is not None else None,
         "approved_atasan_by": header.get("approved_by") if is_approved else None,
         "approved_atasan_at": header.get("approved_at") if is_approved else None,
@@ -395,12 +400,12 @@ def build_payload(
 
 INSERT_SQL = """
     INSERT INTO hasil_analisa_air (
-        id_data_kode_analisa, no_sampel, id_parameter, nama_parameter, id_stp,
+        source_table, source_id, is_total, no_sampel, id_parameter, nama_parameter, id_stp,
         jenis_pengujian, percobaan_ke, input_analis, hasil_analisa,
         approved_atasan_by, approved_atasan_at, approved_tc_by, approved_tc_at,
         is_active, created_by, created_at, updated_by, updated_at
     ) VALUES (
-        %(id_data_kode_analisa)s, %(no_sampel)s, %(id_parameter)s, %(nama_parameter)s, %(id_stp)s,
+        %(source_table)s, %(source_id)s, %(is_total)s, %(no_sampel)s, %(id_parameter)s, %(nama_parameter)s, %(id_stp)s,
         %(jenis_pengujian)s, %(percobaan_ke)s, %(input_analis)s, %(hasil_analisa)s,
         %(approved_atasan_by)s, %(approved_atasan_at)s, %(approved_tc_by)s, %(approved_tc_at)s,
         %(is_active)s, %(created_by)s, %(created_at)s, %(updated_by)s, %(updated_at)s

@@ -131,7 +131,7 @@ class InputHasilAnalisaController extends Controller
                             'id_stp',
                             'jenis_pengujian',
                             'percobaan_ke',
-                            'approved_tc_by',
+                            'approved_atasan_by',
                             'input_analis',
                             'updated_at',
                         ]);
@@ -229,7 +229,7 @@ class InputHasilAnalisaController extends Controller
      * - C1: baris kode analisa tampil di grid (= data kode ada).
      * - C2: ada minimal satu baris is_active dengan kode_analisa + id_stp + nama_parameter
      *   (fallback: no_sampel + nama_parameter + id_stp). Sample & retest aktif sama-sama dihitung.
-     * - C3: C2 true dan salah satu baris match punya approved_tc_by terisi (approve TC saja).
+     * - C3: atasan sudah menyetujui salah satu hasil aktif yang cocok di Worksheet.
      * - ket: note dari input_analis baris aktif terakhir (updated_at).
      */
     private static function resolveCheckFlagsForKodeRow(
@@ -242,7 +242,7 @@ class InputHasilAnalisaController extends Controller
 
         $check2 = $matches->isNotEmpty();
         $check3 = $check2 && $matches->contains(function (HasilAnalisaAir $hasil) {
-            return trim((string) $hasil->approved_tc_by) !== '';
+            return trim((string) $hasil->approved_atasan_by) !== '';
         });
 
         $ket = '';

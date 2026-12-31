@@ -43,6 +43,8 @@ class HasilAnalisaAirService
     /** Key request yang tidak disimpan ke kolom JSON `input_analis`. */
     private const INPUT_ANALIS_EXCLUDE_KEYS = [
         'is_total',
+        'source_table',
+        'source_id',
         'is_follow',
         'jenis_pengujian',
         'jenis_pengujian_ui',
@@ -267,10 +269,13 @@ class HasilAnalisaAirService
 
             self::persistForJenisPengujian($snapshot);
         } catch (\Throwable $e) {
-            Log::warning('Gagal sinkron hasil_analisa_air', [
+            Log::error('Gagal sinkron hasil_analisa_air', [
                 'ws_value_air_id' => $ws->id ?? null,
-                'message' => $e->getMessage(),
+                'exception_type' => get_class($e),
+                'code' => $e->getCode(),
             ]);
+            // The caller owns the transaction for the header, worksheet and result.
+            throw new \RuntimeException('Sinkronisasi hasil analisa Air gagal.', 0, $e);
         }
     }
 
@@ -283,13 +288,16 @@ class HasilAnalisaAirService
     private static function buildSnapshot(WsValueAir $ws, $inputPayload, ?int $isTotal): ?array
     {
         $child = $ws->getLinkedChildRecord();
-        if (!$child || !self::isAirAnalystHeader($child) || !self::isAirSample($child)) {
+        if (!$child) {
+            throw new \RuntimeException('Header worksheet tidak ditemukan.');
+        }
+        if (!self::isAirAnalystHeader($child) || !self::isAirSample($child)) {
             return null;
         }
 
         $parameterName = trim((string) ($child->parameter ?? $ws->parameter ?? ''));
         if ($parameterName === '') {
-            return null;
+            throw new \RuntimeException('Parameter worksheet Air kosong.');
         }
 
         $isTotalValue = $isTotal !== null
@@ -323,6 +331,8 @@ class HasilAnalisaAirService
             'is_total' => $isTotalValue,
             'percobaan_ke' => $percobaanKe,
             'row' => [
+                'source_table' => $child->getTable(),
+                'source_id' => $child->getKey(),
                 'no_sampel' => $child->no_sampel,
                 'nama_parameter' => $parameterName,
                 'is_total' => $isTotalValue,
@@ -384,14 +394,15 @@ class HasilAnalisaAirService
     private static function isAirSample(Model $child): bool
     {
         if (empty($child->template_stp)) {
-            return false;
+            throw new \RuntimeException('Header worksheet tidak memiliki STP.');
         }
 
         $stp = TemplateStp::with('sample')->find($child->template_stp);
 
-        return $stp
-            && $stp->sample
-            && $stp->sample->nama_kategori === 'Air';
+        if (!$stp || !$stp->sample) {
+            throw new \RuntimeException('Kategori STP tidak ditemukan.');
+        }
+        return $stp->sample->nama_kategori === 'Air';
     }
 
     // -------------------------------------------------------------------------

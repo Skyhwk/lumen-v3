@@ -246,7 +246,7 @@ class MigrateHasilAnalisaAirCommand extends Command
         return array_values(array_unique(array_merge(
             [
                 'id', 'no_sampel', 'parameter', 'template_stp', 'jenis_pengujian',
-                'is_approved', 'approved_by', 'approved_at', 'is_active',
+                'is_approved', 'approved_by', 'approved_at', 'is_active', 'is_total',
                 'created_by', 'created_at',
             ],
             $inputFields
@@ -261,9 +261,12 @@ class MigrateHasilAnalisaAirCommand extends Command
         $map = [];
 
         DB::table('hasil_analisa_air')
-            ->selectRaw("CAST(JSON_UNQUOTE(JSON_EXTRACT(input_analis, '$.source_id')) AS UNSIGNED) AS source_id")
-            ->whereRaw('JSON_UNQUOTE(JSON_EXTRACT(input_analis, \'$.source_table\')) = ?', [$sourceTable])
-            ->whereNotNull('input_analis')
+            ->selectRaw("COALESCE(source_id, JSON_UNQUOTE(JSON_EXTRACT(input_analis, '$.source_id'))) AS source_id")
+            ->where('source_table', $sourceTable)
+            ->orWhere(function ($query) use ($sourceTable) {
+                $query->whereNull('source_table')->whereNull('source_id')
+                    ->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(input_analis, '$.source_table')) = ?", [$sourceTable]);
+            })
             ->orderBy('id')
             ->chunk(2000, function ($rows) use (&$map) {
                 foreach ($rows as $row) {
@@ -426,8 +429,9 @@ class MigrateHasilAnalisaAirCommand extends Command
      * @param  list<string>  $inputFields
      * @return array<string, mixed>
      */
-    private function buildInputAnalis(string $type, object $header, array $inputFields): array
+    private function buildInputAnalis(object $header, array $inputFields): array
     {
+        $input = [];
         foreach ($inputFields as $field) {
             $value = $header->{$field} ?? null;
             if ($value === null) {
@@ -457,14 +461,16 @@ class MigrateHasilAnalisaAirCommand extends Command
         $isApproved = (int) ($header->is_approved ?? 0) === 1;
 
         return [
-            'id_data_kode_analisa' => null,
+            'source_table' => $type,
+            'source_id' => $header->id,
+            'is_total' => (int) $header->is_total,
             'no_sampel' => $header->no_sampel,
             'id_parameter' => $idParameter,
             'nama_parameter' => $header->parameter,
             'id_stp' => $header->template_stp,
             'jenis_pengujian' => $header->jenis_pengujian,
             'percobaan_ke' => $percobaanKe,
-            'input_analis' => $this->buildInputAnalis($type, $header, $inputFields),
+            'input_analis' => $this->buildInputAnalis($header, $inputFields),
             'hasil_analisa' => $ws->hasil !== null ? (string) $ws->hasil : null,
             'approved_atasan_by' => $isApproved ? $header->approved_by : null,
             'approved_atasan_at' => $isApproved ? $header->approved_at : null,

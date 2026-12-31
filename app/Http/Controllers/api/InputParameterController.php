@@ -2528,7 +2528,6 @@ class InputParameterController extends Controller
 			}
 		}catch (\Exception $th) {
 			DB::rollBack();
-			dd($th);
 			return (object)[
 				'message' => 'Gagal input parameter: '.$th->getMessage(),
 				'file' => $th->getFile(),
