@@ -6,18 +6,11 @@ use App\Helpers\HelperSatuan;
 use App\Models\DataLapanganCahaya;
 use App\Models\DataLapanganEmisiKendaraan;
 use App\Models\DataLapanganEmisiOrder;
-use App\Models\GetaranHeader;
-use App\Models\IklimHeader;
-use App\Models\KebisinganHeader;
 use App\Models\MasterBakumutu;
 use App\Models\MasterRegulasi;
-use App\Models\MedanLmHeader;
 use App\Models\OrderDetail;
 use App\Models\ParameterFdl;
-use App\Models\PencahayaanHeader;
-use App\Models\SinarUVHeader;
 use App\Models\TqcApproval;
-use App\Models\WsValueUdara;
 use App\Services\MdlEmisiKendaraanService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
@@ -148,7 +141,7 @@ class TqcDirectBakuMutuValidationService
         return $query;
     }
 
-    public function validateByNoLhp(string $noLhp, string $menu, array $noSampelList = []): array
+    public function validateByNoLhp(string $noLhp, string $menu, array $noSampelList = [], ?TqcDirectSnapshotService $source = null): array
     {
         $query = $this->querySamples($menu)
             ->where('cfr', $noLhp)
@@ -158,13 +151,13 @@ class TqcDirectBakuMutuValidationService
             $query->whereIn('no_sampel', $noSampelList);
         }
 
-        return $this->buildResult($noLhp, $menu, $query->get());
+        return $this->buildResult($noLhp, $menu, $query->get(), $source);
     }
 
     /**
      * @param  Collection|OrderDetail[]  $samples
      */
-    private function buildResult(string $noLhq, string $menu, Collection $samples): array
+    private function buildResult(string $noLhq, string $menu, Collection $samples, ?TqcDirectSnapshotService $source = null): array
     {
         $cfg = $this->menuConfig($menu);
         $parameters = [];
@@ -172,6 +165,10 @@ class TqcDirectBakuMutuValidationService
         $uncomparable = [];
         $regulasiMap = [];
         $sampleMeta = [];
+
+        if ($samples->isNotEmpty() && $cfg['resolver'] !== 'emisi_kendaraan') {
+            $source = $source ?? new TqcDirectSnapshotService($noLhq, $menu);
+        }
 
         foreach ($samples as $sample) {
             $titik = $this->resolveTitik($sample, $cfg['resolver']);
@@ -196,10 +193,14 @@ class TqcDirectBakuMutuValidationService
 
             $regsForHasil = $regulasiList !== [] ? $regulasiList : [['id' => null, 'nama' => '-']];
             $hasilRows = [];
+            $values = $cfg['resolver'] === 'emisi_kendaraan' ? [null] : $source->rows($sample);
             foreach ($regsForHasil as $regForHasil) {
-                foreach ($this->resolveHasilRows($sample, $cfg, [$regForHasil]) as $hasilRow) {
-                    $hasilRow['_reg'] = $regForHasil;
-                    $hasilRows[] = $hasilRow;
+                foreach ($values as $ws) {
+                    foreach ($this->resolveHasilRows($sample, $cfg, [$regForHasil], $ws) as $hasilRow) {
+                        $hasilRow['_reg'] = $regForHasil;
+                        $hasilRow['_lab'] = $ws->parameter ?? null;
+                        $hasilRows[] = $hasilRow;
+                    }
                 }
             }
 
@@ -300,19 +301,18 @@ class TqcDirectBakuMutuValidationService
         }
     }
 
-    private function resolveHasilRows(OrderDetail $sample, array $cfg, array $regulasiList): array
+    private function resolveHasilRows(OrderDetail $sample, array $cfg, array $regulasiList, $ws): array
     {
         $resolver = $cfg['resolver'];
         if ($resolver === 'emisi_kendaraan') {
             return $this->resolveEmisiKendaraan($sample, $regulasiList);
         }
 
-        $ws = $this->latestWs($sample->no_sampel) ?: (object) [];
         if ($resolver === 'kebisingan') {
             return $this->resolveKebisingan($sample, $ws);
         }
         if ($resolver === 'kebisingan_personal') {
-            $label = $this->parameterLabel($sample) ?: 'Kebisingan (P8J)';
+            $label = $ws->parameter ?: 'Kebisingan (P8J)';
             if ($this->looksLikeJson($ws->hasil1 ?? null)) {
                 return [$this->jsonSkipRow($label, $ws->nab ?? null, 'dBA')];
             }
@@ -350,15 +350,14 @@ class TqcDirectBakuMutuValidationService
 
     private function resolveKebisingan(OrderDetail $sample, $ws): array
     {
-        $header = KebisinganHeader::where('no_sampel', $sample->no_sampel)->orderByDesc('id')->first();
-        $label = $this->parameterLabel($sample) ?: 'Kebisingan';
+        $label = $ws->parameter ?: 'Kebisingan';
         $rows = [];
         $hasil1 = $this->scalarHasil($ws->hasil1 ?? null);
 
-        if ($this->looksLikeJson($header->leq_ls ?? null)) {
+        if ($this->looksLikeJson($ws->leq_ls ?? null)) {
             $rows[] = $this->jsonSkipRow($label . ' — LS', $ws->nab ?? null, 'dBA');
         } else {
-            $ls = $this->scalarHasil($header->leq_ls ?? null);
+            $ls = $this->scalarHasil($ws->leq_ls ?? null);
             if ($this->hasValue($ls)) {
                 $rows[] = [
                     'parameter' => $label . ' — LS',
@@ -370,10 +369,10 @@ class TqcDirectBakuMutuValidationService
                 ];
             }
         }
-        if ($this->looksLikeJson($header->leq_lm ?? null)) {
+        if ($this->looksLikeJson($ws->leq_lm ?? null)) {
             $rows[] = $this->jsonSkipRow($label . ' — LM', $ws->nab ?? null, 'dBA');
         } else {
-            $lm = $this->scalarHasil($header->leq_lm ?? null);
+            $lm = $this->scalarHasil($ws->leq_lm ?? null);
             if ($this->hasValue($lm)) {
                 $rows[] = [
                     'parameter' => $label . ' — LM',
@@ -412,7 +411,7 @@ class TqcDirectBakuMutuValidationService
         $lapangan = DataLapanganCahaya::where('no_sampel', $sample->no_sampel)->first();
         $jenis = ($lapangan && ($lapangan->kategori ?? '') === 'Pencahayaan Umum') ? 'Umum' : 'Lokal';
         $raw = $ws->hasil1 ?? null;
-        $label = $this->parameterLabel($sample) ?: 'Pencahayaan';
+        $label = $ws->parameter ?: 'Pencahayaan';
         if ($this->looksLikeJson($raw)) {
             return [$this->jsonSkipRow($label, $ws->nab ?? null, 'Lux', ['jenis_pengukuran' => $jenis])];
         }
@@ -429,7 +428,7 @@ class TqcDirectBakuMutuValidationService
 
     private function resolveGetaran(OrderDetail $sample, $ws, array $regulasiList): array
     {
-        $label = $this->parameterLabel($sample) ?: 'Getaran';
+        $label = $ws->parameter ?: 'Getaran';
         if ($this->looksLikeJson($ws->hasil1 ?? null)) {
             return [$this->jsonSkipRow($label, $ws->nab ?? null)];
         }
@@ -446,7 +445,7 @@ class TqcDirectBakuMutuValidationService
 
     private function resolveGetaranPersonal(OrderDetail $sample, $ws): array
     {
-        $label = $this->parameterLabel($sample) ?: 'Getaran Personal';
+        $label = $ws->parameter ?: 'Getaran Personal';
         $nab = $this->looksLikeJson($ws->nab ?? null) ? null : ($ws->nab ?? null);
         if ($this->looksLikeJson($ws->hasil1 ?? null)) {
             return [$this->jsonSkipRow($label, $nab, 'm/s²')];
@@ -464,8 +463,7 @@ class TqcDirectBakuMutuValidationService
 
     private function resolveIklim(OrderDetail $sample, $ws): array
     {
-        $header = IklimHeader::where('no_sampel', $sample->no_sampel)->orderByDesc('id')->first();
-        $param = $header->parameter ?? ($this->parameterLabel($sample) ?: 'Iklim Kerja');
+        $param = $ws->parameter ?: 'Iklim Kerja';
         if ($this->looksLikeJson($ws->hasil1 ?? null)) {
             return [$this->jsonSkipRow($param, $ws->nab ?? null, '°C')];
         }
@@ -487,96 +485,76 @@ class TqcDirectBakuMutuValidationService
 
     private function resolveMedan(OrderDetail $sample, $ws, array $regulasiList): array
     {
-        $headers = MedanLmHeader::where('no_sampel', $sample->no_sampel)->orderByDesc('id')->get();
-        if ($headers->isEmpty()) {
-            $headers = collect([(object) [
-                'id' => null,
-                'parameter' => $this->parameterLabel($sample),
-                'id_parameter' => 0,
-            ]]);
-        }
-
         $rows = [];
-        foreach ($headers as $header) {
-            $wsRow = $ws;
-            if (!empty($header->id)) {
-                $wsRow = WsValueUdara::where('no_sampel', $sample->no_sampel)
-                    ->where('id_medan_lm_header', $header->id)
-                    ->orderByDesc('id')
-                    ->first() ?: $ws;
-            }
+        $paramName = $ws->parameter;
+        $idParam = (int) ($ws->id_parameter ?? 0);
 
-            $paramName = $header->parameter ?? $this->parameterLabel($sample);
-            $idParam = (int) ($header->id_parameter ?? 0);
-
-            $satuanRegulasi = null;
-            if (!empty($regulasiList[0]['id']) && $paramName) {
-                $bakumutu = MasterBakumutu::where('id_regulasi', $regulasiList[0]['id'])
-                    ->where('parameter', $paramName)
-                    ->where('is_active', 1)
-                    ->first();
-                $satuanRegulasi = $bakumutu->satuan ?? null;
-            }
-
-            $isPower = in_array($idParam, [236, 316], true)
-                || in_array($paramName, ['Power Density', 'Gelombang Elektro', 'Gelombang Elektromagnetik'], true);
-            $isListrik = $idParam === 277 || in_array($paramName, ['Medan Listrik', 'Kekuatan Medan Listrik'], true);
-            $isMagnet = in_array($idParam, [563, 2411], true)
-                || in_array($paramName, ['Medan Magnet', 'Kekuatan Medan Magnet', 'Medan Magnet Statis', 'Medan Magnit Statis'], true);
-
-            $nab = $this->firstFilledNab([
-                $isPower ? ($wsRow->nab_power_density ?? null) : null,
-                $isListrik ? ($wsRow->nab_medan_listrik ?? null) : null,
-                $isMagnet ? ($wsRow->nab_medan_magnet ?? null) : null,
-                $wsRow->nab ?? null,
-            ]);
-
-            $hasilFields = [$wsRow->hasil1 ?? null];
-            if ($isMagnet) {
-                $hasilFields[] = $wsRow->hasil24 ?? null;
-                $hasilFields[] = $wsRow->hasil25 ?? null;
-                $hasilFields[] = $wsRow->hasil26 ?? null;
-            } else {
-                $hasilFields[] = $wsRow->hasil24 ?? null;
-            }
-            $hasilIsJson = false;
-            foreach ($hasilFields as $hasilField) {
-                if ($this->looksLikeJson($hasilField)) {
-                    $hasilIsJson = true;
-                    break;
-                }
-            }
-            if ($hasilIsJson) {
-                $rows[] = $this->jsonSkipRow($paramName ?: 'Medan', $nab, $satuanRegulasi);
-                continue;
-            }
-
-            $hasil = $this->scalarHasil($wsRow->hasil1 ?? null);
-            if ($isMagnet) {
-                $hasil = HelperSatuan::resolveWsHasilBySatuan($wsRow, $satuanRegulasi) ?? $hasil;
-            }
-
-            $rows[] = [
-                'parameter' => $paramName ?: 'Medan',
-                'hasil_uji' => $this->scalarHasil($hasil),
-                'satuan' => $satuanRegulasi,
-                'jenis_pengukuran' => $paramName,
-                'nab' => $nab,
-                'extra' => [],
-            ];
+        $satuanRegulasi = null;
+        if (!empty($regulasiList[0]['id']) && $paramName) {
+            $bakumutu = MasterBakumutu::where('id_regulasi', $regulasiList[0]['id'])
+                ->where('parameter', $paramName)
+                ->where('is_active', 1)
+                ->first();
+            $satuanRegulasi = $bakumutu->satuan ?? null;
         }
+
+        $isPower = in_array($idParam, [236, 316], true)
+            || in_array($paramName, ['Power Density', 'Gelombang Elektro', 'Gelombang Elektromagnetik'], true);
+        $isListrik = $idParam === 277 || in_array($paramName, ['Medan Listrik', 'Kekuatan Medan Listrik'], true);
+        $isMagnet = in_array($idParam, [563, 2411], true)
+            || in_array($paramName, ['Medan Magnet', 'Kekuatan Medan Magnet', 'Medan Magnet Statis', 'Medan Magnit Statis'], true);
+
+        $nab = $this->firstFilledNab([
+            $isPower ? ($ws->nab_power_density ?? null) : null,
+            $isListrik ? ($ws->nab_medan_listrik ?? null) : null,
+            $isMagnet ? ($ws->nab_medan_magnet ?? null) : null,
+            $ws->nab ?? null,
+        ]);
+
+        $hasilFields = [$ws->hasil1 ?? null];
+        if ($isMagnet) {
+            $hasilFields[] = $ws->hasil24 ?? null;
+            $hasilFields[] = $ws->hasil25 ?? null;
+            $hasilFields[] = $ws->hasil26 ?? null;
+        } else {
+            $hasilFields[] = $ws->hasil24 ?? null;
+        }
+        $hasilIsJson = false;
+        foreach ($hasilFields as $hasilField) {
+            if ($this->looksLikeJson($hasilField)) {
+                $hasilIsJson = true;
+                break;
+            }
+        }
+        if ($hasilIsJson) {
+            $rows[] = $this->jsonSkipRow($paramName ?: 'Medan', $nab, $satuanRegulasi);
+            return $rows;
+        }
+
+        $hasil = $this->scalarHasil($ws->hasil1 ?? null);
+        if ($isMagnet) {
+            $hasil = HelperSatuan::resolveWsHasilBySatuan($ws, $satuanRegulasi) ?? $hasil;
+        }
+
+        $rows[] = [
+            'parameter' => $paramName ?: 'Medan',
+            'hasil_uji' => $this->scalarHasil($hasil),
+            'satuan' => $satuanRegulasi,
+            'jenis_pengukuran' => $paramName,
+            'nab' => $nab,
+            'extra' => [],
+        ];
 
         return $rows;
     }
 
     private function resolveSinarUv(OrderDetail $sample, $ws): array
     {
-        $header = SinarUVHeader::where('no_sampel', $sample->no_sampel)->orderByDesc('id')->first();
-        $label = $this->parameterLabel($sample) ?: 'Sinar UV';
+        $label = $ws->parameter ?: 'Sinar UV';
         $nab = $ws->nab ?? null;
 
         if ($this->looksLikeJson($ws->hasil1 ?? null) || $this->looksLikeJson($ws->hasil2 ?? null) || $this->looksLikeJson($ws->hasil3 ?? null)) {
-            return [$this->jsonSkipRow($label, $nab, null, ['id_parameter' => $header->id_parameter ?? 324])];
+            return [$this->jsonSkipRow($label, $nab, null, ['id_parameter' => $ws->id_parameter ?? 324])];
         }
 
         $parts = [
@@ -595,7 +573,7 @@ class TqcDirectBakuMutuValidationService
                 'satuan' => null,
                 'jenis_pengukuran' => $bagian,
                 'nab' => $nab,
-                'extra' => ['bagian' => $bagian, 'id_parameter' => $header->id_parameter ?? 324],
+                'extra' => ['bagian' => $bagian, 'id_parameter' => $ws->id_parameter ?? 324],
             ];
         }
 
@@ -703,7 +681,7 @@ class TqcDirectBakuMutuValidationService
 
         $paramCandidates = array_values(array_unique(array_filter([
             $hasilRow['parameter'] ?? null,
-            $this->parameterLabel($sample),
+            $hasilRow['_lab'] ?? $this->parameterLabel($sample),
             preg_replace('/\s+—\s+.+$/u', '', (string) ($hasilRow['parameter'] ?? '')),
         ])));
 
@@ -841,15 +819,6 @@ class TqcDirectBakuMutuValidationService
             return trim((string) ($lap->keterangan ?? '')) ?: '-';
         }
         return '-';
-    }
-
-    private function latestWs(string $noSampel)
-    {
-        return WsValueUdara::where('no_sampel', $noSampel)
-            ->where('is_active', '1')
-            ->orderByDesc('id')
-            ->first()
-            ?: WsValueUdara::where('no_sampel', $noSampel)->orderByDesc('id')->first();
     }
 
     private function firstFilledNab(array $candidates)

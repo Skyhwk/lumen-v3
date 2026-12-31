@@ -89,6 +89,8 @@ class TqcDirectApprovalService
             }
 
             return response()->json(['status' => true, 'data' => $result]);
+        } catch (\DomainException $error) {
+            return response()->json(['status' => false, 'message' => $error->getMessage()], 422);
         } catch (\Throwable $th) {
             return response()->json(['status' => false, 'message' => 'Terjadi kesalahan: ' . $th->getMessage()], 500);
         }
@@ -102,12 +104,14 @@ class TqcDirectApprovalService
                 return response()->json(['status' => false, 'message' => 'No. LHP wajib diisi.'], 422);
             }
 
-            $validation = $this->validation->validateByNoLhp($noLhp, $this->menu);
+            $source = $this->menu === TqcApproval::MENU_EMISI_KENDARAAN
+                ? null : new TqcDirectSnapshotService($noLhp, $this->menu);
+            $validation = $this->validation->validateByNoLhp($noLhp, $this->menu, [], $source);
             if (empty($validation['sample_ids'])) {
                 return response()->json(['status' => false, 'message' => 'Data tidak ditemukan.'], 404);
             }
 
-            $tren = $trenBuilder($noLhp);
+            $tren = $trenBuilder($noLhp, $source);
 
             return response()->json([
                 'status' => true,
@@ -116,6 +120,8 @@ class TqcDirectApprovalService
                     'tren' => $tren,
                 ],
             ]);
+        } catch (\DomainException $error) {
+            return response()->json(['status' => false, 'message' => $error->getMessage()], 422);
         } catch (\Throwable $th) {
             return response()->json([
                 'status' => false,
@@ -404,6 +410,9 @@ class TqcDirectApprovalService
                     'remaining_count' => $remaining,
                 ],
             ]);
+        } catch (\DomainException $error) {
+            DB::rollBack();
+            return response()->json(['status' => 'error', 'message' => $error->getMessage()], 422);
         } catch (\Illuminate\Database\QueryException $qe) {
             DB::rollBack();
             if ((string) $qe->getCode() === '23000') {
