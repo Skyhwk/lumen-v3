@@ -8,6 +8,7 @@ use App\Models\EmisiCerobongHeader;
 use App\Models\Gravimetri;
 use App\Models\MicrobioHeader;
 use App\Models\LingkunganHeader;
+use App\Models\HasilAnalisaAir;
 use App\Models\Titrimetri;
 
 class HelperAutomatic
@@ -34,6 +35,15 @@ class HelperAutomatic
                     'model'          => Gravimetri::class,
                     'approved_field' => 'is_approved',
                     'extra_where'    => ['is_total' => false],
+                ],
+
+                'hasil_analisa_air' => [
+                    'model'                 => HasilAnalisaAir::class,
+                    'approved_field'        => 'is_approved',
+                    'pending_null_column'   => 'approved_atasan_at',
+                    'template_column'       => 'id_stp',
+                    'require_rejected_null' => false,
+                    'extra_where'           => ['is_total' => false],
                 ],
 
             ],
