@@ -15,6 +15,7 @@ use App\Services\FunctionValue;
 use Illuminate\Http\Request;
 use Carbon\Carbon;
 use App\Services\AnalystFormula;
+use App\Services\HasilAnalisaAirService;
 use App\Models\AnalystFormula as Formula;
 use App\Models\DataLapanganEmisiCerobong;
 use App\Models\DataLapanganLingkunganHidup;
@@ -50,7 +51,6 @@ class HandleFileInstrument extends BaseController
             ], 400);
         }
         
-        // Ambil dry_run dari body/query; kalau tidak ada -> false.
         // $dryRun = filter_var($request->input('dry_run', false), FILTER_VALIDATE_BOOLEAN);
         
         $file = $request->file('file');
@@ -646,16 +646,16 @@ class HandleFileInstrument extends BaseController
                 }
             }
 
-            // DRY RUN untuk test import tanpa simpan
+            // DRY RUN untuk test import tanpa simpan (nonaktif)
             // if ($dryRun) {
             //     DB::rollBack();
-
+            //
             //     $byStatus = [];
             //     foreach ($icpInserts as $row) {
             //         $status = $row['status'] ?? 'unknown';
             //         $byStatus[$status] = ($byStatus[$status] ?? 0) + 1;
             //     }
-
+            //
             //     return response()->json([
             //         'dry_run' => true,
             //         'message' => 'Preview import (tidak ada data disimpan)',
@@ -665,6 +665,8 @@ class HandleFileInstrument extends BaseController
             //             'would_insert' => [
             //                 'instrument_icp' => count($icpInserts),
             //                 'colorimetri' => count($colorimetriInserts),
+            //                 'ws_value_air' => count($wsValueAirData),
+            //                 'hasil_analisa_air' => count($colorimetriInserts),
             //                 'draft_air' => count($draftAirIcpInserts),
             //                 'draft_icp' => count($draftIcpInserts),
             //                 'lingkungan_header' => count($lingkunganHeaderInserts),
@@ -721,8 +723,16 @@ class HandleFileInstrument extends BaseController
                     // Create WsValueAir entry if we have data for this index
                     if (isset($wsValueAirData[$index])) {
                         $val = $wsValueAirData[$index];
-                        $val['id_colorimetri'] = $colorimetri->id;  // Note: using id_colorimetri as in the second code
-                        WsValueAir::create($val);
+                        $val['id_colorimetri'] = $colorimetri->id;
+                        $wsAir = WsValueAir::create($val);
+
+                        HasilAnalisaAirService::syncFromWsValueAir($wsAir, [
+                            'hp' => $colorimetriData['hp'] ?? null,
+                            'fp' => $colorimetriData['fp'] ?? null,
+                            'jenis_pengujian' => $colorimetriData['jenis_pengujian'] ?? 'sample',
+                            'parameter' => $colorimetriData['parameter'] ?? null,
+                            'no_sampel' => $colorimetriData['no_sampel'] ?? null,
+                        ]);
                     }
                 }
             }
