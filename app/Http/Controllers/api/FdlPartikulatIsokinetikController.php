@@ -1067,7 +1067,7 @@ class FdlPartikulatIsokinetikController extends Controller
                                     $header->ukuran_lubang = $ukuranLubang;
                                     $header->diameter_cerobong = $diameterCerobong;
                                     $hasilIso = [
-                                        'traverse_poin_partikulat' => $method1->lintas_partikulat,
+                                        'traverse_poin_partikulat' => $method1->titik_lintas_partikulat_s,
                                         'traverse_poin_kecepatan_linier' => $method1->titik_lintas_kecepatan_linier_s,
                                         'diameter_cerobong' => $diameterCerobong,
                                         'ukuran_lubang_sampling' => $ukuranLubang,
