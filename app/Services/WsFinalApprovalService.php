@@ -1051,6 +1051,7 @@ class WsFinalApprovalService
         }
 
         app(HasilDirectUdaraReader::class)->reconcileProgress($orderDetails, $approvedBySample);
+        app(\App\Services\WsFinalUdaraLingkunganHasilService::class)->mergeProgress($orderDetails, $approvedBySample);
     }
 
     private static function kpgiFieldSamples($orderDetails): array
